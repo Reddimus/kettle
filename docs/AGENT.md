@@ -2,8 +2,9 @@
 
 Kettle works with AI coding agents (Claude Code, Codex, agy and your own tools)
 inside panes, and lets programs drive it through headless runs or a local
-control server that is off by default. Kettle runs on Linux and macOS. Windows
-builds ended with 3.3.0; the Windows notes below describe code that remains.
+control server that is off by default. From 6.2.0, [Windows 11 x64](INSTALL.md#windows-11-x64)
+supports `kettle exec` through ConPTY and local control through a Windows
+named pipe. Agent previews require the media worker on macOS or Linux.
 
 - **Jump to:** [Control plane](#control-plane) ·
   [`kettle exec`](#kettle-exec--headless-one-shot) ·
@@ -153,7 +154,9 @@ The child runs under ConPTY, which differs from a Unix PTY:
 - The child starts suspended and joins its Job Object before it runs, so
   descendants cannot escape the timeout. Exit code 259 propagates normally.
 - Piped bytes are forwarded, but ConPTY has no input half-close: a child that
-  waits for EOF needs its own delimiter or `--timeout`. WSL uses the Unix path.
+  waits for EOF needs its own delimiter or `--timeout`. A Linux build of
+  Kettle inside WSL uses the Unix path. Windows Kettle running `wsl.exe`
+  still uses ConPTY.
 
 ## Control server + `kettle ctl`
 
@@ -176,8 +179,8 @@ without granting control. Every method needs one capability:
 | Display | `agent-server = full`, or `agent-display` on | `show` |
 
 The server runs when either setting allows something; with `agent-server = off`
-and `agent-display` on, it is display-only. Both off means no socket and no
-registry entry.
+and `agent-display` on, it is display-only. With both off, Kettle creates no control
+socket, named pipe or registry entry.
 
 Each connection thread checks a request's capability first, then the parameter
 shape every method shares, and only then routes it. A refused request does no
@@ -241,7 +244,7 @@ the events, and each public method's params and result. The results of
 string lengths count characters, so the byte limits are in the descriptions.
 `agent_launch` and `card_pickup` serve Kettle's own adapters, are not in the
 schema, and change with them. Only `kettle ctl` and `kettle show` are
-supported to speak to the socket directly, since a client must find the server
+supported to contact the server directly, since a client must find the server
 and claim its caller as they do.
 
 ### Methods (protocol v1)
@@ -522,7 +525,7 @@ a `<pid>.alias.json` pointer where the OS keeps per-user runtime files
 and clients look there too. Tests set `KETTLE_TEST_OS_CTL_DIR` to stand in for
 that location (see
 [the account's control registry](testing/gates.md#the-accounts-control-registry)).
-A quitting Kettle removes its entry, socket and pointer before anything else,
+A quitting Kettle removes its entry, Unix socket and pointer before anything else,
 including on macOS's ⌘Q and logout. A crashed or killed Kettle (`SIGTERM`
 included, which the GUI does not handle) leaves them, so
 each starting server removes, in the background, up to 256 pointers per
@@ -533,7 +536,7 @@ registry entries from a walk of at most 8,192 directory entries.
 
 ### Showing media
 
-`show` puts an image, SVG, Mermaid diagram, Markdown document, PDF page or
+On macOS and Linux, `show` puts an image, SVG, Mermaid diagram, Markdown document, PDF page or
 video on the media shelf of the caller's pane. Markdown can include headings,
 lists, tables, code blocks and embedded Mermaid diagrams. A video shows as its poster (the middle frame) and
 plays only when the user plays it. `show` needs only Display, so
@@ -860,8 +863,9 @@ item leaves the shelf.
 
 ### Reading video: `kettle_video_frames` and `kettle video-frames`
 
-Showing media to the user and reading it yourself are separate. The full
-server offers `kettle_video_frames`, which returns a video's or animation's
+Frame extraction requires Kettle's media worker on macOS or Linux. Windows
+Shell thumbnails are only for paste receipts. The full server offers
+`kettle_video_frames`, which returns a video's or animation's
 frames to the model; the display server, the Claude Code plugin and Codex's
 launch never offer it, and nothing pre-approves it. It needs no Kettle window:
 the server opens the file and decodes it in a media worker of its own.

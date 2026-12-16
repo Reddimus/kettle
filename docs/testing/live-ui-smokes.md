@@ -37,9 +37,9 @@ Follow the existing worker installation/signing path in
 ## Smoke map
 
 This is the single index of live smoke names and recipes.
-"Linux/macOS" describes the maintained recipe path in this snapshot.
-Some helper code retains Windows branches, but those are not supported native
-release acceptance. A dash means no dedicated just recipe exists.
+"Linux/macOS" marks recipes maintained on those two platforms. Windows
+branches in a helper alone do not establish native Windows 11 coverage.
+A dash means no dedicated just recipe exists.
 Prerequisites beyond the desktop are included in the proof column.
 
 | Name | Just recipe | What it proves or captures | Platform |

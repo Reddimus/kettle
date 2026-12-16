@@ -213,6 +213,35 @@ fn placement(height: f32, expanded: bool, notice: Option<Rect4>) -> MediaPasteRe
 }
 
 #[test]
+fn receipt_buttons_keep_dismiss_separate_from_open_after_worker_recovery() {
+    let mut paste = placement(192.0, true, None);
+    for openable in [false, true] {
+        paste.receipt.openable = openable;
+        let geometry = paste.geometry().unwrap();
+        let nodes = super::media_receipt_nodes(&paste.receipt, geometry);
+        let (body, node) = &nodes[0];
+        let dismiss = super::ACCESSIBILITY_MEDIA_RECEIPT_DISMISS_ID;
+        assert_eq!(nodes.len(), if openable { 2 } else { 1 });
+        let (id, action) = if openable {
+            assert_eq!(nodes[1].0, dismiss);
+            (
+                super::ACCESSIBILITY_MEDIA_RECEIPT_ID,
+                kettle_i18n::Text::ReceiptA11yOpenImage,
+            )
+        } else {
+            (dismiss, kettle_i18n::Text::ReceiptA11yDismiss)
+        };
+        assert_eq!(*body, id);
+        assert_eq!(node.description(), Some(paste.receipt.tr.text(action)));
+        assert_eq!(node.label(), Some("Image path pasted, 1 by 1"));
+        for (_, button) in nodes {
+            assert_eq!(button.role(), accesskit::Role::Button);
+            assert!(button.supports_action(accesskit::Action::Click));
+        }
+    }
+}
+
+#[test]
 fn scrollback_receipt_hit_expanded_notice_preserves_receipt_recipient() {
     let mut fixture = Fixture::new(1);
     let stale = placement(192.0, true, None).geometry().unwrap();

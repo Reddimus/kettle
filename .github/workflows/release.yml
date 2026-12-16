@@ -146,6 +146,9 @@ jobs:
           - os: macos-26
             artifact: kettle-macos-universal.zip
             environment: macos-signing
+          - os: windows-2025
+            artifact: kettle-windows-x86_64.zip
+            environment: release-build
           # ARM64 Linux (Raspberry Pi 4/5, ARM servers/VPS, ARM
           # laptops on Linux). Cross-compiled on the x86_64 ubuntu runner — the
           # ci.yml early-warning job proves this target builds. Windowing deps
@@ -204,11 +207,22 @@ jobs:
             -output target/release/kettle-media-worker
           file target/release/kettle-media-worker
       - name: Build (Linux x86_64)
-        if: runner.os != 'macOS' && matrix.rust_target == ''
+        if: runner.os == 'Linux' && matrix.rust_target == ''
         run: |
           cargo build --locked --release -p kettle
           cargo build --locked --profile media-worker -p kettle-media-worker
           cp target/media-worker/kettle-media-worker target/release/kettle-media-worker
+
+      - name: Build (Windows x86_64 MSVC)
+        if: runner.os == 'Windows'
+        run: cargo build --locked --release -p kettle --bin kettle --bin kettle-console
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/package-windows.ps1 -Archive '${{ matrix.artifact }}'
+      - name: Windows installer (Windows PowerShell 5.1)
+        if: runner.os == 'Windows'
+        run: powershell.exe -NoProfile -NonInteractive -File scripts/check-windows-installer.ps1
 
       # ARM64 Linux cross-build. The runner is x86_64; install the
       # aarch64 std + GNU cross-linker and build for the target, then copy the
@@ -547,8 +561,7 @@ jobs:
       # before extracting. Output format matches `sha256sum` / `shasum
       # -a 256` so the standard verification incantation works as-is:
       #     sha256sum -c kettle-linux-x86_64.tar.gz.sha256
-      # Each runner uses the native tool: `sha256sum` on Linux and
-      # `shasum -a 256` on macOS.
+      # The Windows packaging script writes its sidecar with Get-FileHash.
       - name: Generate SHA-256 (Linux)
         if: runner.os == 'Linux'
         run: sha256sum "${{ matrix.artifact }}" > "${{ matrix.artifact }}.sha256"
@@ -559,6 +572,7 @@ jobs:
         with:
           name: ${{ matrix.artifact }}
           retention-days: 7
+          if-no-files-found: error
           path: |
             ${{ matrix.artifact }}
             ${{ matrix.artifact }}.sha256
@@ -579,6 +593,8 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: dist
+          # Exclude any signed asset bundle from a previous attempt.
+          pattern: kettle-*.*
           merge-multiple: true
 
       - name: Verify complete platform artifact set
@@ -590,20 +606,25 @@ jobs:
             kettle-linux-x86_64.tar.gz
             kettle-linux-aarch64.tar.gz
             kettle-macos-universal.zip
+            kettle-windows-x86_64.zip
           )
+          shopt -s dotglob nullglob
+          entries=(*)
+          if (( ${#entries[@]} != 2 * ${#required[@]} )); then
+            echo "::error::expected one archive and sidecar per platform"
+            exit 1
+          fi
+          expected_sidecar=$(mktemp)
+          trap 'rm -f "$expected_sidecar"' EXIT
           for artifact in "${required[@]}"; do
-            test -s "$artifact"
-            test -s "$artifact.sha256"
-            expected_sidecar=$(mktemp)
-            printf '%s  %s\n' \
-              "$(sha256sum "$artifact" | awk '{print $1}')" \
-              "$artifact" > "$expected_sidecar"
+            for file in "$artifact" "$artifact.sha256"; do
+              [[ -f "$file" && ! -L "$file" && -s "$file" ]]
+            done
+            sha256sum "$artifact" > "$expected_sidecar"
             if ! cmp -s "$expected_sidecar" "$artifact.sha256"; then
               echo "::error::$artifact.sha256 is not its one exact canonical SHA-256 record"
-              rm -f "$expected_sidecar"
               exit 1
             fi
-            rm -f "$expected_sidecar"
           done
 
       - name: Safely extract and verify final package archives
@@ -621,6 +642,10 @@ jobs:
             --archive dist/kettle-linux-aarch64.tar.gz \
             --root "$extracted/linux-aarch64" \
             --target aarch64-unknown-linux-gnu --version "$VERSION"
+          python3 scripts/package-manifest.py extract \
+            --archive dist/kettle-windows-x86_64.zip \
+            --root "$extracted/windows" \
+            --target x86_64-pc-windows-msvc --version "$VERSION"
 
       - name: Build deterministic signed update feed
         shell: bash
@@ -638,6 +663,7 @@ jobs:
             --published-at "$published_at" \
             --asset "x86_64-unknown-linux-gnu=dist/kettle-linux-x86_64.tar.gz" \
             --asset "aarch64-unknown-linux-gnu=dist/kettle-linux-aarch64.tar.gz" \
+            --asset "x86_64-pc-windows-msvc=dist/kettle-windows-x86_64.zip" \
             --asset "universal-apple-darwin=dist/kettle-macos-universal.zip" \
             --output dist/kettle-update-manifest.json
 
@@ -702,6 +728,8 @@ jobs:
             dist/kettle-linux-aarch64.tar.gz.sha256
             dist/kettle-macos-universal.zip
             dist/kettle-macos-universal.zip.sha256
+            dist/kettle-windows-x86_64.zip
+            dist/kettle-windows-x86_64.zip.sha256
             dist/kettle-update-manifest.json
             dist/kettle-update-manifest.json.sig
             dist/kettle-update-manifest.json.sha256
@@ -741,6 +769,8 @@ jobs:
               "kettle-linux-aarch64.tar.gz.sha256",
               "kettle-macos-universal.zip",
               "kettle-macos-universal.zip.sha256",
+              "kettle-windows-x86_64.zip",
+              "kettle-windows-x86_64.zip.sha256",
               "kettle-update-manifest.json",
               "kettle-update-manifest.json.sig",
               "kettle-update-manifest.json.sha256",
@@ -766,23 +796,21 @@ jobs:
 
           (
             cd dist
+            expected_sidecar=$(mktemp)
+            trap 'rm -f "$expected_sidecar"' EXIT
             for artifact in \
               kettle-linux-x86_64.tar.gz \
               kettle-linux-aarch64.tar.gz \
               kettle-macos-universal.zip \
+              kettle-windows-x86_64.zip \
               kettle-update-manifest.json \
               kettle-update-manifest.json.sig
             do
-              expected_sidecar=$(mktemp)
-              printf '%s  %s\n' \
-                "$(sha256sum "$artifact" | awk '{print $1}')" \
-                "$artifact" > "$expected_sidecar"
+              sha256sum "$artifact" > "$expected_sidecar"
               cmp -s "$expected_sidecar" "$artifact.sha256" || {
                 echo "::error::$artifact.sha256 is not its canonical SHA-256 record"
-                rm -f "$expected_sidecar"
                 exit 1
               }
-              rm -f "$expected_sidecar"
             done
           )
 
@@ -807,6 +835,7 @@ jobs:
             --tag "$GITHUB_REF_NAME" \
             --asset "x86_64-unknown-linux-gnu=dist/kettle-linux-x86_64.tar.gz" \
             --asset "aarch64-unknown-linux-gnu=dist/kettle-linux-aarch64.tar.gz" \
+            --asset "x86_64-pc-windows-msvc=dist/kettle-windows-x86_64.zip" \
             --asset "universal-apple-darwin=dist/kettle-macos-universal.zip"
 
           python3 scripts/package-manifest.py extract \
@@ -817,6 +846,10 @@ jobs:
             --archive dist/kettle-linux-aarch64.tar.gz \
             --root "$extracted/linux-aarch64" \
             --target aarch64-unknown-linux-gnu --version "$VERSION"
+          python3 scripts/package-manifest.py extract \
+            --archive dist/kettle-windows-x86_64.zip \
+            --root "$extracted/windows" \
+            --target x86_64-pc-windows-msvc --version "$VERSION"
 
           python3 scripts/render-package-templates.py \
             --version "$VERSION" \
@@ -894,6 +927,8 @@ jobs:
             dist/kettle-linux-aarch64.tar.gz.sha256
             dist/kettle-macos-universal.zip
             dist/kettle-macos-universal.zip.sha256
+            dist/kettle-windows-x86_64.zip
+            dist/kettle-windows-x86_64.zip.sha256
             dist/kettle-update-manifest.json
             dist/kettle-update-manifest.json.sig
             dist/kettle-update-manifest.json.sha256

@@ -777,6 +777,12 @@ impl App {
                     None
                 }
             };
+        if let Some(media) = &startup.media {
+            let proxy = proxy.clone();
+            media.on_preview_change(move || {
+                let _ = proxy.send_event(UserEvent::PreviewAvailabilityChanged);
+            });
+        }
         let video_previewer =
             crate::video_preview::VideoPreviewer::new(proxy.clone(), startup.media.clone());
         // Before the plan: a launch that does not own the default session

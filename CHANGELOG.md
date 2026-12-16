@@ -9,6 +9,9 @@ condensed to user-visible changes; for the full original notes, run
 
 ### Added
 
+- Windows 11 x64 support returns with a [per-user ZIP installer](docs/INSTALL.md#windows-11-x64),
+  a console launcher and signed updates. The media viewer and `kettle show`
+  still require macOS or Linux.
 - Play and pause short GIF, APNG and animated WebP images in the media
   viewer with `Space` or `K`. Zoom and pan while they play. Cards stay still.
 - **Settings → Background** now opens the native OS file picker (`NSOpenPanel`
@@ -58,6 +61,10 @@ condensed to user-visible changes; for the full original notes, run
 
 ### Fixed
 
+- Narrow media previews shorten long filenames in the middle and hide
+  dimensions that don't fit beside the page buttons.
+- Clicking a pasted image receipt dismisses it when the media viewer is
+  unavailable. The PNG and pasted path stay in place.
 - On GNOME Wayland, double-clicking the title or empty header maximizes
   the window and double-clicking again restores it.
 - Screenshots of a covered window show the viewer, menus and tabs in their

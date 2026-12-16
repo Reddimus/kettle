@@ -95,9 +95,10 @@ pub(crate) struct Cli {
 
     /// Print the OSC 133 shell-integration snippet for SHELL (one of
     /// `bash`, `zsh`, `fish`, `powershell` — also `pwsh` / `ps1`) and
-    /// exit. New macOS/Linux Bash, Zsh and Fish panes load these hooks
-    /// automatically (`shell-integration = auto`). For manual setup, append
-    /// to your shell rc file to enable `Ctrl+Up` / `Ctrl+Down` jump-to-prompt:
+    /// exit. With `shell-integration = auto`, new Bash, Zsh and Fish panes
+    /// on macOS/Linux and PowerShell panes launched without arguments on
+    /// Windows load the hooks automatically. For manual setup, append the
+    /// snippet to your startup file to enable `Ctrl+Up` / `Ctrl+Down`:
     ///
     ///   kettle --shell-integration bash       >> ~/.bashrc
     ///   kettle --shell-integration zsh        >> ~/.zshrc
@@ -473,7 +474,7 @@ pub(crate) enum Cmd {
     Mcp(McpArgs),
     /// Send a local image, SVG, Mermaid diagram, Markdown document, PDF
     /// or video (shown as its poster) to the media shelf of the pane this runs
-    /// in, in the Kettle it runs inside.
+    /// in. Requires the media worker on macOS or Linux.
     /// Without a path, or
     /// with -, read it from stdin (Mermaid up to 64 KiB with --mermaid, any
     /// other up to what one request carries; pass a larger one as a file).
@@ -482,8 +483,8 @@ pub(crate) enum Cmd {
     Show(ShowArgs),
     /// Read a video's or animation's frames as one JPEG contact sheet, for a
     /// model to inspect, and print which time each frame shows. The file is
-    /// opened by this command and decoded in a media worker it starts; no
-    /// Kettle window is involved. Nine evenly spaced frames by default;
+    /// decoded by the media worker on macOS or Linux. No Kettle window
+    /// is needed. Nine evenly spaced frames by default;
     /// narrow the window with --start and --end, or take one frame with
     /// --at. Showing media to the user is `kettle show`.
     VideoFrames(VideoFramesArgs),

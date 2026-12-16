@@ -129,7 +129,7 @@ fn video_frames_tool_spec() -> Value {
         "description": "Read a video's or animation's frames yourself. Returns one JPEG contact \
             sheet of evenly spaced frames (nine by default), or one frame with at_s, each \
             labeled with its time, and a text index of each frame's time with the video's \
-            duration, size, codec, frame rate and audio. The file is decoded on this machine; \
+            duration, size, codec, frame rate and audio. Requires a macOS or Linux media worker; \
             nothing is shown to the user. Narrow start_s and end_s around the moment that \
             matters, or use at_s for one frame; max_edge 2560 reads small text.",
         "inputSchema": {

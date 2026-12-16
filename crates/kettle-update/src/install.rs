@@ -12,7 +12,7 @@ use std::fs::OpenOptions;
 use std::io::Read;
 #[cfg(any(windows, target_os = "linux", test))]
 use std::io::Seek;
-#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos", test))]
 use std::path::Component;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -67,7 +67,7 @@ const MAX_PENDING_RECORD_BYTES: usize = 1024 * 1024;
 const MAX_FAILED_PENDING_TRANSACTIONS: usize = 8;
 #[cfg(any(windows, target_os = "linux", test))]
 const BACKUP_MARKER_FILE: &str = ".kettle-update-backup.json";
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 const WINDOWS_ALLOWED_ROOTS: &[&str] = &[
     "kettle.exe",
     "kettle.com",
@@ -256,15 +256,18 @@ fn inspect_pending_start_with(
     }
     let fingerprint = pending_file_fingerprint(&path).ok();
     match load_pending(prefix).and_then(|pending| {
-        authenticate_pending_upgrade(&pending, public_key, now, installed)?;
+        authenticate_pending_handoff(prefix, &pending, public_key, now, installed)?;
         Ok(pending)
     }) {
-        Ok(pending) if pending.attempts >= MAX_PENDING_ATTEMPTS => {
+        Ok(pending)
+            if pending.attempts >= MAX_PENDING_ATTEMPTS
+                && !pending_rollback_due(prefix, &pending) =>
+        {
             Some(PendingStartInspection::Failed {
                 fingerprint,
                 reason: format!(
                     "the staged update failed {} times{}",
-                    pending.attempts,
+                    pending.attempts.min(MAX_PENDING_ATTEMPTS),
                     pending
                         .last_error
                         .as_deref()
@@ -1701,6 +1704,29 @@ fn prepare_update_transaction(
     let lock_path = install.prefix.join(".kettle-update.lock");
     let lock = kettle_state::ExclusiveFileLock::try_acquire(&lock_path)?
         .ok_or(UpdateError::UpdateLocked)?;
+    #[cfg(windows)]
+    {
+        // install.ps1 can publish a stable marker before the ZIP transaction
+        // commits. Only the installer can recover that transaction.
+        let mut transaction = install.prefix.clone();
+        transaction.as_mut_os_string().push(".install-transaction");
+        match fs::symlink_metadata(&transaction) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(UpdateError::Transaction(format!(
+                    "cannot check {} for an interrupted ZIP installation: {error}",
+                    transaction.display()
+                )));
+            }
+            Ok(_) => {
+                return Err(UpdateError::Transaction(
+                    "an interrupted ZIP installation needs recovery. Close Kettle and rerun \
+                     install.ps1 from the verified, extracted ZIP with the same -Prefix."
+                        .into(),
+                ));
+            }
+        }
+    }
     confirm_committed_transaction(&install.prefix, running_version)?;
     #[cfg(target_os = "linux")]
     resume_pending_rollback(&install.prefix)?;
@@ -1925,7 +1951,7 @@ fn resume_pending_rollback(prefix: &Path) -> Result<(), UpdateError> {
 
 /// The schema-2 journal of a transaction that has not committed, if one is
 /// there and valid. Anything else is `recover_transaction`'s to report.
-#[cfg(target_os = "linux")]
+#[cfg(any(windows, target_os = "linux"))]
 fn pending_journal(prefix: &Path) -> Option<Journal> {
     let bytes =
         read_bounded_regular(&prefix.join(".kettle-update-journal.json"), 1024 * 1024).ok()?;
@@ -2018,8 +2044,9 @@ fn publish_windows_update(
     let helper_name = format!(".kettle-update-helper-{transaction_id}.exe");
     let helper_path = install.prefix.join(&helper_name);
 
+    let (source, _) = open_transaction_snapshot(&install.executable)?;
+    copy_file_new_durable(source, &install.prefix, &helper_name)?;
     let result = (|| {
-        copy_file_new_durable(&install.executable, &helper_path)?;
         let (mut helper_file, _) = open_transaction_snapshot(&helper_path)?;
         let helper_size = helper_file.metadata()?.len();
         let helper_sha256 = sha256_open_file(&mut helper_file)?;
@@ -2186,7 +2213,7 @@ fn validate_windows_payload_tree(staging: &Path) -> Result<(), UpdateError> {
     Ok(())
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 fn is_allowed_windows_payload_path(relative: &Path) -> bool {
     let components = relative
         .components()
@@ -2240,24 +2267,46 @@ fn create_windows_pending_archive(
 }
 
 #[cfg(windows)]
-fn copy_file_new_durable(source: &Path, destination: &Path) -> Result<(), UpdateError> {
-    let (mut source, _) = open_transaction_snapshot(source)?;
-    let mut destination_file = kettle_state::create_private_file_new(destination)?;
+fn copy_file_new_durable(
+    mut source: impl Read,
+    prefix: &Path,
+    name: &str,
+) -> Result<(), UpdateError> {
+    // A restart may reuse the published helper. A crash during the copy
+    // must leave only a separate file that idle cleanup already recognizes.
+    const MAX_TEMP_ATTEMPTS: usize = 8;
+    let mut staged = None;
+    for _ in 0..MAX_TEMP_ATTEMPTS {
+        let temporary = format!(".kettle-update-helper-{}.exe", unique_suffix());
+        if temporary == name {
+            continue;
+        }
+        let (parent, path) = anchored_destination(prefix, Path::new(&temporary), false)?;
+        match kettle_state::create_private_file_new(&path) {
+            Ok(file) => {
+                staged = Some(WindowsHeldFile {
+                    file,
+                    _parent: parent,
+                    path,
+                });
+                break;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error.into()),
+        }
+    }
+    let Some(mut staged) = staged else {
+        return Err(UpdateError::UpdateLocked);
+    };
     let result = (|| {
-        std::io::copy(&mut source, &mut destination_file)?;
-        destination_file.flush()?;
-        destination_file.sync_all()?;
-        Ok(())
+        std::io::copy(&mut source, &mut staged.file)?;
+        staged.file.sync_all()?;
+        rename_windows_held_file(&staged, name)
     })();
     if result.is_err() {
-        kettle_state::discard_created_private_file(destination_file, destination);
-        return result;
+        kettle_state::discard_created_private_file(staged.file, &staged.path);
     }
-    drop(destination_file);
-    if let Some(parent) = destination.parent() {
-        sync_parent(parent)?;
-    }
-    Ok(())
+    result
 }
 
 #[cfg(windows)]
@@ -2358,15 +2407,52 @@ fn authenticate_pending_release(
 }
 
 #[cfg(windows)]
-fn authenticate_pending_upgrade(
+fn matching_pending_journal(prefix: &Path, pending: &PendingUpdate) -> Option<Journal> {
+    pending_journal(prefix).filter(|journal| {
+        journal.transaction_id == pending.transaction_id
+            && journal.target_version == pending.target_version
+    })
+}
+
+#[cfg(windows)]
+fn pending_rollback_due(prefix: &Path, pending: &PendingUpdate) -> bool {
+    pending.attempts == MAX_PENDING_ATTEMPTS
+        && pending.handoff_timeouts < MAX_HANDOFF_TIMEOUTS
+        && matching_pending_journal(prefix, pending).is_some()
+}
+
+#[cfg(windows)]
+fn pending_executable(prefix: &Path, pending: &PendingUpdate) -> Option<JournalEntry> {
+    let journal = matching_pending_journal(prefix, pending)?;
+    if !matches!(
+        journal.phase,
+        JournalPhase::Applying | JournalPhase::RollingBack
+    ) {
+        return None;
+    }
+    journal.entries.into_iter().find(|entry| {
+        entry.relative == "kettle.exe"
+            && entry.existed
+            && matches!(
+                entry.state,
+                JournalEntryState::Prepared | JournalEntryState::Installed
+            )
+    })
+}
+
+#[cfg(windows)]
+fn authenticate_pending_handoff(
+    prefix: &Path,
     pending: &PendingUpdate,
     public_key: &[u8; 32],
     now: SystemTime,
-    installed: &semver::Version,
-) -> Result<AvailableUpdate, UpdateError> {
+    running: &semver::Version,
+) -> Result<(), UpdateError> {
     let update = authenticate_pending_release(pending, public_key, now)?;
-    require_strict_upgrade(&update.version, installed)?;
-    Ok(update)
+    if update.version == *running && pending_executable(prefix, pending).is_some() {
+        return Ok(());
+    }
+    require_strict_upgrade(&update.version, running)
 }
 
 #[cfg(windows)]
@@ -2412,14 +2498,131 @@ fn spawn_pending_helper(prefix: &Path) -> Result<(), UpdateError> {
     let pending = load_pending(prefix)?;
     let installed = semver::Version::parse(env!("CARGO_PKG_VERSION"))
         .expect("the crate package version is valid semver");
-    authenticate_pending_upgrade(&pending, &UPDATE_PUBLIC_KEY, SystemTime::now(), &installed)?;
-    let helper = verify_pending_helper(prefix, &pending)?;
+    authenticate_pending_handoff(
+        prefix,
+        &pending,
+        &UPDATE_PUBLIC_KEY,
+        SystemTime::now(),
+        &installed,
+    )?;
+    let (helper, _) = handoff_helper(prefix, &pending, true)?;
     std::process::Command::new(&helper.path)
         .arg("--kettle-apply-pending-update")
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
         .map(|_| ())
         .map_err(UpdateError::from)
+}
+
+#[cfg(windows)]
+fn handoff_helper(
+    prefix: &Path,
+    pending: &PendingUpdate,
+    stage: bool,
+) -> Result<(VerifiedWindowsHelper, bool), UpdateError> {
+    let staged = verify_pending_helper(prefix, pending)?;
+    let rollback = pending_rollback_due(prefix, pending);
+    let replacement = pending_executable(prefix, pending);
+    if !rollback && replacement.is_none() {
+        return Ok((staged, false));
+    }
+    // Older helpers compare against the version from before rollback.
+    // If rollback already restored the original executable, its staged
+    // helper matches again and the copy left by the retry can be stale.
+    let (mut installed, _) = open_transaction_snapshot(&prefix.join("kettle.exe"))?;
+    let size = installed.metadata()?.len();
+    let hash = sha256_open_file(&mut installed)?;
+    if size == pending.helper_size && hash == pending.helper_sha256 {
+        return Ok((staged, rollback));
+    }
+    if !rollback
+        && !replacement
+            .is_some_and(|entry| size == entry.replacement_size && hash == entry.replacement_sha256)
+    {
+        return Err(UpdateError::Transaction(
+            "installed executable changed before update retry".into(),
+        ));
+    }
+    Ok((rollback_helper(prefix, pending, stage)?, rollback))
+}
+
+#[cfg(windows)]
+fn rollback_helper(
+    prefix: &Path,
+    pending: &PendingUpdate,
+    stage: bool,
+) -> Result<VerifiedWindowsHelper, UpdateError> {
+    // The staged version may refuse even rollback at its attempt limit.
+    // PID zero reserves one reusable copy per transaction for the running version.
+    let (_, timestamp) =
+        transaction_id_parts(&pending.transaction_id).expect("validated pending transaction id");
+    let name = format!(".kettle-update-helper-0-{timestamp}.exe");
+    let (parent, path) = anchored_destination(prefix, Path::new(&name), false)?;
+    let installed = prefix.join("kettle.exe");
+    let (mut source, _) = open_transaction_snapshot(&installed)?;
+    if stage && !path.try_exists()? {
+        // A concurrent startup can win the rename. Verify its file below.
+        match copy_file_new_durable(&mut source, prefix, &name) {
+            Err(UpdateError::Io(error)) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            result => result?,
+        }
+    }
+    let (mut file, _) = open_transaction_snapshot(&path)?;
+    if file.metadata()?.len() != source.metadata()?.len()
+        || sha256_open_file(&mut file)? != sha256_open_file(&mut source)?
+    {
+        return Err(UpdateError::Transaction(
+            "rollback helper does not match the installed executable".into(),
+        ));
+    }
+    Ok(VerifiedWindowsHelper {
+        path,
+        _parent: parent,
+        _file: file,
+    })
+}
+
+#[cfg(windows)]
+fn rollback_exhausted_update(
+    prefix: &Path,
+    mut pending: PendingUpdate,
+    public_key: &[u8; 32],
+    now: SystemTime,
+    running: &semver::Version,
+) -> Result<(), UpdateError> {
+    authenticate_pending_handoff(prefix, &pending, public_key, now, running)?;
+    if !pending_rollback_due(prefix, &pending) || load_pending(prefix)? != pending {
+        return Err(UpdateError::Transaction(
+            "no matching interrupted update to roll back".into(),
+        ));
+    }
+    // Checkpoint the single rollback-only handoff before waiting. A crash
+    // cannot cause a fourth install or an endless loop of helper launches.
+    pending.attempts += 1;
+    pending.last_error = Some("the final rollback was interrupted".into());
+    persist_pending(prefix, &pending)?;
+    let result = wait_for_windows_update_targets(prefix).and_then(|()| {
+        if load_pending(prefix)? != pending {
+            return Err(UpdateError::Transaction(
+                "pending update changed before rollback".into(),
+            ));
+        }
+        let journal = matching_pending_journal(prefix, &pending).ok_or_else(|| {
+            UpdateError::Transaction("update journal changed before rollback".into())
+        })?;
+        recover_validated_transaction(prefix, journal)
+    });
+    if load_pending(prefix)? == pending {
+        pending.last_error = Some(match &result {
+            Ok(()) => {
+                pending.attempts = MAX_PENDING_ATTEMPTS;
+                "the previous installation was restored".into()
+            }
+            Err(error) => error.to_string().chars().take(4096).collect(),
+        });
+        persist_pending(prefix, &pending)?;
+    }
+    result
 }
 
 /// Bounds how long the helper waits for the update-transaction and
@@ -2493,12 +2696,25 @@ fn run_pending_update_helper_inner_with_timeout(
         return Ok(());
     }
     let helper_pending = load_pending(prefix)?;
-    let verified_helper = verify_pending_helper(prefix, &helper_pending)?;
+    let (verified_helper, rollback) = handoff_helper(prefix, &helper_pending, false)?;
     let (current_helper_file, _) = open_transaction_snapshot(helper)?;
-    if !same_transaction_file_identity(&verified_helper._file, &current_helper_file)? {
+    if !same_transaction_file_identity(&verified_helper._file, &current_helper_file)?
+        || verified_helper.path.canonicalize()? != helper
+    {
         return Err(UpdateError::Transaction(
             "running pending helper does not match the authenticated helper identity".into(),
         ));
+    }
+    if rollback {
+        let running = semver::Version::parse(env!("CARGO_PKG_VERSION"))
+            .expect("the crate package version is valid semver");
+        return rollback_exhausted_update(
+            prefix,
+            helper_pending,
+            &UPDATE_PUBLIC_KEY,
+            SystemTime::now(),
+            &running,
+        );
     }
     let install = ManagedInstall {
         prefix: prefix.to_path_buf(),
@@ -2506,29 +2722,25 @@ fn run_pending_update_helper_inner_with_timeout(
         marker_path: prefix.join(".kettle-install.json"),
     };
     let result = (|| {
-        let pending = begin_pending_attempt(prefix, helper)?;
+        let pending = begin_pending_attempt(prefix, helper_pending)?;
         wait_for_windows_update_targets(prefix)?;
-        let current = load_pending(prefix)?;
-        if current.transaction_id != pending.transaction_id
-            || prefix.join(&current.helper).canonicalize()? != helper
-        {
+        if load_pending(prefix)? != pending || verified_helper.path.canonicalize()? != helper {
             return Err(UpdateError::Transaction(
                 "pending helper changed while waiting for the run lock".into(),
             ));
         }
 
-        let installed_version = installed_windows_version(&install.executable)?;
-        confirm_committed_transaction(prefix, &installed_version)?;
+        confirm_committed_transaction(prefix, &installed_windows_version(&install.executable)?)?;
         recover_transaction(prefix)?;
         let backup = prefix.join(format!(".kettle-update-backup-{}", pending.transaction_id));
         if backup.exists() {
             remove_orphan_windows_backup_checked(prefix, &backup)?;
         }
-        let update = authenticate_pending_upgrade(
-            &pending,
-            &UPDATE_PUBLIC_KEY,
-            SystemTime::now(),
-            &installed_version,
+        let update = authenticate_pending_release(&pending, &UPDATE_PUBLIC_KEY, SystemTime::now())?;
+        // Rollback may have restored the previous executable under both locks.
+        require_strict_upgrade(
+            &update.version,
+            &installed_windows_version(&install.executable)?,
         )?;
         let mut archive = verify_pending_archive(prefix, &pending)?;
         let package = load_windows_package(
@@ -2570,7 +2782,7 @@ fn run_pending_update_helper_inner_with_timeout(
     // after the commit and pending-record removal are durable, otherwise the
     // synchronous integration refresh deadlocks behind this helper.
     release_windows_update_locks_then(running_lock, update_lock, || {
-        refresh_platform_integration(&install, &integration_script);
+        refresh_platform_integration(&install.prefix, &integration_script);
     });
     Ok(())
 }
@@ -2587,11 +2799,13 @@ fn release_windows_update_locks_then<T>(
 }
 
 #[cfg(windows)]
-fn begin_pending_attempt(prefix: &Path, helper: &Path) -> Result<PendingUpdate, UpdateError> {
-    let mut pending = load_pending(prefix)?;
-    if prefix.join(&pending.helper).canonicalize()? != helper {
+fn begin_pending_attempt(
+    prefix: &Path,
+    mut pending: PendingUpdate,
+) -> Result<PendingUpdate, UpdateError> {
+    if load_pending(prefix)? != pending {
         return Err(UpdateError::Transaction(
-            "pending record does not name this update helper".into(),
+            "pending update changed before installation".into(),
         ));
     }
     if pending.attempts >= MAX_PENDING_ATTEMPTS {
@@ -2872,6 +3086,10 @@ fn remove_orphan_windows_backup_checked(
             .ok_or_else(|| UpdateError::Transaction("backup path has no name".into()))?,
     );
     let mut tree = hold_windows_two_level_tree(prefix, &root_relative, Some(BACKUP_MARKER_FILE))?;
+    // Cleanup can stop after the marker is removed but before the directory is gone.
+    if tree.files.is_empty() && tree.nested.is_none() {
+        return tree.delete();
+    }
     let marker_file = tree
         .files
         .iter_mut()
@@ -4653,13 +4871,21 @@ struct WindowsHeldTree {
 #[cfg(windows)]
 impl WindowsHeldTree {
     fn delete(self) -> Result<(), UpdateError> {
-        for (_, held) in &self.files {
-            mark_windows_handle_for_deletion(&held.file)?;
+        // An interrupted cleanup needs the marker to recognize the remaining backup.
+        let mut marker = None;
+        for (relative, held) in self.files {
+            if relative == Path::new(BACKUP_MARKER_FILE) {
+                marker = Some(held);
+            } else {
+                mark_windows_handle_for_deletion(&held.file)?;
+            }
         }
-        drop(self.files);
         if let Some(nested) = self.nested {
             mark_windows_handle_for_deletion(&nested.directory)?;
             drop(nested);
+        }
+        if let Some(marker) = marker {
+            mark_windows_handle_for_deletion(&marker.file)?;
         }
         mark_windows_handle_for_deletion(&self.root.directory)?;
         drop(self.root);
@@ -4785,7 +5011,6 @@ fn hold_windows_two_level_tree(
             files.push((relative, held));
         }
     }
-    files.sort_by(|left, right| left.0.cmp(&right.0));
     Ok(WindowsHeldTree {
         root,
         nested,
@@ -5089,7 +5314,11 @@ fn open_transaction_snapshot(path: &Path) -> Result<(File, Option<u32>), UpdateE
             .share_mode(FILE_SHARE_READ)
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
     }
-    let file = match options.open(path) {
+    #[cfg(windows)]
+    let open_result = retry_windows_sharing_violation(|| options.open(path));
+    #[cfg(not(windows))]
+    let open_result = options.open(path);
+    let file = match open_result {
         Ok(file) => file,
         Err(error) => {
             #[cfg(target_os = "linux")]
@@ -5907,6 +6136,12 @@ fn recover_transaction(prefix: &Path) -> Result<(), UpdateError> {
     }
     let journal: Journal = serde_json::from_slice(&bytes)?;
     validate_journal(&journal)?;
+    recover_validated_transaction(prefix, journal)
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+fn recover_validated_transaction(prefix: &Path, journal: Journal) -> Result<(), UpdateError> {
+    let journal_path = prefix.join(".kettle-update-journal.json");
     let backup_dir = prefix.join(&journal.backup_dir);
     validate_incomplete_backup_destinations(prefix, &journal)?;
     let _backup_root = validate_backup_tree(prefix, &backup_dir, &journal)?;
@@ -7067,14 +7302,24 @@ fn remove_new_backup_dir_checked(prefix: &Path, path: &Path) -> Result<(), Updat
 
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub(crate) fn unique_suffix() -> String {
-    format!(
-        "{}-{}",
-        std::process::id(),
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|duration| duration.as_nanos())
-            .unwrap_or(0)
-    )
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static LAST_STAMP: AtomicU64 = AtomicU64::new(0);
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX))
+        .unwrap_or(0);
+    // Keep stamps strictly increasing per process so rapid calls or a stalled
+    // clock never collide while staying compatible with `is_transaction_id`.
+    let mut prev = LAST_STAMP.load(Ordering::Relaxed);
+    let stamp = loop {
+        let next = prev.saturating_add(1).max(now);
+        match LAST_STAMP.compare_exchange_weak(prev, next, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => break next,
+            Err(current) => prev = current,
+        }
+    };
+    format!("{}-{stamp}", std::process::id())
 }
 
 #[cfg(windows)]
@@ -7099,11 +7344,24 @@ fn transaction_id_parts(value: &str) -> Option<(u32, u128)> {
         .then_some((process_id_value, epoch_nanos_value))
 }
 
+// The helper canonicalizes its own path. Windows PowerShell 5.1 and the
+// installer both need a local drive path for -File and -Prefix.
+#[cfg(any(windows, test))]
+fn powershell_install_prefix(canonical: &str) -> Option<&str> {
+    let path = canonical.strip_prefix(r"\\?\")?;
+    matches!(path.as_bytes(), [drive, b':', b'\\', ..] if drive.is_ascii_alphabetic())
+        .then_some(path)
+}
+
 #[cfg(windows)]
-fn refresh_platform_integration(install: &ManagedInstall, verified_script: &[u8]) {
+fn refresh_platform_integration(canonical: &Path, verified_script: &[u8]) {
     use std::os::windows::process::CommandExt as _;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let script = install.prefix.join("install.ps1");
+    let Some(prefix) = canonical.to_str().and_then(powershell_install_prefix) else {
+        log::warn!("skipping integration refresh outside a local Windows drive");
+        return;
+    };
+    let script = Path::new(prefix).join("install.ps1");
     let Ok(retained_script) = retain_verified_integration_script(&script, verified_script) else {
         log::warn!(
             "could not retain the verified post-update integration script; skipping integration refresh"
@@ -7116,15 +7374,22 @@ fn refresh_platform_integration(install: &ManagedInstall, verified_script: &[u8]
         );
         return;
     };
-    let _ = std::process::Command::new(powershell)
+    if !matches!(script.canonicalize(), Ok(path) if path == canonical.join("install.ps1")) {
+        log::warn!("skipping integration refresh because the installer path changed");
+        return;
+    }
+    let result = std::process::Command::new(powershell)
         .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
         .arg(&script)
         .arg("-RefreshIntegration")
         .arg("-Prefix")
-        .arg(&install.prefix)
+        .arg(prefix)
         .creation_flags(CREATE_NO_WINDOW)
         .status();
     drop(retained_script);
+    if !result.is_ok_and(|status| status.success()) {
+        log::warn!("Windows integration refresh failed after the update");
+    }
 }
 
 #[cfg(windows)]
@@ -7670,6 +7935,37 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn windows_staging_waits_for_zip_installer_recovery() {
+        let root = test_tempdir();
+        let prefix = root.path().join("kettle.\u{e9}");
+        let sibling = root.path().join("kettle.\u{e9}.install-transaction");
+        fs::create_dir(&prefix).unwrap();
+        let executable = prefix.join("kettle.exe");
+        fs::write(&executable, b"fixture").unwrap();
+        let marker = marker_json("6.2.0").unwrap();
+        fs::write(prefix.join(".kettle-install.json"), marker).unwrap();
+        let install = detect_managed_install_at(&executable).unwrap();
+        let prepare = || prepare_update_transaction(&install, &semver::Version::new(6, 2, 0));
+
+        let lock = prepare().unwrap();
+        fs::create_dir(&sibling).unwrap();
+        assert!(matches!(prepare(), Err(UpdateError::UpdateLocked)));
+        drop(lock);
+        let error = prepare().unwrap_err().to_string();
+        assert!(error.contains("install.ps1") && error.contains("-Prefix"));
+
+        let transaction = Transaction::begin(&install.prefix, "6.2.0").unwrap();
+        transaction.commit().unwrap();
+        let journal = prefix.join(".kettle-update-journal.json");
+        assert!(prepare().is_err());
+        assert!(journal.is_file());
+        fs::remove_dir(sibling).unwrap();
+        let _lock = prepare().unwrap();
+        assert!(!journal.exists());
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn linux_startup_and_update_entrypoints_recover_before_provenance_verification() {
@@ -7755,13 +8051,7 @@ mod tests {
         // here". A marker carrying a version no kettle installer would write
         // is not this build's marker.
         marker.channel = "stable".into();
-        // `unknown` is what the installers write when they cannot determine a
-        // version, so it has to verify. Refusing it would report those
-        // installations as unmanaged and break `kettle update` for them. See
-        // `scripts/install-unix.py`, which permits exactly this string, and
-        // `scripts/install.ps1` (archived at the `v3.3.0` tag), which
-        // substitutes it.
-        //
+        // Both installers record `unknown` when the version probe fails.
         // On Linux the marker is itself a provenance-recorded file, so
         // rewriting it invalidates the record that was seeded from its old
         // bytes; re-seed so this measures the version rule and not a stale
@@ -8031,11 +8321,16 @@ mod tests {
         assert_eq!(fs::read(sentinel).unwrap(), b"must survive");
     }
 
-    #[cfg(windows)]
     #[test]
     fn windows_payload_paths_are_an_exact_two_level_grammar() {
         for valid in [
             "kettle.exe",
+            "kettle.com",
+            "install.ps1",
+            "kettle.ico",
+            "LICENSE",
+            "NOTICE",
+            "CHANGELOG.md",
             "README.md",
             "kettle-package-manifest.json",
             "shell-integration/kettle.bash",
@@ -8047,6 +8342,7 @@ mod tests {
         }
         for invalid in [
             "KETTLE.EXE",
+            "kettle-media-worker.exe",
             ".kettle-install.json",
             "shell-integration",
             "shell-integration/extra.ps1",
@@ -12024,6 +12320,28 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn windows_helper_retries_an_empty_orphan_but_preserves_unmarked_contents() {
+        let root = test_tempdir();
+        let backup = root.path().join(".kettle-update-backup-123-456");
+        let shell = backup.join("shell-integration");
+        fs::create_dir_all(&shell).unwrap();
+        assert!(remove_orphan_windows_backup_checked(root.path(), &backup).is_err());
+        fs::remove_dir(shell).unwrap();
+        let file = backup.join("README.md");
+        fs::write(&file, b"keep").unwrap();
+        assert!(remove_orphan_windows_backup_checked(root.path(), &backup).is_err());
+        fs::remove_file(file).unwrap();
+
+        remove_orphan_windows_backup_checked(root.path(), &backup).unwrap();
+        Transaction::begin_with_transaction_id(root.path(), "99.0.0", "123-456")
+            .unwrap()
+            .rollback()
+            .unwrap();
+        assert!(!backup.exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn windows_stale_cleanup_removes_only_bounded_marked_orphan_backups() {
         let root = test_tempdir();
         let valid = root.path().join(".kettle-update-backup-123-456");
@@ -12039,6 +12357,17 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
+        let shell = valid.join("shell-integration");
+        fs::create_dir(&shell).unwrap();
+        let tree = hold_windows_two_level_tree(
+            root.path(),
+            Path::new(".kettle-update-backup-123-456"),
+            Some(BACKUP_MARKER_FILE),
+        )
+        .unwrap();
+        fs::write(shell.join("kettle.ps1"), b"late file").unwrap();
+        assert!(tree.delete().is_err());
+        assert!(valid.join(BACKUP_MARKER_FILE).is_file());
         assert!(cleanup_stale_windows_update_files_if_idle(root.path()).unwrap());
         assert!(!valid.exists());
 
@@ -12364,6 +12693,216 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn windows_pending_retry_recognizes_its_own_interrupted_executable() {
+        let root = test_tempdir();
+        let prefix = root.path();
+        let pending = seed_windows_pending(prefix, 1);
+        let running = semver::Version::new(99, 0, 0);
+        let retries = || {
+            matches!(
+                inspect_pending_start_with(
+                    prefix,
+                    &pending_test_key(),
+                    pending_test_now(),
+                    &running
+                ),
+                Some(PendingStartInspection::Retry { .. })
+            )
+        };
+        let exe = Path::new("kettle.exe");
+        fs::write(prefix.join(exe), b"prior").unwrap();
+        assert!(!retries());
+        for id in ["123-457", &pending.transaction_id] {
+            let mut tx =
+                Transaction::begin_with_transaction_id(prefix, &pending.target_version, id)
+                    .unwrap();
+            tx.install_bytes(exe, b"target", None).unwrap();
+            let matched = id == pending.transaction_id;
+            assert_eq!(retries(), matched);
+            // The replacement can reach disk before its Installed checkpoint.
+            tx.journal.entries[0].state = JournalEntryState::Prepared;
+            tx.persist_journal().unwrap();
+            assert_eq!(retries(), matched);
+            recover_transaction(prefix).unwrap();
+            assert_eq!(fs::read(prefix.join(exe)).unwrap(), b"prior");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_helper_copy_never_exposes_partial_bytes() {
+        struct InterruptedCopy(PathBuf);
+        impl Read for InterruptedCopy {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                assert!(!self.0.try_exists()?, "partial helper visible during copy");
+                Err(std::io::Error::other("copy stopped"))
+            }
+        }
+
+        let root = test_tempdir();
+        let prefix = root.path();
+        let name = ".kettle-update-helper-0-456.exe";
+        let path = prefix.join(name);
+        let partial = b"part".as_slice().chain(InterruptedCopy(path.clone()));
+        let error = copy_file_new_durable(partial, prefix, name).unwrap_err();
+        assert!(error.to_string().contains("copy stopped"), "{error}");
+        assert!(fs::read_dir(prefix).unwrap().next().is_none());
+        copy_file_new_durable(b"complete".as_slice(), prefix, name).unwrap();
+        assert!(copy_file_new_durable(b"later".as_slice(), prefix, name).is_err());
+        assert_eq!(fs::read(path).unwrap(), b"complete");
+    }
+
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn unique_suffix_is_strictly_increasing_per_call() {
+        let first = unique_suffix();
+        let second = unique_suffix();
+        assert_ne!(first, second);
+        let (_, stamp_a) = first.split_once('-').unwrap();
+        let (_, stamp_b) = second.split_once('-').unwrap();
+        assert!(stamp_b.parse::<u64>().unwrap() > stamp_a.parse::<u64>().unwrap());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_retry_after_publication_uses_the_new_helper_before_the_last_attempt() {
+        let root = test_tempdir();
+        let prefix = root.path();
+        let pending = seed_windows_pending(prefix, MAX_PENDING_ATTEMPTS - 1);
+        let exe = Path::new("kettle.exe");
+        fs::copy(prefix.join(&pending.helper), prefix.join(exe)).unwrap();
+        let mut tx = Transaction::begin_with_transaction_id(
+            prefix,
+            &pending.target_version,
+            &pending.transaction_id,
+        )
+        .unwrap();
+        tx.install_bytes(exe, b"target", None).unwrap();
+        let current = rollback_helper(prefix, &pending, true)
+            .unwrap()
+            .path
+            .canonicalize()
+            .unwrap();
+        let old = prefix.join(&pending.helper).canonicalize().unwrap();
+        let error = run_pending_update_helper_inner(prefix, &old).unwrap_err();
+        assert!(error.to_string().contains("helper identity"), "{error}");
+        assert_eq!(load_pending(prefix).unwrap(), pending);
+
+        // The fixture has no Windows version resource. The retry reaches
+        // that check only after reserving the remaining install attempt.
+        let error = run_pending_update_helper_inner(prefix, &current).unwrap_err();
+        assert!(error.to_string().contains("version resource"), "{error}");
+        let recorded = load_pending(prefix).unwrap();
+        assert_eq!(recorded.attempts, MAX_PENDING_ATTEMPTS);
+
+        // Restoration can finish before its journal checkpoint. A copy
+        // left by the previous handoff then contains the wrong version.
+        fs::copy(&old, prefix.join(exe)).unwrap();
+        let (helper, rollback) = handoff_helper(prefix, &recorded, true).unwrap();
+        assert!(rollback);
+        assert_eq!(helper.path.canonicalize().unwrap(), old);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_last_attempt_can_only_roll_back_its_interrupted_update() {
+        let root = test_tempdir();
+        let prefix = root.path();
+        let mut pending = seed_windows_pending(prefix, MAX_PENDING_ATTEMPTS);
+        let exe = prefix.join("kettle.exe");
+        fs::write(&exe, b"prior").unwrap();
+        let retries = |major| {
+            matches!(
+                inspect_pending_start_with(
+                    prefix,
+                    &pending_test_key(),
+                    pending_test_now(),
+                    &semver::Version::new(major, 0, 0)
+                ),
+                Some(PendingStartInspection::Retry { .. })
+            )
+        };
+        for id in ["123-457", &pending.transaction_id] {
+            let mut tx =
+                Transaction::begin_with_transaction_id(prefix, &pending.target_version, id)
+                    .unwrap();
+            tx.install_bytes(Path::new("kettle.com"), b"shim", None)
+                .unwrap();
+            let matched = id == pending.transaction_id;
+            assert_eq!(retries(98), matched);
+            assert!(!retries(99));
+            tx.install_bytes(Path::new("kettle.exe"), b"target", None)
+                .unwrap();
+            assert_eq!(retries(99), matched);
+            assert!(!retries(100));
+            assert!(begin_pending_attempt(prefix, pending.clone()).is_err());
+            if matched {
+                pending.handoff_timeouts = MAX_HANDOFF_TIMEOUTS;
+                persist_pending(prefix, &pending).unwrap();
+                assert!(!retries(99));
+            }
+            recover_transaction(prefix).unwrap();
+            assert_eq!(fs::read(&exe).unwrap(), b"prior");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_exhausted_helper_restores_only_its_own_files_once() {
+        for conflict in [false, true] {
+            let root = test_tempdir();
+            let prefix = root.path();
+            let pending = seed_windows_pending(prefix, MAX_PENDING_ATTEMPTS);
+            let exe = prefix.join("kettle.exe");
+            fs::write(&exe, b"prior").unwrap();
+            let mut tx = Transaction::begin_with_transaction_id(
+                prefix,
+                &pending.target_version,
+                &pending.transaction_id,
+            )
+            .unwrap();
+            tx.install_bytes(Path::new("kettle.exe"), b"target", None)
+                .unwrap();
+            let path = rollback_helper(prefix, &pending, true).unwrap().path;
+            assert_ne!(path, prefix.join(&pending.helper));
+            assert_eq!(fs::read(&path).unwrap(), b"target");
+            assert_eq!(rollback_helper(prefix, &pending, true).unwrap().path, path);
+            fs::write(&path, b"edited").unwrap();
+            assert!(rollback_helper(prefix, &pending, false).is_err());
+            fs::write(&path, b"target").unwrap();
+            let old = prefix.join(&pending.helper).canonicalize().unwrap();
+            let error = run_pending_update_helper_inner(prefix, &old).unwrap_err();
+            assert!(error.to_string().contains("helper identity"));
+            let recover = |record, key: &[u8; 32]| {
+                rollback_exhausted_update(
+                    prefix,
+                    record,
+                    key,
+                    pending_test_now(),
+                    &semver::Version::new(99, 0, 0),
+                )
+            };
+            assert!(recover(pending.clone(), &[0; 32]).is_err());
+            assert_eq!(load_pending(prefix).unwrap(), pending);
+            tx.install_bytes(Path::new("README.md"), b"replacement", None)
+                .unwrap();
+            if conflict {
+                fs::write(prefix.join("README.md"), b"private").unwrap();
+            }
+            assert_eq!(recover(pending, &pending_test_key()).is_err(), conflict);
+            assert_eq!(fs::read(&exe).unwrap(), b"prior");
+            assert_eq!(pending_journal(prefix).is_some(), conflict);
+            if conflict {
+                assert_eq!(fs::read(prefix.join("README.md")).unwrap(), b"private");
+            }
+            let recorded = load_pending(prefix).unwrap();
+            assert!(!pending_rollback_due(prefix, &recorded));
+            assert!(recover(recorded, &pending_test_key()).is_err());
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn authenticated_pending_update_cannot_downgrade_installed_version() {
         let root = test_tempdir();
         seed_windows_pending(root.path(), 0);
@@ -12448,6 +12987,32 @@ mod tests {
         drop(retained);
     }
 
+    #[test]
+    fn powershell_only_receives_local_drive_paths() {
+        assert_eq!(
+            powershell_install_prefix(r"\\?\D:\User Apps\kettle"),
+            Some(r"D:\User Apps\kettle")
+        );
+        for path in [r"\\?\UNC\server\share", r"\\?\C:relative", r"\\.\C:\kettle"] {
+            assert_eq!(powershell_install_prefix(path), None);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn post_update_refresh_passes_the_canonical_install_to_windows_powershell() {
+        let root = test_tempdir();
+        let prefix = root.path().join("User Apps").join("kettle");
+        fs::create_dir_all(&prefix).unwrap();
+        let script = br#"param([switch]$RefreshIntegration, [string]$Prefix)
+if ($RefreshIntegration -and $Prefix -ceq $PSScriptRoot -and $Prefix -match '^[a-z]:\\') {
+    [IO.File]::WriteAllText((Join-Path $Prefix 'refreshed'), 'ok')
+}"#;
+        fs::write(prefix.join("install.ps1"), script).unwrap();
+        refresh_platform_integration(&prefix.canonicalize().unwrap(), script);
+        assert_eq!(fs::read(prefix.join("refreshed")).unwrap(), b"ok");
+    }
+
     #[cfg(windows)]
     #[test]
     fn pending_handoff_timeouts_have_a_grace_budget_and_reset_on_attempt() {
@@ -12488,8 +13053,7 @@ mod tests {
                 if reason.contains("still-running") && reason.contains("3 times")
         ));
 
-        let helper = root.path().join(&pending.helper).canonicalize().unwrap();
-        let started = begin_pending_attempt(root.path(), &helper).unwrap();
+        let started = begin_pending_attempt(root.path(), recorded).unwrap();
         assert_eq!(started.handoff_timeouts, 0);
         assert!(started.last_error.is_none());
     }
@@ -12568,9 +13132,8 @@ mod tests {
     fn windows_pending_attempt_is_checkpointed_before_fallible_work() {
         let root = test_tempdir();
         let pending = seed_windows_pending(root.path(), 1);
-        let helper = root.path().join(&pending.helper).canonicalize().unwrap();
 
-        let started = begin_pending_attempt(root.path(), &helper).unwrap();
+        let started = begin_pending_attempt(root.path(), pending).unwrap();
 
         assert_eq!(started.attempts, 2);
         assert!(started.last_error.is_none());

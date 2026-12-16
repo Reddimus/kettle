@@ -111,7 +111,7 @@ All of them snap when [`reduce-motion`](CONFIG.md#keys) holds motion back:
 | Option | Config key | Notes |
 | --- | --- | --- |
 | Background opacity | `background-opacity` | `20–100%` (stored as `0.0–1.0`). |
-| Window blur | `window-blur` | Native backdrop blur where supported; reads **Unavailable** (hollow knob) on X11, GNOME/unsupported Wayland, or Windows 10 while keeping opacity working (**Checking…** briefly while probing Wayland). |
+| Window blur | `window-blur` | Native backdrop blur where supported. Shows **Checking…** while probing Wayland and **Unavailable** (hollow knob) on X11, unsupported Wayland sessions such as GNOME, or Windows without a system backdrop. Opacity still works. |
 | Window padding | `window-padding-x` | `0–40 px` (writes both X and Y). |
 | Show pane titlebars | `show-titlebar` | `On` / `Off`. |
 
@@ -225,6 +225,10 @@ Renderer and GPU changes take effect on full restart; pending background
 changes note whether a new window or full restart is needed.
 
 ### Agents
+
+Agent previews and automatic `PATH` setup for new panes apply on macOS and
+Linux. On Windows the [installer](INSTALL.md#windows-11-x64) manages the user
+`PATH` and media previews are unavailable.
 
 | Option | Config key | Notes |
 | --- | --- | --- |

@@ -52,7 +52,8 @@ pull request and push to `main`:
   the Wayland golden-image comparison, desktop smokes, and software GPU
   checks. macOS adds UI-state geometry, native shortcut and titlebar smokes,
   and offscreen Metal checks. Windows adds native ConPTY and PowerShell
-  coverage and a release CLI smoke.
+  coverage, a release CLI smoke and
+  [isolated installer checks](testing/supply-chain.md#windows-installer).
 - **`msrv`** runs the locked workspace build and tests with Rust 1.95 on
   Ubuntu.
 - **`nightly`** and **`aarch64-linux`** are nonblocking early warnings.

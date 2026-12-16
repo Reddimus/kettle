@@ -28,11 +28,12 @@ releases remain authoritative for what has actually shipped.
 
 ## Platform transition
 
-- `v3.3.0` was the final Windows-supported release. It retained the Windows
-  archive, installer, and signed update target and taught installed clients to
-  explain the later missing target.
-- `v4.0.0` removed Windows distribution support. Retained Windows CI is compile
-  and regression coverage for conditional code, not a package or support claim.
+- `v3.3.0` shipped the Windows archive, installer and signed update target.
+  Its updater links to the release page when the target is missing.
+- From `v4.0.0` until `v6.2.0`, releases omitted Windows packages. Windows CI
+  continued to compile and test platform-specific code.
+- `v6.2.0` restores the [Windows 11 x64 ZIP](INSTALL.md#windows-11-x64),
+  `install.ps1` and the signed update target.
 
 ## Release eras
 

@@ -1057,20 +1057,29 @@ impl App {
         height: u32,
         mut pixels: Vec<u8>,
     ) -> Result<kettle_core::ImageData, kettle_media::FailureCode> {
-        let visible = media_visible_items(self.all_windows(ws), &self.media.cards);
+        let budget = kettle_core::GraphicsBudget::previews();
+        let mut evictions = None;
         loop {
-            match kettle_core::ImageData::try_with_budget(
-                width,
-                height,
-                pixels,
-                &kettle_core::GraphicsBudget::previews(),
-            ) {
+            match kettle_core::ImageData::try_with_budget(width, height, pixels, &budget) {
                 Ok(image) => return Ok(image),
                 Err(kettle_core::ImageRefusal::Invalid) => {
                     return Err(kettle_media::FailureCode::RenderResource);
                 }
                 Err(kettle_core::ImageRefusal::NoRoom(back)) => {
-                    if !self.evict_media_pixels(ws, &visible) {
+                    let order = evictions.get_or_insert_with(|| {
+                        let visible = media_visible_items(self.all_windows(ws), &self.media.cards);
+                        let mut shelves = self
+                            .all_windows(ws)
+                            .flat_map(|window| window.mux.panes.iter())
+                            .map(|(&pane, state)| (pane, &state.media_shelf));
+                        crate::media::Shelf::eviction_order(&mut shelves, visible)
+                    });
+                    let evicted = order.next().is_some_and(|(pane, item)| {
+                        window_with_pane(ws, &mut self.windows, pane)
+                            .and_then(|window| window.mux.panes.get_mut(&pane))
+                            .is_some_and(|pane| pane.media_shelf.evict_pixels(item))
+                    });
+                    if !evicted {
                         return Err(kettle_media::FailureCode::OverBudget);
                     }
                     pixels = back;
@@ -1767,27 +1776,6 @@ impl App {
                 &mut self.agent_launches,
             );
         }
-    }
-
-    /// Release the pixels of the least recently viewed shelf item in any
-    /// window that is not on screen. False when there is none.
-    pub(super) fn evict_media_pixels(&mut self, ws: &mut WindowState, visible: &[u64]) -> bool {
-        let oldest = self
-            .all_windows(ws)
-            .flat_map(|window| window.mux.panes.iter())
-            .filter_map(|(&pane, state)| {
-                state
-                    .media_shelf
-                    .eviction_candidate(visible)
-                    .map(|(viewed, item)| (viewed, pane, item))
-            })
-            .min();
-        let Some((_, pane, item)) = oldest else {
-            return false;
-        };
-        window_with_pane(ws, &mut self.windows, pane)
-            .and_then(|window| window.mux.panes.get_mut(&pane))
-            .is_some_and(|pane| pane.media_shelf.evict_pixels(item))
     }
 }
 

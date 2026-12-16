@@ -448,20 +448,6 @@ fn accessibility_hashes_the_visible_completion_projection() {
             && tree.contains("completion_overlay_rect(completion, self.menu_cell(ws))"),
         "assistive technology must hear each visible row's absolute position and the full set size"
     );
-    let receipt = tree
-        .split("if let Some(receipt) = overlay.media_paste_receipt.as_ref()")
-        .nth(1)
-        .and_then(|rest| rest.split("let mut root = Node::new(Role::Window)").next())
-        .expect("media receipt accessibility nodes");
-    assert!(
-        receipt.contains("let mut node = Node::new(Role::Button)")
-            && receipt.contains("node.add_action(AccessibilityAction::Click)")
-            && receipt.contains(
-                "media_receipt_accessibility_label(&receipt.kind, receipt.remote, &receipt.tr)"
-            )
-            && !receipt.contains("Role::Group"),
-        "receipt bodies must advertise their action and visible video details"
-    );
     let body = src
         .split("fn accessibility_key(&self, ws: &WindowState, overlay: &Overlay) -> u64")
         .nth(1)

@@ -39,7 +39,7 @@ flowchart TD
     cut_m --> tag["3 · scripts/tag-release.sh X.Y.Z<br/>git tag -s, verify-tag, push tag only"]
     tag --> gate{"release.yml:<br/>GitHub reports<br/>verification.verified"}
     gate -- "false" --> stop["release fails closed<br/>no artifacts published"]
-    gate -- "true" --> build["test + build 3 packages<br/>each with a SHA-256 sidecar"]
+    gate -- "true" --> build["test + build 4 packages<br/>each with a SHA-256 sidecar"]
     build --> sign["finalizer proves the secret matches<br/>packaging/update-public.pem,<br/>signs the domain-separated manifest"]
     sign --> publish["publish job reverifies size + SHA-256<br/>of the exact remote set, then makes it public"]
 ```
@@ -142,10 +142,10 @@ gh run download <run> -n kettle-macos-universal.zip -D <empty dir>
 just macos-update-smoke <dir>/kettle-macos-universal.zip
 ```
 
-A `workflow_dispatch` run builds, signs, notarizes and uploads every package
-as an artifact, and finalizes or publishes nothing. Given an archive with its
-`.sha256` beside it, the smoke checks the sidecar and runs the same live
-test. Record which candidate run and commit it tested.
+A `workflow_dispatch` run builds and uploads all packages as artifacts, signs
+and notarizes the macOS app, and skips finalization and publication. Given an
+archive with its `.sha256` beside it, the smoke checks the sidecar and runs
+the same live test. Record which candidate run and commit it tested.
 
 ## Pre-release competitive quality bar
 
@@ -167,8 +167,8 @@ reproducible evidence:
 - **Time/space complexity and performance:** measured throughput, input-to-paint
   latency, startup time, memory footprint, and scrollback/parser scaling.
 - **Animations, UI/UX, and visual fidelity:** frame pacing, smooth transitions,
-  native window/icon polish, theme fidelity, and accessibility across macOS and
-  Linux.
+  native window/icon polish, theme fidelity, and accessibility across macOS,
+  Linux and Windows 11. Include Windows Terminal as a native Windows peer.
 - **Agent cards and inline media presentation:** compare `kettle show` inline
   cards, centered viewers, pinned lanes, and paste receipts against peer
   terminals and desktop media viewers (for example Kitty, WezTerm, iTerm2,
@@ -237,34 +237,29 @@ release workflow copies `docs/changelog/` into the Linux tarball and the macOS
 bundle, the package templates install the directory, and a Linux self-update
 installs any manifest-verified file named `CHANGELOG-<major>.x.md`.
 
-### Windows retirement sequence
+### Windows packages
 
-Publish Windows-supported 3.3.0 before merging the 4.0 distribution removal.
-The 3.3.0 release must retain the Windows x86_64 archive, `install.ps1`, and the
-`x86_64-pc-windows-msvc` signed-manifest target. Verify that archive and target
-through the normal publication checks.
+Version `v6.2.0` restores Windows 11 x64 (MSVC). Build the
+flat `kettle-windows-x86_64.zip` with no enclosing folder. At the root,
+include `kettle.exe`, `kettle.com` (the renamed `kettle-console.exe`),
+`kettle.ico`, `install.ps1`, `LICENSE`, `NOTICE`, `README.md`, `CHANGELOG.md`
+and `kettle-package-manifest.json`. The only subdirectory is
+`shell-integration/`, with `kettle.bash`, `kettle.zsh`, `kettle.fish` and
+`kettle.ps1`. The Windows package omits the Unix media worker. Check the
+extracted archive and run the [isolated installer tests](testing/supply-chain.md#windows-installer)
+on Windows.
 
-Keep 3.3.0 as GitHub's latest release for at least one default 24-hour update
-interval so online Windows clients can receive its end-of-life behavior. Also
-retain a direct manual 3.3.0 download route for clients that missed that window.
-Only then may 4.0 remove the Windows package, installer, and manifest target.
+Releases from `v4.0.0` up to but excluding `v6.2.0` used three packages and
+three update targets. Windows CI still compiled and tested conditional code.
+Branch any 3.3.x hotfix from `v3.3.0` and retain all four packages and targets.
 
-For v4.0.0 only, the maintainer explicitly waived this 24-hour interval.
-GitHub published v3.3.0 at `2026-08-24T08:01:20Z` and v4.0.0 at
-`2026-08-24T21:23:20Z`, 13 hours 22 minutes apart. The direct v3.3.0 download
-route remained available when v4.0.0 went public. This one-release exception
-does not change the policy above.
-
-Starting with 4.0.0, release CI keeps only Linux x86_64, Linux aarch64, and
-macOS universal packages. Pull-request CI keeps `build (windows-latest)` as a
-compile and regression check for retained conditional code. It does not build
-a Windows package, run the retired installer or distribution harnesses, or
-claim Windows as a supported platform.
-
-Any later 3.3.x hotfix must branch from the `v3.3.0` tag, not from post-removal
-`main`. It must retain the four-package and four-target contract: Linux x86_64,
-Linux aarch64, macOS universal, and Windows x86_64. Post-removal release tooling
-rejects a pre-v4 manifest that contains only the three non-Windows targets.
+The `v3.3.0` updater linked to the release page when the Windows target
+disappeared. The plan was to keep `v3.3.0` as the latest release for one default
+24-hour update interval. The maintainer waived it for `v4.0.0` only. GitHub
+published `v3.3.0` at `2026-08-24T08:01:20Z` and `v4.0.0` at
+`2026-08-24T21:23:20Z`, 13 hours and 22 minutes apart. The
+[direct v3.3.0 download](https://github.com/Reddimus/kettle/releases/tag/v3.3.0)
+remained available.
 
 ## 2. Merge the signed release-cut pull request
 
@@ -370,17 +365,17 @@ signing key, before pushing the new tag.
 
 For a `v*` tag, `.github/workflows/release.yml` first requires a GitHub-verified
 annotated tag pointing at `origin/main` and checks the tag, `Cargo.toml`,
-`flake.nix`, and `CHANGELOG.md` versions. It then tests and builds three packages:
-Linux x86_64, Linux aarch64, and macOS universal. Each package gets a canonical
-SHA-256 sidecar. All three are named in the signed update manifest; macOS
-appears as `universal-apple-darwin`, since one archive covers both Apple
-architectures.
+`flake.nix`, and `CHANGELOG.md` versions. Starting with `v6.2.0` the workflow
+tests and builds four packages for Linux x86_64, Linux aarch64, macOS
+universal and Windows x86_64. Each gets a canonical SHA-256 sidecar and a
+signed update manifest entry. `universal-apple-darwin` covers both Apple
+architectures. `x86_64-pc-windows-msvc` selects `kettle-windows-x86_64.zip`.
 
 The `release-signing` environment supplies `KETTLE_UPDATE_SIGNING_KEY_PEM`. The
 finalizer proves that secret matches `packaging/update-public.pem`, signs the
-domain-separated update manifest, and stages the exact twelve-file release set:
-three packages, their three sidecars, the manifest and signature with their two
-sidecars, plus the rendered Homebrew formula and Arch `PKGBUILD`. The publish
+domain-separated update manifest, and stages exactly 14 files. These are
+four packages, their four sidecars, the manifest and signature with their two
+sidecars, the rendered Homebrew formula and the Arch `PKGBUILD`. The publish
 job reverifies those files, creates or resumes a draft release, uploads and
 checks the exact remote size/SHA-256 set, and only then makes the release public.
 The `promote` job then points GitHub's latest release at the highest published
@@ -399,8 +394,9 @@ newest release, since `kettle update` installs that one.
 
 ## Verify the published artifacts
 
-Run this from a trusted source checkout so the public key comes from the
-repository, not from the release being verified:
+For `v6.2.0` and later, replace `vX.Y.Z` with the release tag and run this
+from a trusted source checkout. Use the repository's public key. To check
+older releases, follow the instructions at the corresponding tag.
 
 ```bash
 set -euo pipefail
@@ -430,7 +426,8 @@ gh release download "$tag" --repo Reddimus/kettle --dir "$verify_dir"
     --verify-existing kettle-update-manifest.json --tag "$tag" \
     --asset x86_64-unknown-linux-gnu=kettle-linux-x86_64.tar.gz \
     --asset aarch64-unknown-linux-gnu=kettle-linux-aarch64.tar.gz \
-    --asset universal-apple-darwin=kettle-macos-universal.zip
+    --asset universal-apple-darwin=kettle-macos-universal.zip \
+    --asset x86_64-pc-windows-msvc=kettle-windows-x86_64.zip
 )
 ```
 

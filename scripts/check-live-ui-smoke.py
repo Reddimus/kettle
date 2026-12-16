@@ -7826,15 +7826,19 @@ def set_file_list_clipboard(paths: Sequence[Path]) -> Optional[subprocess.Popen]
     return None
 
 
-def wait_for_media_worker(live: LiveKettle, smoke: str, timeout_s: float = 10.0) -> None:
-    """Wait until Kettle finds its media worker, which makes video posters."""
+def wait_for_media_worker(
+    live: LiveKettle, smoke: str, timeout_s: float = 10.0, *, required: bool = True
+) -> bool:
+    """Wait for a definite worker status before checking receipt actions."""
     deadline = time.monotonic() + timeout_s
     media: object = None
     while time.monotonic() < deadline:
         media = live.json_ctl("get_state").get("media")
         if isinstance(media, dict) and media.get("availability") == "available":
-            return
+            return True
         if isinstance(media, dict) and media.get("availability") == "unavailable":
+            if not required:
+                return False
             break
         time.sleep(0.1)
     raise SystemExit(
@@ -15811,7 +15815,10 @@ def run_image_paste_receipt(kettle: str, root: Path, *, isolated_clipboard: bool
 
         center_x, center_y = rect_center(compact_rect)  # type: ignore[arg-type]
         live.ctl("send_mouse", params={"event": "move", "x": center_x, "y": center_y})
+        can_open = wait_for_media_worker(live, "image-paste-receipt", required=False)
         hovered_geo, hovered = wait_for_image_receipt(live, expanded=True)
+        if hovered.get("openable") is not can_open:
+            raise SystemExit("image-paste-receipt smoke: action disagrees with media availability")
         write_json(out / "hovered.geometry.json", hovered_geo)
         hovered_rect = hovered.get("rect")
         if not isinstance(hovered_rect, dict):
@@ -15834,7 +15841,7 @@ def run_image_paste_receipt(kettle: str, root: Path, *, isolated_clipboard: bool
                 "image-paste-receipt smoke: hovered and compact frames are visually unchanged"
             )
 
-        dismiss = hovered.get("dismiss_rect")
+        dismiss = hovered.get("dismiss_rect") if can_open else hovered.get("image_rect")
         if not isinstance(dismiss, dict):
             raise SystemExit("image-paste-receipt smoke: receipt omitted its dismiss target")
         center_x, center_y = rect_center(dismiss)  # type: ignore[arg-type]
@@ -15845,7 +15852,9 @@ def run_image_paste_receipt(kettle: str, root: Path, *, isolated_clipboard: bool
                 break
             time.sleep(0.05)
         else:
-            raise SystemExit("image-paste-receipt smoke: dismiss button left the receipt visible")
+            raise SystemExit("image-paste-receipt smoke: dismissal left the receipt visible")
+        if not contains_managed_paste_marker(live.json_ctl("read_screen")):
+            raise SystemExit("image-paste-receipt smoke: dismissal removed the pasted path")
 
         # A receipt describes the command line at paste time. A later edit must
         # dismiss it instead of leaving success chrome for a path the user

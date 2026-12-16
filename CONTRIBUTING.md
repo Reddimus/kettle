@@ -28,6 +28,10 @@ flowchart LR
     full --> ci["Multi-OS CI<br/>Ubuntu · macOS · Windows · MSRV 1.95"]
 ```
 
+On Windows 11 x64, use the MSVC toolchain and Windows PowerShell 5.1.
+Run `just gauntlet` and the [isolated installer checks](docs/testing/supply-chain.md#windows-installer)
+for installer changes. The strict and full recipes run on Linux and macOS.
+
 Fill in the [pull request template](.github/PULL_REQUEST_TEMPLATE.md) for a
 first-time reader: the trigger and user impact, the size change, and every
 verification command you ran, with any platform skips.
