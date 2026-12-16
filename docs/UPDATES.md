@@ -171,12 +171,14 @@ stateDiagram-v2
   conflict notice if an external writer modified a file), sync final
   `0600`/`0755` permissions and preserved descriptors on staged inodes before
   publication, and retain backups until a launched binary at or above the target
-  version confirms startup. One stuck entry never stops other files from
-  rolling back; pending rollbacks resume automatically without blocking
-  `--version`, `--help`, or `kettle ctl`, and `install.sh` / online installers
-  retire validated pending journals cleanly. macOS keeps per-install update
-  locks in `$XDG_STATE_HOME/kettle` (default `~/.local/state/kettle`),
-  outside `/Applications`. Linux uses `<prefix>/.kettle-update.lock`.
+  version confirms startup. If one file cannot be restored, rollback continues
+  with the others and retries on the next launch. On macOS and Linux,
+  `--version`, `--help` and `kettle ctl` remain available during recovery.
+  On Windows, even these commands exit with status `75` if they hand off to
+  the update helper. The Linux installers retire validated pending journals.
+  macOS keeps per-install update locks in `$XDG_STATE_HOME/kettle` (default
+  `~/.local/state/kettle`), outside `/Applications`. Linux uses
+  `<prefix>/.kettle-update.lock`.
 - **macOS displaced bundles & leftovers:** The displaced `.kettle-update-previous-*`
   bundle holds an advisory directory lock and device/inode record so the next
   start reaps it safely without colliding with concurrent updates. Any

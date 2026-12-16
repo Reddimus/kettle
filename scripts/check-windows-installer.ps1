@@ -1369,14 +1369,15 @@ try {
     }
 
     [IO.File]::WriteAllText($testUninstallKey, '{}')
-    $busyRoot = [KettleInstaller.NativeFileSystemV1]::LockRealDirectory($integrationPrefix)
+    $originalDirectory = [Environment]::CurrentDirectory
     try {
+        [Environment]::CurrentDirectory = $integrationPrefix
         Assert-InstallerRejected -Script $installedHelper -Arguments @{ Uninstall = $true } `
             -MessagePattern '*Cannot remove the nonempty or busy directory*' -Label 'busy install directory'
         Assert-PathAbsent $testUninstallKey 'incomplete registration at removal'
         Assert-PathAbsent $shortcutPath 'shortcut before directory removal'
     } finally {
-        $busyRoot.Dispose()
+        [Environment]::CurrentDirectory = $originalDirectory
     }
     & $installer -IntegrationTestRoot $integrationRoot -NoPath | Out-Null
 
@@ -2024,7 +2025,14 @@ try {
     $zipJournal = Join-Path $zipPrefix '.kettle-update-journal.json'
     [IO.File]::WriteAllText($zipJournal, '{}', $utf8NoBom)
     Assert-InstallerRejected -Script $zipInstaller -Arguments $zipArguments `
-        -MessagePattern '*unfinished Kettle update*' -Label 'release ZIP over a damaged update journal'
+        -MessagePattern '*unfinished Kettle update*verified ZIP*-Prefix*' -Label 'release ZIP over a damaged update journal'
+    Assert-InstallerRejected -Script (Join-Path $zipPrefix 'install.ps1') -Arguments @{ Uninstall = $true } `
+        -MessagePattern '*journal has an invalid artifact identity*' -Label 'removal with a damaged update journal'
+    $separate = Join-Path $tempRoot 'separate\kettle'
+    & $zipInstaller -Prefix $separate -IntegrationTestRoot $integrationRoot | Out-Null
+    Assert-Equal (Get-InstalledVersion $separate) $version 'separate copy during recovery'
+    & (Join-Path $separate 'install.ps1') -Uninstall -IntegrationTestRoot $integrationRoot | Out-Null
+    Assert-Equal ([IO.File]::ReadAllText($zipJournal)) '{}' 'preserved update journal'
     Remove-Item -LiteralPath $zipJournal -Force
     foreach ($name in '.kettle-update.lock', '.kettle-running.lock') {
         $lockPath = Join-Path $zipPrefix $name

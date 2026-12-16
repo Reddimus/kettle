@@ -150,9 +150,14 @@ You can append these options to the install command.
   without Start menu, registry, `PATH` or profile changes.
   Choose a private, dedicated folder named `kettle` on a fixed local drive.
 
-If an upgrade is interrupted, close Kettle and repeat the install command
-from the verified ZIP with the same prefix. If the installer reports a
-customized shortcut, rename that shortcut before retrying.
+If a ZIP installation is interrupted, close Kettle and repeat the command
+from the verified ZIP with the same prefix. Rename any customized shortcut
+the installer reports before retrying.
+
+If the installer reports an unfinished update, start the installed Kettle,
+close it and retry. A damaged update journal can prevent both replacement
+and removal. Leave that folder intact and use `-Prefix` above to install a
+separate copy. Launch `kettle.exe` from the new folder.
 
 Kettle runs shells natively through ConPTY. It prefers PowerShell 7, then
 Windows PowerShell 5.1, then the command interpreter in `%ComSpec%`. To run
