@@ -276,13 +276,31 @@ fn linux_header_edges_corners_and_constrained_windows() {
 #[test]
 fn linux_header_empty_space_routes_each_mouse_button() {
     use LinuxTitlebarGesture as G;
-    assert_eq!(linux_titlebar_gesture(0, false), G::Drag);
+    assert_eq!(linux_titlebar_gesture(0, false), G::ArmDrag);
     assert_eq!(linux_titlebar_gesture(0, true), G::ToggleMaximize);
     for double in [false, true] {
         assert_eq!(linux_titlebar_gesture(1, double), G::Ignore);
         assert_eq!(linux_titlebar_gesture(2, double), G::WindowMenu);
         assert_eq!(linux_titlebar_gesture(3, double), G::Ignore);
     }
+}
+
+#[test]
+fn header_moves_only_after_a_held_press_passes_the_click_tolerance() {
+    let mut ws = WindowState::new(0, Mux::new());
+    ws.linux_titlebar = true;
+    ws.startup_scale = 2.0;
+    ws.titlebar_click = Some((std::time::Instant::now(), 50.0, 30.0));
+    assert!(!take_linux_title_drag(&mut ws, (80.0, 40.0)));
+    ws.titlebar_pressed = true;
+    assert!(!take_linux_title_drag(&mut ws, (58.0, 22.0)));
+    assert!(ws.titlebar_click.is_some());
+    assert!(take_linux_title_drag(&mut ws, (50.0, 21.0)));
+    assert!(ws.titlebar_click.is_none());
+
+    ws.titlebar_click = Some((std::time::Instant::now(), 50.0, 30.0));
+    ws.cancel_button_presses();
+    assert!(!take_linux_title_drag(&mut ws, (50.0, 21.0)));
 }
 
 #[test]
@@ -675,7 +693,7 @@ fn lone_header_title_only_for_one_tab_in_the_linux_header() {
     }
     let source: String = include_str!("chrome.rs").split_whitespace().collect();
     for wiring in [
-        "letlone_title=lone_header_title(ws.linux_titlebar,labels.len(),(ws.editing_title.is_some(),ws.dock_preview.is_some()),self.cfg.tab_bar,self.cfg.tab_bar_pos,);",
+        "letlone_title=lone_header_title(ws.linux_titlebar,labels.len(),(self.title_edit_uses_top_bar(ws),ws.dock_preview.is_some()),self.cfg.tab_bar,self.cfg.tab_bar_pos,);",
         "linux_header:ws.linux_titlebar,lone_title,",
         "hovered_tab_idx:segments_hovered.filter(|_|!lone_title),",
     ] {
@@ -710,7 +728,7 @@ fn dock_preview_keeps_single_tab_gnome_header_at_46pt() {
 }
 
 /// A press on the lone title does what one on empty header space does:
-/// a primary press drags the window, a second within 400 ms and 4 points
+/// a drag moves the window, a second press within 400 ms and 4 points
 /// maximizes it, a secondary press opens the window menu and a middle one
 /// does nothing. With two tabs a press on a tab is left to the tab strip,
 /// as are presses on `+` and `≡`. The title keeps its AccessKit tab.
@@ -730,7 +748,7 @@ fn lone_header_title_presses_like_empty_header_space() {
         let (x, y) = centre(title);
         assert!(linux_title_space(&bar, x, y));
         for (button, double, gesture) in [
-            (0, false, G::Drag),
+            (0, false, G::ArmDrag),
             (0, true, G::ToggleMaximize),
             (1, false, G::Ignore),
             (2, false, G::WindowMenu),
@@ -813,12 +831,12 @@ fn lone_header_title_presses_like_empty_header_space() {
         let title_pos = centre(two.header_title_rect.unwrap());
         assert_eq!(
             linux_header_press(&two, title_pos, 0, false),
-            Some(Title(G::Drag))
+            Some(Title(G::ArmDrag))
         );
         let before_find = (two.search.0 - 12.0 * scale, 23.0 * scale);
         assert_eq!(
             linux_header_press(&two, before_find, 0, false),
-            Some(Title(G::Drag))
+            Some(Title(G::ArmDrag))
         );
     }
     // The window and an agent route header presses through these.

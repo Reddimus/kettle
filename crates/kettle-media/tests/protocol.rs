@@ -36,6 +36,14 @@ fn vectors() -> Vec<(Frame, Direction, &'static str)> {
             include_str!("golden/rendered.hex"),
         ),
         (
+            Frame::DetectedRendered {
+                kind: MediaKind::Raster,
+                rendered: common::animation(),
+            },
+            Direction::WorkerToParent,
+            include_str!("golden/animation.hex"),
+        ),
+        (
             Frame::Failure(Failure {
                 code: FailureCode::IndexOutOfRange,
             }),
@@ -64,7 +72,9 @@ fn every_job_source_theme_target_and_result_roundtrips() {
         JobKind::Mermaid,
         JobKind::Svg,
         JobKind::Raster,
+        JobKind::Animation,
         JobKind::MarkdownDiagrams { index: 31 },
+        JobKind::MarkdownPage { index: 31 },
         JobKind::VideoProbe,
         JobKind::VideoStills(VideoStills {
             count: 16,
@@ -177,11 +187,13 @@ fn every_job_source_theme_target_and_result_roundtrips() {
     )
     .unwrap();
     roundtrip(Frame::Rendered(r), Direction::WorkerToParent);
-    for n in 0..=26 {
+    assert_eq!(FailureCode::PdfPasswordRequired as u8, 28);
+    for (n, code) in FailureCode::ALL.into_iter().enumerate() {
         let mut b = bytes(include_str!("golden/failure.hex"));
-        b[11] = n;
-        let f = decode(&b, Direction::WorkerToParent).unwrap();
-        assert_eq!(encode(&f, Direction::WorkerToParent).unwrap(), b);
+        b[11] = n as u8;
+        let frame = Frame::Failure(Failure { code });
+        assert_eq!(decode(&b, Direction::WorkerToParent).unwrap(), frame);
+        assert_eq!(encode(&frame, Direction::WorkerToParent).unwrap(), b);
     }
 }
 #[test]
@@ -418,7 +430,9 @@ fn input_caps_fonts_and_video_options() {
         (JobKind::Mermaid, MAX_MERMAID_BYTES),
         (JobKind::Svg, MAX_SVG_BYTES),
         (JobKind::Raster, MAX_RASTER_BYTES),
+        (JobKind::Animation, MAX_RASTER_BYTES),
         (JobKind::MarkdownDiagrams { index: 0 }, MAX_MARKDOWN_BYTES),
+        (JobKind::MarkdownPage { index: 0 }, MAX_MARKDOWN_BYTES),
         // A PDF's bytes in the frame are held to what a frame carries; a
         // larger one goes by path, under its own 64 MiB cap.
         (JobKind::PdfPage { index: 0 }, MAX_RASTER_BYTES),
@@ -432,7 +446,7 @@ fn input_caps_fonts_and_video_options() {
         assert!(encode(&Frame::Job(j), Direction::ParentToWorker).is_err());
         // An over-limit blob is rejected even with a short physical frame.
         let offset = match kind {
-            JobKind::MarkdownDiagrams { .. } => 14,
+            JobKind::MarkdownDiagrams { .. } | JobKind::MarkdownPage { .. } => 14,
             JobKind::PdfPage { .. } => 17,
             _ => 13,
         };
@@ -830,6 +844,155 @@ fn auto_job_has_its_own_tag() {
     assert_eq!(decode(&encoded, Direction::ParentToWorker).unwrap(), frame);
 }
 
+#[test]
+fn viewer_jobs_never_cross_the_external_boundary() {
+    assert_eq!(JobKind::Animation.input_cap(), MAX_RASTER_BYTES);
+    assert_eq!(
+        JobKind::Animation.render_deadline(),
+        JobKind::Raster.render_deadline()
+    );
+    for (kind, tag) in [
+        (JobKind::Animation, 9),
+        (JobKind::MarkdownPage { index: 1 }, 10),
+    ] {
+        let mut job = common::external();
+        job.kind = kind;
+        let mut bytes = encode_job(&job.clone().into()).unwrap();
+        assert_eq!(bytes[HEADER_BYTES], tag);
+        let error = WireError::Validation(ValidationError::BadParams);
+        assert_eq!(
+            encode(&Frame::ExternalRequest(job), Direction::ExternalToParent),
+            Err(error)
+        );
+        bytes[6] = 3;
+        let report = decode_with_stats(&bytes, Direction::ExternalToParent);
+        assert_eq!(report.result, Err(error));
+        assert_eq!(report.allocations.requested_bytes, 0);
+    }
+}
+
+#[test]
+fn animation_tiles_require_a_bounded_evenly_divided_sheet() {
+    let mut frames = AnimationFrames {
+        columns: 2,
+        ends_us: vec![1, 2, MAX_VIDEO_DURATION_MS * 1000],
+        plays: 0,
+    };
+    assert_eq!(frames.tile(2048, 2048), Some((1024, 1024)));
+    for (w, h) in [(0, 2), (2, 0), (3, 2), (2, 3), (2050, 2), (2, 2050)] {
+        assert_eq!(frames.tile(w, h), None, "{w}x{h}");
+    }
+    frames.columns = 4;
+    assert_eq!(frames.tile(4, 1), None);
+    frames.columns = 1;
+    frames.ends_us = (1..=121).collect();
+    assert_eq!(frames.tile(4, 363), None);
+    frames.ends_us = (1..=120).collect();
+    assert_eq!(frames.tile(4, 360), Some((4, 3)));
+    roundtrip(
+        Frame::Rendered(Rendered {
+            width: 4,
+            height: 360,
+            layout: common::layout(4, 360),
+            rgba: vec![0; 4 * 360 * 4],
+            animation: Some(Animation::Frames(frames)),
+            ..common::rendered_as(MediaKind::Raster)
+        }),
+        Direction::WorkerToParent,
+    );
+}
+
+#[test]
+fn unused_animation_cells_are_transparent() {
+    let direction = Direction::WorkerToParent;
+    let mut rendered = common::animation();
+    let mut encoded = encode(&Frame::Rendered(rendered.clone()), direction).unwrap();
+    *rendered.rgba.last_mut().unwrap() = 255;
+    encoded[HEADER_BYTES + 12 + rendered.rgba.len() - 1] = 255;
+    let error = WireError::Validation(ValidationError::BadParams);
+    assert_eq!(encode(&Frame::Rendered(rendered), direction), Err(error));
+    let report = decode_with_stats(&encoded, direction);
+    assert_eq!(report.result, Err(error));
+    assert_eq!(report.allocations.requested_bytes, 0);
+}
+
+#[test]
+fn malformed_animation_metadata_is_refused_before_copying_pixels() {
+    let direction = Direction::WorkerToParent;
+    let good = bytes(include_str!("golden/animation.hex"));
+    let start = good.len() - (2 + 4 + 3 * 8 + 4);
+    for (columns, ends_us) in [
+        (0, vec![1, 2, 3]),
+        (4, vec![1, 2, 3]),
+        (1, vec![]),
+        (1, vec![1]),
+        (1, (1..=121).collect()),
+        (2, vec![0, 1, 2]),
+        (2, vec![1, 2, 2]),
+        (2, vec![2, 1, 3]),
+        (2, vec![1, 2, MAX_VIDEO_DURATION_MS * 1000 + 1]),
+        (1, vec![1, 2, 3]),
+        (3, vec![1, 2, 3]),
+    ] {
+        let frames = AnimationFrames {
+            columns,
+            ends_us,
+            plays: 2,
+        };
+        assert_eq!(frames.tile(2, 2), None, "{frames:?}");
+        let mut bad = good[..start].to_vec();
+        bad.extend([2, columns]);
+        bad.extend((frames.ends_us.len() as u32).to_le_bytes());
+        for end in &frames.ends_us {
+            bad.extend(end.to_le_bytes());
+        }
+        bad.extend(frames.plays.to_le_bytes());
+        let len = (bad.len() - HEADER_BYTES) as u32;
+        bad[7..11].copy_from_slice(&len.to_le_bytes());
+        let report = decode_with_stats(&bad, direction);
+        assert!(
+            matches!(report.result, Err(WireError::Validation(_))),
+            "{frames:?}"
+        );
+        assert_eq!(report.allocations.requested_bytes, 0);
+        let mut rendered = common::animation();
+        rendered.animation = Some(Animation::Frames(frames));
+        assert!(encode(&Frame::Rendered(rendered), direction).is_err());
+    }
+    let mut unknown = good;
+    unknown[start] = 3;
+    assert_eq!(decode(&unknown, direction), Err(WireError::UnknownEnum));
+}
+
+#[test]
+fn only_raster_replies_can_offer_playback() {
+    let direction = Direction::WorkerToParent;
+    for kind in [
+        MediaKind::Svg,
+        MediaKind::Video,
+        MediaKind::Pdf,
+        MediaKind::Markdown,
+    ] {
+        for typed in [false, true] {
+            let mut rendered = common::rendered_as(kind);
+            let reply = |rendered| {
+                if typed {
+                    Frame::DetectedRendered { kind, rendered }
+                } else {
+                    Frame::Rendered(rendered)
+                }
+            };
+            let mut encoded = encode(&reply(rendered.clone()), direction).unwrap();
+            *encoded.last_mut().unwrap() = 1;
+            let report = decode_with_stats(&encoded, direction);
+            assert!(report.result.is_err());
+            assert_eq!(report.allocations.requested_bytes, 0);
+            rendered.animation = Some(Animation::Available);
+            assert!(encode(&reply(rendered), direction).is_err());
+        }
+    }
+}
+
 /// A cached thumbnail job is tag 7, then the URI's digest, the seconds as
 /// a signed little-endian integer and the nanoseconds; nanoseconds past a
 /// second do not decode. It renders as a raster, with a raster's cap and
@@ -895,16 +1058,17 @@ fn svg_family_replies_obey_the_svg_result_ceiling() {
         rendered.rgba = vec![0; (width * height * 4) as usize];
         rendered.layout = common::layout(width, height);
         let fits = width <= MAX_SVG_RENDERED_EDGE && height <= MAX_SVG_RENDERED_EDGE;
-        let plain = encode(
-            &Frame::Rendered(rendered.clone()),
-            Direction::WorkerToParent,
-        )
-        .unwrap();
         for (kind, tag) in [
             (MediaKind::Svg, 1),
             (MediaKind::Mermaid, 2),
             (MediaKind::Markdown, 3),
         ] {
+            rendered.page = common::rendered_as(kind).page;
+            let plain = encode(
+                &Frame::Rendered(rendered.clone()),
+                Direction::WorkerToParent,
+            )
+            .unwrap();
             let mut typed = plain[..HEADER_BYTES].to_vec();
             typed[6] = 7;
             let size = u32::from_le_bytes(typed[7..11].try_into().unwrap()) + 1;
@@ -973,9 +1137,33 @@ fn actual_kind_roundtrips_without_altering_pixels_or_source() {
     }
 }
 
-/// A PDF page job names its page, and a PDF reply which page it is of how
-/// many: only a PDF reply does, a PDF reply always does, and the page is one
-/// of the document's, on encode and decode alike.
+#[test]
+fn markdown_pages_and_diagram_galleries_are_distinct_and_bounded() {
+    let kind = MediaKind::Markdown;
+    let mut rendered = common::rendered_as(kind);
+    rendered.page = Some(PageOf {
+        index: 31,
+        count: 32,
+    });
+    let frame = |rendered: &Rendered| Frame::DetectedRendered {
+        kind,
+        rendered: rendered.clone(),
+    };
+    roundtrip(frame(&rendered), Direction::WorkerToParent);
+    let mut bytes = encode(&frame(&rendered), Direction::WorkerToParent).unwrap();
+    let end = bytes.len();
+    bytes[end - 5..end - 1].copy_from_slice(&33u32.to_le_bytes());
+    assert!(decode(&bytes, Direction::WorkerToParent).is_err());
+    rendered.fence_sources.push("pie\n  \"a\" : 1".into());
+    rendered.fence_index = Some(0);
+    rendered.fence_count = 1;
+    assert!(rendered.validate_as(kind).is_err());
+    rendered.page = None;
+    roundtrip(frame(&rendered), Direction::WorkerToParent);
+    assert!(rendered.validate_as(MediaKind::Svg).is_err());
+}
+
+/// A PDF reply must identify a page in its document on encode and decode alike.
 #[test]
 fn a_pdf_page_says_which_page_it_is() {
     let mut job = common::job();
@@ -1062,13 +1250,11 @@ fn a_reply_source_goes_with_its_kind() {
     assert!(decode(&bytes, Direction::WorkerToParent).is_err());
 }
 
-/// Neither end reads the other version's frames: a version 8 worker or
-/// parent is restarted, never half understood, and so is a newer one.
 #[test]
 fn version_skew_either_way_is_restart_required() {
-    assert_eq!(PROTOCOL_VERSION, 9);
+    assert_eq!(PROTOCOL_VERSION, 10);
     for (_, direction, golden) in vectors() {
-        for version in [1u16, 2, 3, 4, 5, 6, 7, 8, 10] {
+        for version in (1..=PROTOCOL_VERSION + 1).filter(|&v| v != PROTOCOL_VERSION) {
             let mut skewed = bytes(golden);
             skewed[4..6].copy_from_slice(&version.to_le_bytes());
             assert_eq!(
@@ -1158,15 +1344,14 @@ fn a_stills_reply_carries_its_video_and_frame_times() {
         // Written past the encoder's checks, the decoder refuses it too.
         let mut bytes = typed(common::rendered_as(MediaKind::Video), MediaKind::Video).unwrap();
         let good = common::rendered_as(MediaKind::Video).video.unwrap();
-        // The video, then the flag that says no page follows.
-        let tail = [video_tail(&good), vec![0]].concat();
+        let tail = video_tail(&good);
         let at = bytes.len() - tail.len();
         assert_eq!(
             &bytes[at..],
             tail.as_slice(),
             "{name}: the tail is the video"
         );
-        let worse = [video_tail(bad.video.as_ref().unwrap()), vec![0]].concat();
+        let worse = video_tail(bad.video.as_ref().unwrap());
         bytes.truncate(at);
         bytes.extend_from_slice(&worse);
         let length = u32::try_from(bytes.len() - HEADER_BYTES).unwrap();
@@ -1180,8 +1365,7 @@ fn a_stills_reply_carries_its_video_and_frame_times() {
     }
     // Unknown codec and container tags are refused.
     let mut bytes = typed(common::rendered_as(MediaKind::Video), MediaKind::Video).unwrap();
-    // The video, then the flag that says no page follows.
-    let tail = [video_tail(&common::video_result()), vec![0]].concat();
+    let tail = video_tail(&common::video_result());
     let codec_at = bytes.len() - tail.len() + 1 + 8 + 4 + 4 + 2;
     let mut unknown_codec = bytes.clone();
     unknown_codec[codec_at] = VideoCodec::ALL.len() as u8;
@@ -1197,8 +1381,7 @@ fn a_stills_reply_carries_its_video_and_frame_times() {
     );
 }
 
-/// The bytes a video result takes near the end of a reply, before the page
-/// flag, as the codec writes them.
+/// A video result followed by the absent page and animation tags.
 fn video_tail(video: &VideoStillsResult) -> Vec<u8> {
     let mut out = vec![1];
     out.extend(video.info.duration_ms.to_le_bytes());
@@ -1220,6 +1403,7 @@ fn video_tail(video: &VideoStillsResult) -> Vec<u8> {
         out.extend(sample.actual_ms.to_le_bytes());
     }
     out.extend(video.tolerance_ms.to_le_bytes());
+    out.extend([0, 0]);
     out
 }
 
@@ -1276,7 +1460,7 @@ fn rendered_layout_and_exact_source_are_checked() {
     // A reply that skips the encoder's checks is refused on decode too.
     let mut bytes = encode(&Frame::Rendered(good.clone()), Direction::WorkerToParent).unwrap();
     let nan = f64::NAN.to_le_bytes();
-    let at = bytes.len() - (8 * 2 + 16 * 2 + 1 + 4 + "<svg/>".len());
+    let at = bytes.len() - (8 * 2 + 16 * 2 + 1 + 4 + "<svg/>".len() + 3);
     bytes[at..at + 8].copy_from_slice(&nan);
     assert!(decode(&bytes, Direction::WorkerToParent).is_err());
 }

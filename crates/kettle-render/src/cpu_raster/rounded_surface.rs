@@ -17,7 +17,7 @@ use super::{
     ConstBlend, CpuTarget, PixelRect, Premul, Raster, TABLE_SPAN_PIXELS, blend_premul, fine_fwidth,
     rasterize, smoothstep,
 };
-use crate::rounded_surface::{RoundedSurface, SHAPE_TOP_ROUNDED};
+use crate::rounded_surface::{RoundedSurface, SHAPE_SHADOW, SHAPE_TOP_ROUNDED};
 
 /// Draw `surfaces` in order, as `RoundedSurfacePipeline::draw_range` does on
 /// a `screen`-sized uniform, under an optional scissor.
@@ -150,7 +150,11 @@ impl<'a> Shape<'a> {
         let fw = fine_fwidth(x, y, distance, |x, y| self.distance(x, y));
         let aa = (fw * 0.5).max(0.25);
         let outer = 1.0 - smoothstep(-aa, aa, distance);
-        let inner = 1.0 - smoothstep(-aa, aa, distance + self.s.params[1].max(0.0));
+        let inner = if self.kind() == SHAPE_SHADOW {
+            1.0 - smoothstep(-self.s.params[1], 0.0, distance)
+        } else {
+            1.0 - smoothstep(-aa, aa, distance + self.s.params[1].max(0.0))
+        };
         let opacity = if self.kind() == 4.0 {
             self.s.params[3]
         } else {
@@ -280,6 +284,21 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn shadow_fades_smoothly_to_the_edge() {
+        let mut shadow = surface([40.0, 30.0], 8.0, 10.0);
+        shadow.params[2] = SHAPE_SHADOW;
+        shadow.stroke = [0.0; 4];
+        let fb = render(shadow, 40, 30);
+        let middle = 15 * 40;
+        let ramp = &fb.pixels()[middle..=middle + 10];
+        assert!(
+            ramp.windows(2)
+                .all(|pair| unpack(pair[0])[0] < unpack(pair[1])[0])
+        );
+        assert_eq!(unpack(ramp[10]), [255; 4]);
     }
 
     #[test]

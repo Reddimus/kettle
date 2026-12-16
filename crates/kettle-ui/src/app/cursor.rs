@@ -11,6 +11,7 @@ pub(super) fn modal_holds_cursor_steady(ws: &WindowState) -> bool {
     ws.ssh_input.is_some()
         || ws.palette_input.is_some()
         || ws.layout_picker_input.is_some()
+        || ws.global_search_input.is_some()
         || ws.theme_picker_input.is_some()
         || ws.hint_state.is_some()
         || ws.search.open
@@ -18,7 +19,7 @@ pub(super) fn modal_holds_cursor_steady(ws: &WindowState) -> bool {
         // all capture modal focus away from the blinking terminal cursor.
         || ws.editing_title.is_some()
         || ws.confirm_dialog.is_some()
-        || ws.settings_nav.is_some()
+        || (ws.settings_nav.is_some() && !ws.settings_previewing_cursor)
         || ws.context_menu.is_some()
         || ws.preview_overlay.is_some()
 }
@@ -106,6 +107,7 @@ impl App {
         use kettle_core::CursorShape;
         use kettle_core::TermMode;
         ws.vi_mode.is_none()
+            && ws.settings_nav.is_none()
             && ws
                 .mux
                 .active_focus()

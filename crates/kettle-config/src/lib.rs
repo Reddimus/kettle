@@ -5956,7 +5956,7 @@ impl Config {
                     }
                 }
                 "quick-terminal-hotkey" => {
-                    if e.value.eq_ignore_ascii_case("none") {
+                    if e.value.trim().is_empty() || e.value.eq_ignore_ascii_case("none") {
                         cfg.quick_terminal_hotkey = None;
                     } else if let Some(trigger) = parse_quick_terminal_hotkey(&e.value) {
                         cfg.quick_terminal_hotkey = Some(trigger);
@@ -16070,30 +16070,24 @@ mod quick_terminal_tests {
                 .quick_terminal_hotkey
                 .is_some()
         );
-        assert!(
-            Config::parse_text("quick-terminal-hotkey = none")
-                .quick_terminal_hotkey
-                .is_none()
-        );
-        // Case-insensitive position and `none`, and malformed hotkey lines keep the prior value.
         let mixed = Config::parse_text(
             "quick-terminal-position = Bottom\nquick-terminal-hotkey = cmd+escape\nquick-terminal-hotkey = ctrl+typo\n",
         );
         assert_eq!(mixed.quick_terminal_position, QuickTerminalPosition::Bottom);
-        assert!(mixed.quick_terminal_hotkey.is_some());
-        assert!(
-            Config::detect_malformed_values(
-                "quick-terminal-position = Bottom\nquick-terminal-hotkey = NONE\n"
-            )
-            .is_empty()
+        assert_eq!(
+            mixed.quick_terminal_hotkey,
+            parse_quick_terminal_hotkey("cmd+escape")
         );
-        assert!(
-            Config::parse_text(
-                "quick-terminal-hotkey = cmd+escape\nquick-terminal-hotkey = NONE\n"
-            )
-            .quick_terminal_hotkey
-            .is_none()
-        );
+        assert!(Config::detect_malformed_values("quick-terminal-position = Bottom").is_empty());
+        for reset in ["none", "NONE", "", "'  '"] {
+            let text =
+                format!("quick-terminal-hotkey = cmd+escape\nquick-terminal-hotkey = {reset}");
+            assert!(Config::detect_malformed_values(&text).is_empty());
+            assert!(
+                Config::parse_text(&text).quick_terminal_hotkey.is_none(),
+                "{text}"
+            );
+        }
         assert_eq!(
             Config::parse_text("quick-terminal-size = 0").quick_terminal_size,
             1

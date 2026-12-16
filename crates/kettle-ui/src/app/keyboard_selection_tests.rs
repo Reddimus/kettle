@@ -35,15 +35,17 @@ fn selection_actions_and_shift_click_are_wired() {
     let all = src
         .find("Action::SelectAll =>")
         .expect("SelectAll arm present");
-    assert!(
-        src[all..all + 300].contains("kettle_core::select_whole_buffer(&mut t);"),
-        "SelectAll must set the term selection"
-    );
     // SelectToTop/Bottom arm extends/sets the selection and scrolls.
     let edge = src
         .find("Action::SelectToTop | Action::SelectToBottom =>")
         .expect("SelectToTop/Bottom arm present");
-    let edge_body = &src[edge..edge + 2100];
+    let all_body = &src[all..edge];
+    assert!(all_body.contains("kettle_core::select_whole_buffer(&mut t);"));
+    let edge_body = src[edge..].split("Action::JumpPrevPrompt").next().unwrap();
+    for arm in [all_body, edge_body] {
+        let (before_selection, _) = arm.split_once("ws.mux.focused()").unwrap();
+        assert!(before_selection.contains("self.finish_selection_gesture(ws)"));
+    }
     assert!(
         edge_body.contains("sel.update(edge, side)") && edge_body.contains("t.scroll_display("),
         "SelectToTop/Bottom must extend the selection and reveal it by scrolling"

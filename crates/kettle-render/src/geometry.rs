@@ -71,8 +71,8 @@ pub(crate) fn placement_is_visible(
     placement: &kettle_core::Placement,
 ) -> bool {
     let row = i128::from(placement.abs_line) - i128::from(snapshot_viewport_top(snap));
-    let start = row as f64 + f64::from(placement.y_offset_cells);
-    let height = f64::from(placement.display_rows);
+    let start = row as f64 + placement.y_offset_cells;
+    let height = placement.display_rows;
     snap.screen_lines != 0
         && start.is_finite()
         && height.is_finite()
@@ -94,13 +94,14 @@ pub(crate) fn placement_intersects_clip(
     let Some(row) = placement_viewport_row(snap, placement) else {
         return false;
     };
-    let rect = inline_placement_rect(origin.0, origin.1, row, cell.0, cell.1, placement);
+    let (rect, clip) = inline_placement_geometry(origin, row, cell, placement, clip);
     placement_is_visible(snap, placement)
         && [rect.0, rect.1, rect.2, rect.3]
             .into_iter()
             .all(f32::is_finite)
         && rect.2 > 0.0
         && rect.3 > 0.0
+        && clip[3] > 0.0
         && rects_overlap(rect, (clip[0], clip[1], clip[2], clip[3]))
 }
 
@@ -135,20 +136,46 @@ pub(crate) fn visible_abs_row_y(
     Some(grid_top + (row as f32) * ch)
 }
 
-pub(crate) fn inline_placement_rect(
-    base_x: f32,
-    base_y: f32,
+pub(crate) fn inline_placement_geometry(
+    (base_x, base_y): (f32, f32),
     row: i64,
-    cell_width: f32,
-    cell_height: f32,
+    (cell_width, cell_height): (f32, f32),
     placement: &kettle_core::Placement,
-) -> (f32, f32, f32, f32) {
-    (
-        base_x + (placement.col as f32 + placement.x_offset_cells) * cell_width,
-        base_y + (row as f32 + placement.y_offset_cells) * cell_height,
-        placement.display_cols * cell_width,
-        placement.display_rows * cell_height,
-    )
+    mut clip: [f32; 4],
+) -> (Rect4, [f32; 4]) {
+    let x = base_x + (placement.col as f32 + placement.x_offset_cells as f32) * cell_width;
+    let y = base_y + (row as f32 + placement.y_offset_cells as f32) * cell_height;
+    if placement
+        .kitty_params
+        .is_some_and(|params| params.columns == 0 && params.rows == 0)
+    {
+        // Align the original pixel grid before applying a fractional scroll
+        // crop. The rounded PTY size cannot recover exact source dimensions.
+        let (width, height) = placement.source_rect.map_or(
+            (placement.img.width as f32, placement.img.height as f32),
+            |rect| (rect.width, rect.height),
+        );
+        let (cut, visible) = placement.source_crop.map_or((0.0, height), |crop| {
+            let Some((top, span)) = crop.normalized() else {
+                return (0.0, 0.0);
+            };
+            // Snapping may shift a cut edge beyond its scroll margin.
+            // The image pipeline clips destination and source together.
+            let mut bottom = clip[1] + clip[3];
+            if top > 0.0 {
+                clip[1] = clip[1].max(y);
+            }
+            if crop.bottom > 0.0 {
+                bottom = bottom.min(y + placement.display_rows as f32 * cell_height);
+            }
+            clip[3] = bottom - clip[1];
+            (height * top as f32, height * span as f32)
+        });
+        return ((x.round(), (y - cut).round() + cut, width, visible), clip);
+    }
+    let width = placement.display_cols as f32 * cell_width;
+    let height = placement.display_rows as f32 * cell_height;
+    ((x, y, width, height), clip)
 }
 
 /// Intersect the owning pane's drawable body with its terminal grid viewport.

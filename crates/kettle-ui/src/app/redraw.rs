@@ -200,6 +200,7 @@ pub(super) fn hover_snapshot_reuse_surface(ws: &WindowState) -> bool {
         || ws.palette_input.is_some()
         || ws.theme_picker_input.is_some()
         || ws.layout_picker_input.is_some()
+        || ws.global_search_input.is_some()
         || ws.ssh_input.is_some()
         || ws.settings_nav.is_some()
 }
@@ -302,14 +303,14 @@ pub(super) fn media_overlay_interaction(
             .find(|lane| lane.pane == open.pane)
             .map(|lane| lane.rect)
     });
-    let pointer = (!non_search_modal(ws))
+    let pointer = (ws.window_focused && !non_search_modal(ws))
         .then_some(ws.native_pointer)
         .flatten()
         .map(|p| (p.x as f32, p.y as f32));
     MediaOverlayInteraction {
         viewer_rect,
         pointer,
-        scrubbing: ws.lane_drag.is_some_and(|drag| drag.scrub),
+        scrubbing: ws.lane_drag.is_some_and(|drag| drag.scrub.is_some()),
     }
 }
 
@@ -409,7 +410,7 @@ impl App {
         let (ssh_query, ssh_hint) = match &ws.ssh_input {
             Some((query, _)) => (
                 Some(with_preedit(query)),
-                ssh_picker_hint(ssh_status.as_deref(), tr),
+                ssh_picker_hint(ssh_header_status_line(ws), tr),
             ),
             None => (None, String::new()),
         };
@@ -447,6 +448,10 @@ impl App {
             ),
             None => (None, String::new()),
         };
+        let global_search_query = ws
+            .global_search_input
+            .as_ref()
+            .map(|(query, _)| with_preedit(query));
         let (theme_picker_query, theme_picker_hint) = match &ws.theme_picker_input {
             Some(state) => (
                 Some(with_preedit(&state.query)),
@@ -511,7 +516,7 @@ impl App {
             ) {
                 pane_statuses.push(status);
             } else {
-                pane_statuses.extend(terminal_pane_status(
+                let mut status = terminal_pane_status(
                     pane,
                     status_cell,
                     self.selection_hint_status(ws, pane, status_cell, std::time::Instant::now()),
@@ -556,7 +561,17 @@ impl App {
                             row,
                         )
                     },
-                ));
+                );
+                if let Some(hint) = status.as_mut().filter(|status| status.selection_hint)
+                    && let Some(id) = ws.mux.active_focus()
+                    && let Some(jump) = self.scrollback_pill_for(ws, id, pane)
+                {
+                    let top = self
+                        .kept_history_label_for(ws, id, pane)
+                        .map_or(pane.1, |label| label.rect.1 + label.rect.3);
+                    hint.place_scrolled_selection(status_cell, jump.rect, top);
+                }
+                pane_statuses.extend(status);
             }
         }
         let terminal_surface = terminal_surface_available(ws);
@@ -717,6 +732,7 @@ impl App {
                 palette_hint,
                 layout_picker_query,
                 layout_picker_hint,
+                global_search_query,
                 theme_picker_query,
                 theme_picker_hint,
                 edit_title,
@@ -889,6 +905,7 @@ impl App {
             palette_hint,
             layout_picker_query,
             layout_picker_hint,
+            global_search_query,
             theme_picker_query,
             theme_picker_hint,
             edit_title,
@@ -1196,6 +1213,7 @@ impl App {
         }) {
             return;
         }
+        self.sync_settings_cursor_preview(ws);
         if ws.settings_nav.is_some()
             && let Some(renderer) = ws.renderer.as_mut()
         {
@@ -1210,15 +1228,33 @@ impl App {
         // must not be stranded by a run of context-menu hover frames.
         self.publish_accessibility_if_due(ws, &overlay);
         let area = self.area(ws);
+        // An offscreen screenshot may be the only frame while covered.
+        let motion_allowed = !ws.window_occluded && self.motion_allowed();
         // The strip reflows from where the last frame drew it when a tab
         // opened or closed since; the layout below places each tab.
-        let motion_allowed = self.motion_allowed();
         ws.surface_motion
             .tabs
             .sync(ws.mux.tabs.len(), std::time::Instant::now(), motion_allowed);
         let mut tabbar = self.tab_bar(ws);
         self.attach_lane_tooltip(ws, &mut tabbar);
         self.attach_search_tooltip(ws, &mut tabbar);
+        if tabbar.tooltip.is_none()
+            && ws.context_menu.is_none()
+            && ws.lane_drag.is_none()
+            && !ws.tab_drag_active
+            && let Some((x, y)) = overlay.media_pointer
+            && let Some(lane) = overlay.media_lanes.iter().find(|lane| {
+                lane.scrubber.is_some()
+                    && rect_contains(lane.rect, x, y)
+                    && self.preview_is_reachable(ws, lane.pane)
+            })
+            && let Some(bar) = &lane.scrubber
+            && let Some(geometry) = self.preview_lane_geometry(ws, lane)
+            && let Some((time, anchor)) = timeline_tooltip(&geometry, bar, (x, y))
+        {
+            tabbar.tooltip = Some(time);
+            tabbar.tooltip_anchor = Some(anchor);
+        }
         if self.cfg.tab_bar_pos.is_vertical()
             || ws.editing_title.is_some()
             || tabbar.segments.len() != ws.mux.tabs.len()
@@ -1549,6 +1585,33 @@ impl App {
             // pointer may rest on one that moved or arrived.
             ws.accessibility_pending = true;
             ws.card_hover_stale = true;
+        }
+        if presented {
+            // A closing viewer can still be painted after a new item opens.
+            for pane in renderer.failed_animation_panes() {
+                let painted = overlay
+                    .media_lanes
+                    .iter()
+                    .find(|lane| lane.pane == pane)
+                    .and_then(|lane| lane.frame.as_ref());
+                let current = ws
+                    .lane_previews
+                    .get(&pane)
+                    .filter(|preview| preview.is_animation())
+                    .and_then(crate::media::LanePreview::frame);
+                if let Some((painted, current)) = painted.zip(current)
+                    && Arc::ptr_eq(&painted.sheet.rgba, &current.sheet.rgba)
+                {
+                    ws.lane_previews.remove(&pane);
+                    if let Some(panel) = ws.preview_panels.get_mut(&pane) {
+                        panel.notice = Some(crate::window_state::LaneNotice::AnimationFailed);
+                    }
+                    ws.accessibility_pending = true;
+                    if let Some(window) = &window {
+                        window.request_redraw();
+                    }
+                }
+            }
         }
         if presented && overlay.update_toast.is_some() {
             self.update_toast_presented(ws.seq);

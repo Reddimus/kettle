@@ -658,8 +658,7 @@ server runs in and needs agent previews, never full control.
 .B kettle show \fR[\fIPATH\fR|\fB\-\fR] [\fB\-\-mermaid\fR] [\fB\-\-title \fITITLE\fR] [\fB\-\-key \fIKEY\fR] [\fB\-\-inline\fR] [\fB\-\-page \fIN\fR]
 Send a local image (PNG, JPEG, WebP, BMP, GIF or TIFF; plus HEIF and AVIF
 stills via AVFoundation/ImageIO on macOS or user ffmpeg on Linux), SVG, Mermaid diagram,
-Markdown diagram gallery (the Mermaid diagrams of a Markdown file, paged in the
-preview lane), PDF or video
+Markdown document (paged, with embedded Mermaid diagrams), PDF or video
 (shown as its poster, with its length; it plays only after the user starts
 it, with sound when available) to the media
 shelf of the pane this runs in, in the kettle it runs inside; never another
@@ -991,6 +990,11 @@ Matches that consume no bytes are suppressed in the normal leftmost-first pass,
 so a winning nullable alternative can shadow a later consuming alternative at
 the same position. Only non-navigation drift gets an automatic 500-ms quiet
 verification; retry Previous/Next after interrupted navigation.
+.TP
+.B Ctrl+Alt+Shift+F
+find literal text in recent output across the current window's panes and tabs.
+The picker starts with the open search bar's query.
+Press Enter to jump to a result.
 .TP
 .B Ctrl+Shift+H
 URL / path quick-select hints

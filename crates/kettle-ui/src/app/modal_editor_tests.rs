@@ -15,6 +15,7 @@ fn field(kind: ModalKind) -> WindowState {
             })
         }
         ModalKind::Layout => ws.layout_picker_input = Some((editor, 3)),
+        ModalKind::GlobalSearch => ws.global_search_input = Some((editor, 3)),
         ModalKind::Ssh => ws.ssh_input = Some((editor, 3)),
         ModalKind::Title => {
             ws.editing_title = Some(TitleEditState {
@@ -64,10 +65,11 @@ fn field(kind: ModalKind) -> WindowState {
     ws
 }
 
-const FIELDS: [ModalKind; 6] = [
+const FIELDS: [ModalKind; 7] = [
     ModalKind::Palette,
     ModalKind::Theme,
     ModalKind::Layout,
+    ModalKind::GlobalSearch,
     ModalKind::Ssh,
     ModalKind::Title,
     ModalKind::SettingsCapture,

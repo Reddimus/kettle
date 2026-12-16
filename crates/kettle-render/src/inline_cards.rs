@@ -518,6 +518,7 @@ pub(crate) enum CardCell {
     Accepted,
     Neutral,
     Unknown,
+    Inactive { first: bool },
 }
 
 impl CardCell {
@@ -530,9 +531,8 @@ impl CardCell {
                     raw
                 }
             }
-            Self::Accepted => ' ',
-            Self::Neutral => ' ',
-            Self::Unknown => '\u{2b1a}',
+            Self::Accepted | Self::Neutral | Self::Inactive { first: false } => ' ',
+            Self::Unknown | Self::Inactive { first: true } => '\u{2b1a}',
         }
     }
 }
@@ -557,7 +557,26 @@ impl CardFrame {
         } else if self.known_cells.binary_search(&index).is_ok() {
             CardCell::Neutral
         } else {
-            CardCell::Unknown
+            // Group adjacent placeholders visually only. No expired registration,
+            // image or hit target survives the frame.
+            let cell = &snap.cells[index];
+            let neighbor = |i: usize| {
+                snap.cells.get(i).is_some_and(|next| {
+                    next.is_card_placeholder() && self.known_cells.binary_search(&i).is_err()
+                })
+            };
+            if cell.col > 0 && index > 0 && neighbor(index - 1) {
+                CardCell::Inactive { first: false }
+            } else if cell.col + 1 < snap.columns && neighbor(index + 1) {
+                let continues = index.checked_sub(snap.columns).is_some_and(|above| {
+                    neighbor(above)
+                        && neighbor(above + 1)
+                        && (cell.col == 0 || above == 0 || !neighbor(above - 1))
+                });
+                CardCell::Inactive { first: !continues }
+            } else {
+                CardCell::Unknown
+            }
         }
     }
 
@@ -1067,10 +1086,24 @@ pub(crate) mod tests {
 
     #[test]
     fn unknown_registration_leaves_all_placeholder_cells_unsuppressed() {
-        let (_, snap, _) = fixture();
-        let frame = InlineCards::default().recognize(&snap);
-        assert!(frame.blocks.is_empty());
-        assert!((0..snap.cells.len()).all(|index| !frame.suppress_cell(index)));
+        let (mut cards, term, nonce) = fixture_term(0);
+        cards.remove(nonce);
+        let mut snap = PaneSnapshot::default();
+        for collect in [true, false] {
+            snap.capture_with_card_marks(&term, collect);
+            let frame = cards.recognize(&snap);
+            assert!(frame.blocks.is_empty());
+            assert!((0..snap.cells.len()).all(|index| !frame.suppress_cell(index)));
+            let marks: Vec<_> = snap
+                .cells
+                .iter()
+                .enumerate()
+                .filter(|(_, cell)| cell.is_card_placeholder())
+                .filter(|(i, cell)| frame.cell(&snap, *i).glyph(cell.c, false) != ' ')
+                .map(|(_, cell)| (cell.line, cell.col))
+                .collect();
+            assert_eq!(marks, [(1, 5)], "one inactive marker per block");
+        }
     }
 
     #[test]
@@ -1169,7 +1202,10 @@ pub(crate) mod tests {
         assert_eq!(frame.cell(&snap, neighbor), CardCell::Neutral);
         assert!(!frame.suppress_point(&snap, 2, 9));
         let unknown = InlineCards::default().recognize(&snap);
-        assert_eq!(unknown.cell(&snap, neighbor), CardCell::Unknown);
+        assert_eq!(
+            unknown.cell(&snap, neighbor).glyph('\u{10eeee}', false),
+            '\u{2b1a}'
+        );
     }
 
     /// A card shows once in its pane: when its text is printed again, only

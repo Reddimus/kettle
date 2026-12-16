@@ -296,6 +296,143 @@ fn a_markdown_gallery_crosses_the_boundary_whole() {
     );
 }
 
+#[test]
+fn a_mixed_markdown_document_pages_the_same_snapshot() {
+    let document = format!(
+        "# Notes\n\n{}\n~~~mermaid\nflowchart LR\n  A --> B\n~~~\n",
+        "## Section\n\nSome prose.\n\n".repeat(20)
+    );
+    let render = |kind| only_reply(&job_of(kind, document.as_bytes()));
+    let Some(Frame::DetectedRendered {
+        kind: MediaKind::Markdown,
+        rendered,
+    }) = render(JobKind::Auto)
+    else {
+        panic!("no typed reply to an Auto Markdown job");
+    };
+    let first = rendered.page.unwrap();
+    assert_eq!(first.index, 0);
+    assert!(first.count >= 2);
+    assert_eq!(rendered.exact_source.as_deref(), Some(document.as_str()));
+    let Some(Frame::Rendered(second)) = render(JobKind::MarkdownPage { index: 1 }) else {
+        panic!("no second page");
+    };
+    assert_eq!(
+        second.page,
+        Some(kettle_media::PageOf { index: 1, ..first })
+    );
+    assert_eq!(second.digest, rendered.digest);
+    assert_ne!(second.rgba, rendered.rgba);
+    assert_eq!(
+        render(JobKind::MarkdownPage {
+            index: first.count as u8
+        }),
+        failure(FailureCode::IndexOutOfRange)
+    );
+    assert_eq!(
+        render(JobKind::MarkdownDiagrams { index: 1 }),
+        failure(FailureCode::IndexOutOfRange)
+    );
+}
+
+#[test]
+fn animation_playback_requires_an_explicit_job_and_all_frames() {
+    use kettle_media::Animation;
+    let mut bytes =
+        include_bytes!("../../kettle-media-render/tests/fixtures/stills/anim.webp").to_vec();
+    // Two plays and a zero first delay in the WebP animation header.
+    bytes[42] = 2;
+    bytes[64..67].fill(0);
+    let Some(Frame::DetectedRendered { kind, rendered }) =
+        only_reply(&job_of(JobKind::Auto, &bytes))
+    else {
+        panic!("missing poster")
+    };
+    assert_eq!(kind, MediaKind::Raster);
+    assert_eq!(rendered.animation, Some(Animation::Available));
+    let Some(Frame::Rendered(sheet)) = only_reply(&job_of(JobKind::Animation, &bytes)) else {
+        panic!("missing animation")
+    };
+    sheet.validate_as(MediaKind::Raster).unwrap();
+    assert_eq!(
+        sheet.digest,
+        kettle_media::content_digest(&bytes, None).unwrap()
+    );
+    let Some(Animation::Frames(frames)) = sheet.animation else {
+        panic!("missing timeline")
+    };
+    assert_eq!(frames.tile(sheet.width, sheet.height), Some((1, 1)));
+    assert_eq!(
+        (frames.plays, frames.ends_us),
+        (2, vec![100_000, 400_000, 800_000])
+    );
+    assert_eq!(&sheet.rgba[..4], &rendered.rgba);
+
+    // Corrupt only the last VP8L signature. The first frame still renders.
+    bytes[172] = 0;
+    let Some(Frame::Rendered(poster)) = only_reply(&job(&bytes)) else {
+        panic!("lost poster")
+    };
+    assert_eq!(poster.rgba, rendered.rgba);
+    assert_eq!(
+        only_reply(&job_of(JobKind::Animation, &bytes)),
+        failure(FailureCode::RenderParse)
+    );
+    assert_eq!(
+        only_reply(&job_of(JobKind::Animation, &png([0; 4]))),
+        failure(FailureCode::UnsupportedMedia)
+    );
+}
+
+#[test]
+fn animated_png_thumbnails_stay_static_and_playback_is_bounded() {
+    use kettle_media::{Animation, MAX_ANIMATION_FRAMES, ThumbnailOf};
+    let uri = "file:///video.mp4";
+    let apng = |count| {
+        let mut bytes = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut bytes, 1, 1);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_animated(count, 0).unwrap();
+            encoder
+                .add_text_chunk("Thumb::URI".into(), uri.into())
+                .unwrap();
+            encoder
+                .add_text_chunk("Thumb::MTime".into(), "1".into())
+                .unwrap();
+            let mut writer = encoder.write_header().unwrap();
+            for i in 0..count {
+                writer
+                    .write_image_data(&[10, 20, 30, (i % 2) as u8 * 128])
+                    .unwrap();
+            }
+        }
+        bytes
+    };
+    let bytes = apng(2);
+    let thumbnail = JobKind::CachedThumbnail(ThumbnailOf {
+        uri_sha256: ThumbnailOf::uri_digest(uri),
+        mtime_seconds: 1,
+        mtime_nanos: 0,
+    });
+    let Some(Frame::Rendered(poster)) = only_reply(&job_of(thumbnail, &bytes)) else {
+        panic!("missing thumbnail");
+    };
+    assert_eq!(poster.animation, None);
+    let Some(Frame::Rendered(sheet)) = only_reply(&job_of(JobKind::Animation, &bytes)) else {
+        panic!("missing APNG");
+    };
+    assert!(matches!(sheet.animation, Some(Animation::Frames(_))));
+    assert_eq!(sheet.rgba, [0, 0, 0, 0, 10, 20, 30, 128]);
+    assert_eq!(
+        only_reply(&job_of(
+            JobKind::Animation,
+            &apng(MAX_ANIMATION_FRAMES as u32 + 1)
+        )),
+        failure(FailureCode::RenderResource)
+    );
+}
+
 /// An animation's stills cross the worker's boundary: the sheet, with what
 /// the animation is and each frame's times; a video container, with no
 /// decoder in this worker yet, is refused by its code.
@@ -318,6 +455,7 @@ fn an_animations_stills_cross_the_boundary() {
         panic!("no reply to a stills job");
     };
     rendered.validate_as(MediaKind::Video).unwrap();
+    assert!(rendered.animation.is_none());
     let video = rendered.video.unwrap();
     assert_eq!(
         (video.info.duration_ms, video.info.codec),

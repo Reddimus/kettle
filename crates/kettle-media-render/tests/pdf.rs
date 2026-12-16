@@ -218,6 +218,28 @@ fn a_broken_pdf_is_a_parse_failure() {
 }
 
 #[test]
+fn a_password_protected_pdf_has_its_own_refusal() {
+    let plain = String::from_utf8(pdf(100, 100, &[""])).unwrap();
+    let entry = "00".repeat(32);
+    for (filter, code) in [
+        ("Standard", "pdf_password_required"),
+        ("Unknown", "unsupported_media"),
+    ] {
+        let locked = plain.replace(
+            "/Root 1 0 R",
+            &format!(
+                "/Root 1 0 R /ID [<01><01>] /Encrypt << /Filter /{filter} \
+                 /V 1 /R 2 /P -4 /O <{entry}> /U <{entry}> >>"
+            ),
+        );
+        for kind in [JobKind::Auto, JobKind::PdfPage { index: 0 }] {
+            let input = job(kind, locked.as_bytes().to_vec(), 64, 64, None);
+            assert_eq!(render_with_kind(&input, |_| {}).unwrap_err().code(), code);
+        }
+    }
+}
+
+#[test]
 fn an_out_of_range_pdf_page_has_page_wording() {
     let error = render_with_kind(
         &job(

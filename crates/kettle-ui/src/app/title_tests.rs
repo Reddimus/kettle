@@ -1163,3 +1163,21 @@ fn the_ssh_host_name_starts_from_the_host_part_of_the_target() {
         assert_eq!(super::ssh_host_name_prefill(target), name, "{target}");
     }
 }
+
+#[test]
+fn inline_title_edit_fits_only_visible_and_wide_enough_targets() {
+    let min_1x = super::inline_title_edit_min_width(8.0, 1.0);
+    assert!((min_1x - 110.0).abs() < 0.01);
+    let min_large_font = super::inline_title_edit_min_width(12.0, 1.0);
+    assert!((min_large_font - 144.0).abs() < 0.01);
+
+    // Wide visible tab or pane titlebar uses inline editing.
+    assert!(super::inline_title_edit_fits((40.0, 0.0, 180.0, 28.0), (800, 600), 8.0, 1.0));
+    // Narrow cramped tab or split falls back to the top bar.
+    assert!(!super::inline_title_edit_fits((40.0, 0.0, 90.0, 28.0), (800, 600), 8.0, 1.0));
+    // Parked / off-screen overflow tab falls back to the top bar.
+    assert!(!super::inline_title_edit_fits((-200.0, 0.0, 180.0, 28.0), (800, 600), 8.0, 1.0));
+    assert!(!super::inline_title_edit_fits((700.0, 0.0, 180.0, 28.0), (800, 600), 8.0, 1.0));
+    // Zero-height hidden titlebar falls back to the top bar.
+    assert!(!super::inline_title_edit_fits((0.0, 0.0, 300.0, 0.0), (800, 600), 8.0, 1.0));
+}

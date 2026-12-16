@@ -10,6 +10,7 @@ pub const CONTROL_V1: &str = include_str!("../schema/control-v1.schema.json");
 mod tests {
     use std::collections::BTreeSet;
 
+    use kettle_media::MediaKind;
     use serde_json::{Value, json};
 
     use super::CONTROL_V1;
@@ -165,21 +166,26 @@ mod tests {
             ShowResult::new(
                 route,
                 9,
-                kettle_media::MediaKind::Svg,
+                MediaKind::Svg,
                 (640, 480),
                 &[kettle_media::Warning::FontFallback],
             ),
             ShowResult::file(route, 10, 2_400_000, "unsupported_media"),
+            ShowResult::file(route, 10, 4096, "pdf_password_required"),
         ];
-        let mut page = ShowResult::new(route, 11, kettle_media::MediaKind::Pdf, (816, 1056), &[]);
-        page.page = Some(ShowPage {
-            index: 1,
-            count: 12,
-        });
-        results.push(page);
-        let mut refused =
-            ShowResult::new(route, 12, kettle_media::MediaKind::Raster, (64, 48), &[]);
+        for kind in [MediaKind::Pdf, MediaKind::Markdown] {
+            let mut page = ShowResult::new(route, 11, kind, (816, 1056), &[]);
+            page.page = Some(ShowPage {
+                index: 1,
+                count: 12,
+            });
+            results.push(page);
+        }
+        let mut refused = ShowResult::new(route, 12, MediaKind::Raster, (64, 48), &[]);
         refused.inline_refused = Some(InlineRefusal::NotTerminal);
+        let mut invalid = serde_json::to_value(&refused).unwrap();
+        invalid["page"] = json!({"index": 0, "count": 1});
+        assert!(!valid("/$defs/show_result", &invalid));
         results.push(refused);
         for result in results {
             let value = serde_json::to_value(&result).unwrap();

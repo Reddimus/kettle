@@ -138,23 +138,29 @@ pub(super) fn tab_band_rect(
 ) -> Rect {
     let (sw, sh) = (surface.0 as f32, surface.1 as f32);
     match pos {
-        TabBarPos::Top => (0.0, 0.0, sw, height),
-        TabBarPos::Bottom => (
-            0.0,
-            sh - search_height - bottom_status_height - height,
-            sw,
-            height,
-        ),
-        TabBarPos::Left | TabBarPos::Right => (
-            if pos == TabBarPos::Left {
-                0.0
-            } else {
-                sw - strip_width
-            },
-            top_status_height,
-            strip_width,
-            (sh - top_status_height - search_height - bottom_status_height).max(0.0),
-        ),
+        TabBarPos::Top => (0.0, 0.0, sw, height.min(sh)),
+        TabBarPos::Bottom => {
+            let h = height.min(sh);
+            (
+                0.0,
+                (sh - search_height - bottom_status_height - h).max(0.0),
+                sw,
+                h,
+            )
+        }
+        TabBarPos::Left | TabBarPos::Right => {
+            let w = strip_width.min(sw);
+            (
+                if pos == TabBarPos::Left {
+                    0.0
+                } else {
+                    (sw - w).max(0.0)
+                },
+                top_status_height.min(sh),
+                w,
+                (sh - top_status_height - search_height - bottom_status_height).max(0.0),
+            )
+        }
     }
 }
 
@@ -384,7 +390,7 @@ impl App {
         self.area_with_bands(ws, self.content_bands(ws))
     }
 
-    fn area_with_bands(&self, ws: &WindowState, bands: ContentBands) -> Rect {
+    pub(super) fn area_with_bands(&self, ws: &WindowState, bands: ContentBands) -> Rect {
         let surface = Self::surface_size(ws).unwrap_or((800, 600));
         // Delegate to the pure helper, threading
         // `cfg.tab_bar_width` so a user-configured strip width

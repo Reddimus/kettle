@@ -549,6 +549,10 @@ pub fn layout_picker_prefix(tr: &Translator) -> String {
     )
 }
 
+pub fn global_search_picker_prefix(tr: &Translator) -> String {
+    format!("  {} ", tr.text(Text::PickerFindPrompt))
+}
+
 /// Active input-method composition projected over the focused terminal cursor.
 pub struct ImePreedit {
     pub text: String,
@@ -661,6 +665,7 @@ pub struct Overlay {
     /// command palette.
     pub layout_picker_query: Option<String>,
     pub layout_picker_hint: String,
+    pub global_search_query: Option<String>,
     /// `Some(typed)` while the theme picker is open. Its rows use the same
     /// menu projection as the command palette.
     pub theme_picker_query: Option<String>,
@@ -756,6 +761,7 @@ impl Overlay {
             || self.palette_query.is_some()
             || self.ssh_query.is_some()
             || self.layout_picker_query.is_some()
+            || self.global_search_query.is_some()
             || self.theme_picker_query.is_some()
             || self.edit_title.is_some()
             || !self.hint_labels.is_empty()
@@ -779,6 +785,7 @@ impl Overlay {
             || self.palette_query.is_some()
             || self.ssh_query.is_some()
             || self.layout_picker_query.is_some()
+            || self.global_search_query.is_some()
             || self.theme_picker_query.is_some()
             || self
                 .context_menu
@@ -1303,7 +1310,7 @@ fn media_paste_receipt_geometry_avoiding(
         }
         rect
     };
-    let expanded_w = (cw * 42.0).min(width - inset_x * 2.0);
+    let expanded_w = (cw * 46.0).min(width - inset_x * 2.0);
     let pad = (cw * 0.75).round().max(6.0);
     let detail_lines = if receipt.remote { 4.0 } else { 2.0 };
     let text_height = pad * 2.0 + text_line_height * (1.8 + detail_lines);

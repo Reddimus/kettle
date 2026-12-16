@@ -1030,8 +1030,7 @@ fn unnegotiated_modified_enter(mode: ModifyOtherKeysMode) -> bool {
 }
 
 use crate::pane_partition::{
-    DEFAULT_FRACTION, LaneRequest, LaneSide, LayoutStyle, PanePartition, fraction_at_edge,
-    partition_leaf,
+    LaneRequest, LaneSide, LayoutStyle, PanePartition, fraction_at_edge, partition_leaf,
 };
 use crate::session::{MAX_RESTORE_PANES, SNode, STab, Session};
 
@@ -3808,7 +3807,7 @@ impl Mux {
 
     /// Give `pane` an expanded preview lane on `side`, or expand the one it
     /// has where it is. Returns whether its geometry changed.
-    pub(crate) fn open_lane(&mut self, pane: u64, side: LaneSide) -> bool {
+    pub(crate) fn open_lane(&mut self, pane: u64, side: LaneSide, initial_fraction: f32) -> bool {
         let Some(tab) = self.tab_of(pane) else {
             return false;
         };
@@ -3820,7 +3819,7 @@ impl Mux {
                 true
             }
             None => {
-                lanes.insert(pane, LaneRequest::new(side, DEFAULT_FRACTION, true));
+                lanes.insert(pane, LaneRequest::new(side, initial_fraction, true));
                 true
             }
         }
@@ -6304,6 +6303,7 @@ mod node_tests {
     }
 
     use super::*;
+    use crate::pane_partition::DEFAULT_FRACTION;
 
     #[cfg(unix)]
     #[test]
@@ -8093,9 +8093,9 @@ mod node_tests {
         root.split_leaf(1, 2, Dir::Horizontal);
         push_tab(&mut m, root, 1);
         let before = m.layout(0, area, style);
-        assert!(m.open_lane(1, LaneSide::Bottom));
+        assert!(m.open_lane(1, LaneSide::Bottom, DEFAULT_FRACTION));
         assert!(
-            !m.open_lane(1, LaneSide::Bottom),
+            !m.open_lane(1, LaneSide::Bottom, DEFAULT_FRACTION),
             "already open and expanded"
         );
         let open = m.layout(0, area, style);
@@ -8133,7 +8133,7 @@ mod node_tests {
         root.split_leaf(1, 2, Dir::Horizontal);
         push_tab(&mut m, root, 1);
         assert!(!m.drag_lane_edge(1, area, style, (100.0, 300.0)), "no lane");
-        assert!(m.open_lane(1, LaneSide::Bottom));
+        assert!(m.open_lane(1, LaneSide::Bottom, DEFAULT_FRACTION));
         let lane_of = |m: &Mux, pane| {
             let layout = m.layout(0, area, style);
             let (_, partition) = layout.into_iter().find(|(id, _)| *id == pane).unwrap();
@@ -8159,7 +8159,7 @@ mod node_tests {
         assert!(matches!(lane_of(&m, 1).1, LaneShare::Expanded(_)));
         // A right lane follows the pointer's x.
         assert!(m.close_lane(1));
-        assert!(m.open_lane(1, LaneSide::Right));
+        assert!(m.open_lane(1, LaneSide::Right, DEFAULT_FRACTION));
         assert!(m.drag_lane_edge(1, area, style, (400.0, 10.0)));
         let (terminal, LaneShare::Expanded(lane)) = lane_of(&m, 1) else {
             panic!("expanded");
@@ -8185,8 +8185,8 @@ mod node_tests {
         let mut root = Node::Leaf(1);
         root.split_leaf(1, 2, Dir::Horizontal);
         push_tab(&mut m, root, 1);
-        m.open_lane(1, LaneSide::Bottom);
-        m.open_lane(2, LaneSide::Right);
+        m.open_lane(1, LaneSide::Bottom, DEFAULT_FRACTION);
+        m.open_lane(2, LaneSide::Right, DEFAULT_FRACTION);
         m.tabs[0].zoomed = true;
         let zoomed = m.layout(0, area, style);
         assert_eq!(zoomed.len(), 1);
@@ -8223,8 +8223,8 @@ mod node_tests {
         let mut root = Node::Leaf(1);
         root.split_leaf(1, 2, Dir::Horizontal);
         push_tab(&mut m, root, 1);
-        m.open_lane(1, LaneSide::Bottom);
-        m.open_lane(2, LaneSide::Bottom);
+        m.open_lane(1, LaneSide::Bottom, DEFAULT_FRACTION);
+        m.open_lane(2, LaneSide::Bottom, DEFAULT_FRACTION);
         assert!(!m.retain_lanes(|_| true));
         assert!(m.retain_lanes(|pane| pane == 1));
         assert!(m.lane(1).is_some() && m.lane(2).is_none());
@@ -8232,9 +8232,12 @@ mod node_tests {
         m.tabs[0].root = Node::Leaf(2);
         assert!(m.retain_lanes(|_| true));
         assert!(m.lane(1).is_none());
-        assert!(!m.open_lane(99, LaneSide::Bottom), "no tab holds pane 99");
+        assert!(
+            !m.open_lane(99, LaneSide::Bottom, DEFAULT_FRACTION),
+            "no tab holds pane 99"
+        );
         push_tab(&mut m, Node::Leaf(5), 5);
-        m.open_lane(5, LaneSide::Bottom);
+        m.open_lane(5, LaneSide::Bottom, DEFAULT_FRACTION);
         let torn = m.detach_tab(1).unwrap();
         assert!(torn.tab.lanes.is_empty());
     }

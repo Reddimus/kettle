@@ -93,19 +93,7 @@ pub(crate) fn fraction_at_edge(
     if least > most {
         return None;
     }
-    let mut fraction = ((start + along - edge) / along).clamp(least, most);
-    // `carve` counts the terminal's whole cells from `along * fraction`,
-    // which may round past what leaves the floor: step down to a fraction
-    // that leaves it, as `carve` will count it.
-    let floor_cells = if vertical { FLOOR.1 } else { FLOOR.0 };
-    for _ in 0..64 {
-        if fraction <= least || metrics.cells_in(along - along * fraction, vertical) >= floor_cells
-        {
-            break;
-        }
-        fraction = fraction.next_down();
-    }
-    Some(fraction)
+    Some(((start + along - edge) / along).clamp(least, most))
 }
 
 /// The fixed sizes a partition is made from, checked once so the partition
@@ -414,8 +402,8 @@ fn carve(body: Rect, metrics: Metrics, request: LaneRequest) -> (Rect, LaneShare
     };
     if request.expanded {
         let wanted = (along * request.fraction).max(lane_min);
-        let terminal = terminal_for(wanted);
-        if terminal >= floor && along - terminal >= lane_min {
+        let terminal = terminal_for(wanted).max(floor);
+        if along - terminal >= lane_min {
             let (terminal, lane) = split(terminal);
             return (terminal, LaneShare::Expanded(lane));
         }
@@ -630,20 +618,18 @@ mod tests {
             for size in (0..60).map(|step| step as f32 * 12.5) {
                 let leaf = (0.0, 0.0, size * 1.7, size);
                 let p = partition_leaf(leaf, m, Some(LaneRequest::new(side, 0.9, true)));
+                let vertical = side == LaneSide::Bottom;
+                let available = if vertical { leaf.3 } else { leaf.2 };
+                let floor = m.extent(if vertical { FLOOR.1 } else { FLOOR.0 }, vertical);
+                if available >= floor + m.lane_min(vertical) {
+                    assert!(matches!(p.lane, Some(LaneShare::Expanded(_))), "{p:?}");
+                }
                 if p.lane.and_then(LaneShare::rect).is_none() {
                     assert_eq!(p.terminal, leaf, "a badge changes nothing");
                     continue;
                 }
-                let floor = match side {
-                    LaneSide::Bottom => m.extent(FLOOR.1, true) - 1e-3,
-                    LaneSide::Right => m.extent(FLOOR.0, false) - 1e-3,
-                };
-                let kept = if side == LaneSide::Bottom {
-                    p.terminal.3
-                } else {
-                    p.terminal.2
-                };
-                assert!(kept >= floor, "{side:?} {p:?}");
+                let kept = if vertical { p.terminal.3 } else { p.terminal.2 };
+                assert!(kept >= floor - 1e-3, "{side:?} {p:?}");
             }
         }
     }

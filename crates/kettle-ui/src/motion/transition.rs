@@ -47,12 +47,12 @@ impl Transition {
     /// close started, so the caller keeps drawing what the surface last
     /// showed.
     pub(crate) fn sync(&mut self, open: bool, now: Instant, motion: bool) -> bool {
-        if open == self.open {
+        if motion && open == self.open {
             return false;
         }
         self.open = open;
         if !motion {
-            self.phase = Phase::Settled;
+            self.snap();
             return false;
         }
         let next_frame = now + FRAME;

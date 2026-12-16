@@ -32,6 +32,7 @@ pub(crate) enum MenuKey {
     Palette,
     Theme,
     Layout,
+    GlobalSearch,
     Ssh,
 }
 
@@ -45,6 +46,8 @@ impl MenuKey {
             Some(Self::Theme)
         } else if ws.layout_picker_input.is_some() {
             Some(Self::Layout)
+        } else if ws.global_search_input.is_some() {
+            Some(Self::GlobalSearch)
         } else if ws.ssh_input.is_some() {
             Some(Self::Ssh)
         } else {
@@ -344,14 +347,11 @@ impl TabMotion {
     /// tabs when their number changed since. Nothing to start from (the
     /// strip was hidden) starts nothing.
     pub(crate) fn sync(&mut self, tabs: usize, now: std::time::Instant, motion: bool) {
-        if self.drawn.is_empty() || tabs == self.drawn.len() {
-            return;
-        }
-        if motion {
+        if !motion {
+            self.transition.snap();
+        } else if !self.drawn.is_empty() && tabs != self.drawn.len() {
             std::mem::swap(&mut self.from, &mut self.drawn);
             self.transition.reopen(now, true);
-        } else {
-            self.transition.snap();
         }
     }
 
@@ -627,6 +627,7 @@ mod tests {
             status: String::new(),
             canvas: kettle_render::MediaCanvas::Theme,
             open_outside: false,
+            open_outside_label: None,
             mode: kettle_render::MediaLaneMode::Rendered,
             source: None,
             copy: false,
@@ -678,10 +679,15 @@ mod tests {
         surfaces.apply(&mut pinned, &at(t3, true, None));
         assert!(!pinned.motion.media_viewer.closing);
         assert!(pinned.media_viewer_rect.is_none());
-        // Reduced motion snaps immediately on open.
-        let mut reduced = SurfaceMotion::default();
-        let snapped = draw(&mut reduced, viewer_overlay(), &at(t3, false, None));
-        assert_eq!(snapped.motion.media_viewer, Reveal::SHOWN);
+        for opening in [false, true] {
+            let mut reduced = SurfaceMotion::default();
+            if opening {
+                draw(&mut reduced, viewer_overlay(), &at(t3, true, None));
+            }
+            let snapped = draw(&mut reduced, viewer_overlay(), &at(t3 + FRAME, false, None));
+            assert_eq!(snapped.motion.media_viewer, Reveal::SHOWN);
+            assert!(!reduced.is_active());
+        }
     }
 
     const PARKED: f32 = -100_000.0;
@@ -771,8 +777,10 @@ mod tests {
         motion.sync(3, t0, true);
         let placed = lay_out(&motion, &three, t0);
         assert_eq!(placed[1], (PARKED, 200.0));
+        motion.remember(three.iter().map(|&(key, x, w)| (key, (x, 0.0, w, 30.0))));
+        motion.sync(3, t0, false);
+        assert!(!motion.transition.is_active());
         // A hidden strip has nothing to reflow from.
-        motion.transition.snap();
         motion.forget();
         motion.sync(5, t0, true);
         assert!(!motion.transition.is_active());

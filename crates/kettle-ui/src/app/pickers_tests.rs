@@ -1180,19 +1180,33 @@ fn ssh_launcher_reads_the_fixture_only_when_the_key_is_on() {
         ssh_config_hosts: false,
         ..Default::default()
     };
-    super::open_ssh_launcher(&mut ws, &off, || -> Option<std::path::PathBuf> {
+    let tr = kettle_i18n::Translator::new(kettle_i18n::Language::En);
+    super::open_ssh_launcher(&mut ws, &off, &tr, || -> Option<std::path::PathBuf> {
         panic!("with the key off, no path is looked up")
     });
     assert!(ws.ssh_imported.is_empty(), "the key is off: nothing imported");
     assert!(ws.ssh_input.is_some());
     let on = kettle_config::Config::default();
     assert!(on.ssh_config_hosts);
-    super::open_ssh_launcher(&mut ws, &on, || Some(config.clone()));
+    super::open_ssh_launcher(&mut ws, &on, &tr, || Some(config.clone()));
     assert_eq!(ws.ssh_imported, ["fixture-alias"]);
     // Each open replaces the list, so a removed alias does not linger.
     std::fs::write(&config, "Host replaced\n").unwrap();
-    super::open_ssh_launcher(&mut ws, &on, || Some(config.clone()));
+    super::open_ssh_launcher(&mut ws, &on, &tr, || Some(config.clone()));
     assert_eq!(ws.ssh_imported, ["replaced"]);
+    assert_eq!(super::ssh_status_line(&ws), None);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o666)).unwrap();
+        super::open_ssh_launcher(&mut ws, &on, &tr, || Some(config.clone()));
+        assert!(ws.ssh_imported.is_empty());
+        assert!(
+            super::ssh_status_line(&ws)
+                .is_some_and(|s| s.contains("permissions")),
+            "insecure ~/.ssh/config surfaces a status note instead of silent empty state"
+        );
+    }
     // The action reads the real path through the same function.
     let src = production_source();
     let open = src
@@ -1457,6 +1471,7 @@ fn ssh_save_and_remove_update_hosts_and_reopen_with_a_status_line() {
     super::reopen_ssh_launcher(
         &mut ws,
         &cfg,
+        &tr,
         || None,
         "db",
         Some(("db", "me@db")),
@@ -1566,11 +1581,19 @@ fn ssh_save_and_remove_update_hosts_and_reopen_with_a_status_line() {
         );
     });
     assert_eq!(lines, ["ssh host not removed: NotFound"]);
-    super::reopen_ssh_launcher(&mut ws, &cfg, || None, "", None, tr.ssh_status_removed("db"));
+    super::reopen_ssh_launcher(
+        &mut ws,
+        &cfg,
+        &tr,
+        || None,
+        "",
+        None,
+        tr.ssh_status_removed("db"),
+    );
     assert_eq!(ws.ssh_input.as_ref().unwrap().0.text(), "");
     assert_eq!(super::ssh_status_line(&ws), Some("Removed \"db\""));
     // Opening the launcher afresh clears it.
-    super::open_ssh_launcher(&mut ws, &cfg, || None);
+    super::open_ssh_launcher(&mut ws, &cfg, &tr, || None);
     assert_eq!(super::ssh_status_line(&ws), None);
 }
 
@@ -1581,9 +1604,10 @@ fn ssh_save_and_remove_update_hosts_and_reopen_with_a_status_line() {
 #[test]
 fn ssh_a_host_list_change_moves_the_launcher_back_to_row_zero() {
     use super::SshEnter::{Connect, Remove, Save};
+    let tr = kettle_i18n::Translator::new(kettle_i18n::Language::En);
     let open = |query: &str, cfg: &kettle_config::Config| {
         let mut ws = WindowState::new(0, Mux::new());
-        super::open_ssh_launcher(&mut ws, cfg, || None);
+        super::open_ssh_launcher(&mut ws, cfg, &tr, || None);
         let (editor, _) = ws.ssh_input.as_mut().unwrap();
         let _ = editor.replace_all(query, crate::modal_input::MAX_MODAL_INPUT_BYTES);
         ws
@@ -2610,4 +2634,109 @@ fn palette_enter_runs_the_highlighted_row_past_the_end() {
         Some(last)
     );
     assert_eq!(super::palette_enter_action("qqzzxx", 3, &entries, &tr), None);
+}
+
+#[test]
+fn global_search_picker_list_and_collector_cover_real_panes_tabs_and_bidi() {
+    use kettle_i18n::{Language, Translator};
+
+    let tr = Translator::new(Language::En);
+    let empty = super::global_search_picker_list("", 0, &[], &tr);
+    assert_eq!(empty.rows.len(), 1);
+    assert!(!empty.rows[0].enabled);
+
+    let missing = super::global_search_picker_list("needle", 0, &[], &tr);
+    assert_eq!(missing.rows.len(), 1);
+    assert!(!missing.rows[0].enabled);
+    assert_eq!(missing.rows[0].label, "No matches in this window");
+
+    let (mut mux, p1, p2) = title_test_split_mux();
+    let p3 = spawn_test_pane(&mut mux, None);
+    assert!(mux.focus_pane(p1));
+    let feed_pane = |mux: &Mux, id: u64, bytes: &[u8]| {
+        let mut term = mux.panes[&id].term.term.lock().unwrap();
+        let mut parser: alacritty_terminal::vte::ansi::Processor = Default::default();
+        parser.advance(&mut *term, bytes);
+    };
+    feed_pane(&mux, p1, b"first needle alpha\r\nsecond needle beta\r\n");
+    feed_pane(
+        &mux,
+        p2,
+        "split \u{202E}needle\u{202C} gamma\r\n".as_bytes(),
+    );
+    feed_pane(&mux, p3, b"other-tab needle delta\r\n");
+    // Deep match beyond one 256-line engine batch and a CJK-prefixed line.
+    let mut deep = String::from("ancient needle_deep\r\n");
+    for _ in 0..320 {
+        deep.push_str("filler line\r\n");
+    }
+    feed_pane(&mux, p3, deep.as_bytes());
+    let wide_line = format!("{} wide_hit tail", "漢".repeat(45));
+    let wide_snippet = super::trim_snippet_around_col(&wide_line, 91, 24);
+    assert!(
+        wide_snippet.contains("wide_hit"),
+        "CJK column crop must retain the match: {wide_snippet:?}"
+    );
+
+    let hits = super::collect_window_search_hits(
+        &mux,
+        "needle",
+        kettle_config::SearchCaseSensitivity::Smart,
+        &tr,
+    );
+    assert_eq!(hits.len(), 5, "all matches across splits, tabs, and deep history: {hits:?}");
+    assert!(
+        hits.iter().any(|h| h.pane_id == p3 && h.snippet.contains("needle_deep")),
+        "continuation batches must scan past 256 hard lines"
+    );
+    assert_eq!(hits[0].pane_id, p1);
+    assert!(hits[0].snippet.contains("second needle beta"));
+    assert_eq!(hits[0].span.start.column, 7);
+    assert_eq!(hits[1].pane_id, p1);
+    assert!(hits[1].snippet.contains("first needle alpha"));
+    assert_eq!(hits[1].span.start.column, 6);
+    assert_eq!(hits[2].pane_id, p2);
+    assert!(
+        !hits[2]
+            .snippet
+            .chars()
+            .any(|c| c.is_control() || super::is_bidi_format_char(c)),
+        "control and bidi chars must be stripped: {:?}",
+        hits[2].snippet
+    );
+    assert_eq!(hits[3].pane_id, p3);
+    assert_eq!(hits[3].tab_idx, 1);
+
+    let list = super::global_search_picker_list("needle", 99, &hits, &tr);
+    assert_eq!(list.rows.len(), 5);
+    assert_eq!(list.selected, 4, "selection clamps to last hit");
+    assert!(list.rows.iter().all(|row| row.enabled));
+}
+
+#[test]
+fn ssh_config_permissions_status_renders_in_wrapped_banner_for_en_and_es() {
+    use kettle_i18n::{Language, Translator};
+
+    for lang in [Language::En, Language::Es] {
+        let tr = Translator::new(lang);
+        let cfg = kettle_config::Config::default();
+        let mut ws = WindowState::new(1, Mux::new());
+        ws.ssh_input = Some((Default::default(), 0));
+        let msg = tr.ssh_status_config_permissions("~/.ssh/config");
+        ws.ssh_status = Some(crate::window_state::SshStatus {
+            text: msg.clone(),
+            query: String::new(),
+            banner: true,
+        });
+        let list = super::ssh_picker_list_for(&ws, &cfg, &tr).unwrap();
+        let menu = super::picker_context_menu(list, (800.0, 600.0), (8.4, 16.0), (8.4, 16.0), 0.0)
+            .expect("default 800x600 SSH picker fits wrapped status banner");
+        let banner = menu
+            .status
+            .as_ref()
+            .expect("permissions diagnostic must show as a status banner");
+        assert_eq!(banner.lines.join(" "), msg);
+        assert!(super::ssh_header_status_line(&ws).is_none());
+        assert_eq!(super::ssh_status_line(&ws), Some(msg.as_str()));
+    }
 }

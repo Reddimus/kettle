@@ -158,6 +158,16 @@ fn render_parsed(
     render_admitted_svg(job, sanitized, snapshot, &fonts)
 }
 
+/// Sanitize a generated SVG document, inlining supported CSS rules into
+/// checked presentation attributes.
+pub(crate) fn sanitize_generated(generated: &str) -> Result<String, FailureCode> {
+    if generated.len() > kettle_media::MAX_SVG_BYTES {
+        return Err(FailureCode::RenderResource);
+    }
+    let document = sanitize::parse(generated)?;
+    sanitize::write_generated(&document)
+}
+
 /// Generated diagrams retain their original source snapshot and layout fonts.
 pub(crate) fn render_generated_svg(
     job: &Job,
@@ -165,13 +175,8 @@ pub(crate) fn render_generated_svg(
     snapshot: &source::Snapshot<'_>,
     fonts: &fonts::JobFonts,
 ) -> Result<Rendered, FailureCode> {
-    if generated.len() > kettle_media::MAX_SVG_BYTES {
-        return Err(FailureCode::RenderResource);
-    }
-    let document = sanitize::parse(&generated)?;
-    let sanitized = sanitize::write_generated(&document)?;
+    let sanitized = sanitize_generated(&generated)?;
     structure::admit(&sanitize::parse(&sanitized)?)?;
-    drop(document);
     drop(generated);
     render_admitted_svg(job, sanitized, snapshot, fonts)
 }
@@ -224,6 +229,7 @@ pub(crate) fn render_admitted_svg(
         fence_index: None,
         uncovered_scripts: coverage.scripts,
         warnings: coverage.warnings,
+        animation: None,
         video: None,
         page: None,
     };

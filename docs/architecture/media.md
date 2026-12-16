@@ -20,7 +20,7 @@ flowchart LR
     end
     subgraph worker["kettle-media-worker process, one job"]
         hold["Hold the files<br/>the job names"] --> confine["kettle-media-native sandbox<br/>Landlock + seccomp, or Seatbelt"]
-        confine --> render["kettle-media-render<br/>raster, SVG, Mermaid,<br/>PDF, video stills"]
+        confine --> render["kettle-media-render<br/>raster, animation, SVG,<br/>Mermaid, Markdown, PDF, video stills"]
     end
     client -->|"Hello, then Job"| hold
     render -->|"Rendered: RGBA and digest"| client
@@ -104,8 +104,9 @@ the preview account and shared by the queue, the lane and the shelf; a push
 whose bytes do not fit is refused. A file is kept as its path and the
 authorization it was read under. A `ShelfKey` is the key a `show` named or a
 file's native path, so two paths that print alike never replace each other. A
-Markdown gallery keeps every page (`media::Gallery`), and paging asks the
-worker for one page at a time under a ticket of its own.
+Markdown document keeps one charged snapshot for paging and zoom. A diagram
+gallery keeps its individual sources (`media::Gallery`). Paging asks the worker
+for one page at a time under a ticket of its own. Reload reads the file again.
 
 A lane is the pane's preview area. `pane_partition` divides each split leaf
 into its titlebar, terminal and lane; everything about a terminal (PTY sizes,
@@ -167,6 +168,20 @@ clicked by accident. The one-time cards tip (`media::CardsTip`) is recorded by
 creating `ui-tips.json` with `kettle_state::atomic_create_new`, so of two
 Kettles only the first shows it.
 
+## Animated images
+
+The worker identifies animated rasters while reading the poster. A user
+gesture requests the complete sequence from the same bytes or authorized
+file. The worker composites frames and preserves alpha in a [bounded sheet](../MEDIA-PROTOCOL.md#wire-version-10). The lane checks
+its ticket, displayed item, generation and digest before accepting it.
+
+Two sheets can be loading or held across all windows. Hidden or stale
+previews yield first, then the least recently viewed paused one. Pixels
+and timing data share the preview budget. A failed upload returns to the
+poster. A monotonic clock finds the current frame by binary search and
+changes the texture coordinates at most 60 times per second. Paused and
+hidden animations schedule no frame wakes.
+
 ## Video preview and playback
 
 The GUI never runs a codec. A video's shelf item keeps the file as its source,
@@ -214,9 +229,9 @@ poster pixels together. Opening an ordinary window starts no media worker.
   search and copy; four-mark Kitty placeholders keep their meaning.
 - `kettle-render` collects complete marks apart from the terminal cell copy,
   recognises a registered footprint and paints the card. Accepted cells hide
-  raw placeholder ink, decoration and the cursor. An unregistered cluster gets
-  a fallback glyph, and a registered one with incomplete context (a card
-  partly scrolled out of a full-screen program) draws blank.
+  raw placeholder ink, decoration and the cursor. Adjacent unregistered
+  placeholders share one fallback glyph on a faint backdrop. A registered
+  card with incomplete context, such as a partly scrolled card, draws blank.
 - A card shows once per pane. When its text is printed again (a replayed
   transcript, a reprint after resize), only the lowest complete copy in the
   captured band is accepted.
@@ -257,6 +272,13 @@ can be enumerated exhaustively: every `passwd:` NSS source must be `files`,
 `systemd`, `altfiles` or `extrausers`, and anything else refuses the
 exception. This is owner-enabled local provenance, not vendor authentication.
 
+Process ancestry identifies a pane's descendants. Its PTY identifies the
+terminal they share. Neither establishes which executable the user launched,
+and a pane-wide token would be shared by unrelated programs in the pane.
+A detached daemon may have no pane at all. Keep those sessions on the shelf.
+[Wrappers](../AGENT.md#wrapping-your-own-claude-or-codex-function) can
+invoke the checked launcher without changing command lookup order.
+
 Rendering keeps a launch witness and rechecks it before registering a card.
 Hook pickup consumes its permit before checking the current parent and pane
 generation. Permits expire after five seconds, storage is capped, and no
@@ -281,6 +303,8 @@ reserve their row before playback, so the picture does not jump when it
 starts; a viewer too short for the row keeps its picture instead. Controls take
 priority over the picture, so scrubbing never toggles playback, and the
 picture's click goes through the normal play action with its file-access
-guard. Paint and hit testing share the projected viewer rectangle, and
+guard. Hovering over the timeline shows the seek time beside the pointer
+while the playback clock keeps running. Dragging moves the thumb and clock
+together. Paint and hit testing share the projected viewer rectangle, and
 post-terminal effects (lane dimming, scrollbars, focus decoration) are clipped
 around it.

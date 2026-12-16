@@ -1,7 +1,7 @@
 # kettle shell integration (OSC 133) — bash
 #
 # Source from your ~/.bashrc to enable prompt-mark navigation
-# (`Ctrl+Up` / `Ctrl+Down` jump between prompt starts in kettle).
+# (`Ctrl+Up` / `Ctrl+Down`, or `Cmd+Up` / `Cmd+Down` on macOS, jump between prompt starts in kettle).
 # If your prompt already emits OSC 133, Kettle picks it up automatically and
 # this snippet is unnecessary.
 #
@@ -219,7 +219,16 @@ __kettle_pc() {
   return "$__kettle_status"
 }
 __kettle_prompt_ready() {
-  local __kettle_status=$?
+  local __kettle_status=$? IFS=$'\n'
+  # Join array hooks like the scalar form. A later filter or erasedups
+  # can still remove a command that history -a would leave on disk.
+  if [[ ${TERM_PROGRAM-} == kettle && ${KETTLE_BASH_HISTORY-prompt} == prompt &&
+        ${PROMPT_COMMAND[*]-} == *$'\n__kettle_prompt_ready' &&
+        :${HISTCONTROL-}: != *:erasedups:* &&
+        -o history && -n ${HISTFILE-} && ${HISTFILESIZE-} != 0 &&
+        ( ! -e $HISTFILE || -f $HISTFILE ) ]] && builtin shopt -q histappend; then
+    builtin history -a 2>/dev/null || :
+  fi
   __kettle_command_ready=1
   return "$__kettle_status"
 }

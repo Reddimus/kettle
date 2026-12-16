@@ -1,5 +1,5 @@
-//! `kettle show`: send a local image, SVG, Mermaid diagram, Markdown diagram
-//! gallery, PDF page or video poster to the media shelf of the pane this
+//! `kettle show`: send a local image, SVG, Mermaid diagram, Markdown
+//! document, PDF page or video poster to the media shelf of the pane this
 //! command runs in, in the Kettle it runs inside. It never reaches another Kettle,
 //! never opens anything on screen, and never needs full control: agent
 //! previews (`agent-display`) are enough. With `--inline` it also prints a

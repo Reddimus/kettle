@@ -934,6 +934,7 @@ impl App {
             status.hash(&mut hasher);
         }
         overlay.layout_picker_query.hash(&mut hasher);
+        overlay.global_search_query.hash(&mut hasher);
         overlay.theme_picker_query.hash(&mut hasher);
         overlay.ssh_query.hash(&mut hasher);
         // Modal text inputs expose their caret and selection.
@@ -1234,21 +1235,7 @@ impl App {
             }
             _ => return,
         }
-        if modal_editor(ws).is_some_and(|editor| editor.text() != before) {
-            reset_modal_results(ws);
-            if let Some(nav) = ws.settings_nav.as_mut().filter(|nav| nav.search_focused) {
-                nav.reconcile(
-                    &crate::settings::categories(&self.gpu_choices, &self.font_choices),
-                    &self.cfg,
-                    &self.ui_text,
-                );
-            }
-        }
-        ws.accessibility_pending = true;
-        self.update_ime_cursor_area(ws);
-        if let Some(window) = &ws.window {
-            window.request_redraw();
-        }
+        self.modal_edited(ws, &before);
     }
 
     /// A screen reader's request to highlight a picker option: it becomes the
@@ -1279,6 +1266,8 @@ impl App {
             self.theme_picker_key(ws, &key, None);
         } else if ws.layout_picker_input.is_some() {
             self.layout_picker_key(ws, &key, None);
+        } else if ws.global_search_input.is_some() {
+            self.global_search_key(ws, &key, None);
         } else if ws.ssh_input.is_some() {
             self.ssh_key(ws, &key, None);
         }
@@ -1351,24 +1340,13 @@ impl App {
                 .find(|(id, _)| accessibility_bound_class(*id, BoundTarget::SettingsChange))
                 .zip(fields.get(focused_row))
                 .map(|((id, _), field)| (*id, *field));
-            let visible_categories: Vec<bool> = (0..cats.len())
-                .map(|index| {
-                    projection
-                        .nodes
-                        .iter()
-                        .find(|(id, _)| {
-                            *id == accessibility_modal_id(MODAL_KIND_SETTINGS_CATEGORIES, index + 1)
-                        })
-                        .is_some_and(|(_, node)| !node.is_hidden())
-                })
-                .collect();
             if handle_settings_category_accessibility_action(
                 ws,
                 &request,
                 &cats,
                 &self.cfg,
                 &self.ui_text,
-                &visible_categories,
+                &projection,
             ) {
                 self.update_ime_cursor_area(ws);
                 return;
@@ -2603,7 +2581,7 @@ pub(super) fn handle_settings_category_accessibility_action(
     cats: &[crate::settings::Category],
     cfg: &Config,
     tr: &kettle_i18n::Translator,
-    visible_categories: &[bool],
+    projection: &ModalAccessibilityProjection,
 ) -> bool {
     if request.target_tree != TreeId::ROOT
         || !matches!(
@@ -2623,7 +2601,11 @@ pub(super) fn handle_settings_category_accessibility_action(
     else {
         return false;
     };
-    if !visible_categories.get(category).copied().unwrap_or(false) {
+    if !projection
+        .nodes
+        .iter()
+        .any(|(id, node)| *id == request.target_node && node.supports_action(request.action))
+    {
         return false;
     }
     end_modal_composition(ws);
@@ -2745,6 +2727,7 @@ pub(super) fn accessibility_context_menu_item_index(id: NodeId, ws: &WindowState
         || ws.palette_input.is_some()
         || ws.theme_picker_input.is_some()
         || ws.layout_picker_input.is_some()
+        || ws.global_search_input.is_some()
         || ws.ssh_input.is_some()
     {
         return None;
@@ -2808,6 +2791,7 @@ pub(super) struct ModalAccessibilityProjection {
 /// Modal kinds that have a text input, as `accessibility_modal_id` takes them.
 pub(super) const MODAL_KIND_PALETTE: u64 = 4;
 pub(super) const MODAL_KIND_LAYOUTS: u64 = 6;
+pub(super) const MODAL_KIND_GLOBAL_SEARCH: u64 = 18;
 pub(super) const MODAL_KIND_SSH: u64 = 7;
 pub(super) const MODAL_KIND_TITLE: u64 = 8;
 pub(super) const MODAL_KIND_THEMES: u64 = 10;
@@ -2826,6 +2810,7 @@ const _: () = {
     let kinds = [
         MODAL_KIND_PALETTE,
         MODAL_KIND_LAYOUTS,
+        MODAL_KIND_GLOBAL_SEARCH,
         MODAL_KIND_SSH,
         MODAL_KIND_TITLE,
         MODAL_KIND_THEMES,
@@ -2888,6 +2873,8 @@ pub(super) fn accessibility_modal_input_kind(ws: &WindowState) -> Option<u64> {
         Some(MODAL_KIND_SETTINGS_SEARCH)
     } else if ws.layout_picker_input.is_some() {
         Some(MODAL_KIND_LAYOUTS)
+    } else if ws.global_search_input.is_some() {
+        Some(MODAL_KIND_GLOBAL_SEARCH)
     } else if ws.ssh_input.is_some() {
         Some(MODAL_KIND_SSH)
     } else {
@@ -2995,6 +2982,8 @@ pub(super) fn select_accessible_picker_option(ws: &mut WindowState, selected: us
         &mut state.selected
     } else if let Some((_, selection)) = ws.layout_picker_input.as_mut() {
         selection
+    } else if let Some((_, selection)) = ws.global_search_input.as_mut() {
+        selection
     } else if let Some((_, selection)) = ws.ssh_input.as_mut() {
         selection
     } else {
@@ -3016,6 +3005,8 @@ pub(super) fn accessibility_picker_kind(ws: &WindowState) -> Option<u64> {
         Some(MODAL_KIND_THEMES)
     } else if ws.layout_picker_input.is_some() {
         Some(MODAL_KIND_LAYOUTS)
+    } else if ws.global_search_input.is_some() {
+        Some(MODAL_KIND_GLOBAL_SEARCH)
     } else {
         ws.ssh_input.is_some().then_some(MODAL_KIND_SSH)
     }
@@ -3379,10 +3370,18 @@ fn push_ssh_status_accessibility(
     let mut node = Node::new(Role::Status);
     node.set_label(status);
     node.set_live(accesskit::Live::Polite);
-    if let Some(field) = overlay.text_field.as_ref() {
-        let cw = kettle_render::text_field_cell_width(field, metrics.0, metrics.1);
-        let lane = kettle_render::text_field_rects(field, cw)[2];
-        let (x, y, w, h) = if lane.2 > 0.0 { lane } else { field.rect };
+    if let Some((x, y, w, h)) = overlay
+        .context_menu
+        .as_ref()
+        .and_then(kettle_render::ContextMenu::status_rect)
+        .or_else(|| {
+            overlay.text_field.as_ref().map(|field| {
+                let cw = kettle_render::text_field_cell_width(field, metrics.0, metrics.1);
+                let lane = kettle_render::text_field_rects(field, cw)[2];
+                if lane.2 > 0.0 { lane } else { field.rect }
+            })
+        })
+    {
         node.set_bounds(accesskit::Rect::new(
             x as f64,
             y as f64,
@@ -3515,6 +3514,7 @@ pub(super) fn modal_accessibility_projection(
     let picker_open = overlay.palette_query.is_some()
         || overlay.theme_picker_query.is_some()
         || overlay.layout_picker_query.is_some()
+        || overlay.global_search_query.is_some()
         || overlay.ssh_query.is_some();
     if !picker_open && let Some(menu) = overlay.context_menu.as_ref() {
         let container_id = accessibility_modal_id(2, 0);
@@ -3857,7 +3857,13 @@ pub(super) fn modal_accessibility_projection(
         if !settings.categories.is_empty() {
             let tablist_id = accessibility_modal_id(MODAL_KIND_SETTINGS_CATEGORIES, 0);
             let mut tab_ids = Vec::with_capacity(settings.categories.len());
-            let mut list_bounds: Option<accesskit::Rect> = None;
+            let list_bounds = layout
+                .category_rects
+                .iter()
+                .flatten()
+                .copied()
+                .map(bounds)
+                .reduce(|a, b| a.union(b));
             for (index, name) in settings.categories.iter().enumerate() {
                 let id = accessibility_modal_id(MODAL_KIND_SETTINGS_CATEGORIES, index + 1);
                 let mut tab = Node::new(Role::Tab);
@@ -3865,18 +3871,23 @@ pub(super) fn modal_accessibility_projection(
                 tab.set_selected(settings.highlighted_category() == Some(index));
                 tab.set_position_in_set(index);
                 tab.set_size_of_set(settings.categories.len());
-                match layout.category_rects.get(index).copied().flatten() {
-                    Some(rect) => {
-                        let rect = bounds(rect);
-                        tab.set_bounds(rect);
-                        tab.add_action(AccessibilityAction::Focus);
-                        tab.add_action(AccessibilityAction::Click);
-                        list_bounds = Some(match list_bounds {
-                            Some(acc) => acc.union(rect),
-                            None => rect,
-                        });
-                    }
-                    None => tab.set_hidden(),
+                if let Some(list) = list_bounds {
+                    // Like rows, offscreen tabs stay reachable at the edge they left.
+                    let rect = layout.category_rects[index].map(bounds).unwrap_or_else(|| {
+                        let before = index < settings.active_category;
+                        if layout.sidebar_rect.is_some() {
+                            let y = if before { list.y0 } else { list.y1 };
+                            accesskit::Rect::new(list.x0, y, list.x1, y)
+                        } else {
+                            let x = if before { list.x0 } else { list.x1 };
+                            accesskit::Rect::new(x, list.y0, x, list.y1)
+                        }
+                    });
+                    tab.set_bounds(rect);
+                    tab.add_action(AccessibilityAction::Focus);
+                    tab.add_action(AccessibilityAction::Click);
+                } else {
+                    tab.set_hidden();
                 }
                 projection.nodes.push((id, tab));
                 tab_ids.push(id);
@@ -3996,6 +4007,17 @@ pub(super) fn modal_accessibility_projection(
             overlay,
             MODAL_KIND_LAYOUTS,
             tr.text(kettle_i18n::Text::PickerA11yLayouts),
+            query,
+            full_bounds,
+            tr,
+        );
+    }
+    if let Some(query) = overlay.global_search_query.as_deref() {
+        push_picker_accessibility(
+            &mut projection,
+            overlay,
+            MODAL_KIND_GLOBAL_SEARCH,
+            tr.text(kettle_i18n::Text::PickerA11yFindAll),
             query,
             full_bounds,
             tr,

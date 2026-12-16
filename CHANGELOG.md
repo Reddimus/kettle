@@ -9,38 +9,87 @@ condensed to user-visible changes; for the full original notes, run
 
 ### Added
 
+- Play and pause short GIF, APNG and animated WebP images in the media
+  viewer with `Space` or `K`. Zoom and pan while they play. Cards stay still.
 - **Settings → Background** now opens the native OS file picker (`NSOpenPanel`
   sheet on macOS, XDG Desktop Portal `FileChooser` on Linux, and
   `IFileOpenDialog` on Windows) for **Image or GIF file** (PNG, JPEG, WebP,
   BMP, GIF, and APNG), with drag-and-drop onto the Background page, Reset/Clear
   support, inline decode-error feedback, and automatic fallback to inline path
   editing (`Shift+Enter` or portal-less sessions).
+- **Find Across Panes & Tabs** (`Cmd+Shift+F` on macOS, `Ctrl+Alt+Shift+F`
+  everywhere, Command Palette, and macOS Edit menu) searches across every split
+  and tab in the active window (current tab first), carries over any active Find
+  query, and jumps directly to the matching pane and row.
+- **Inline tab and pane title editing:** renaming a tab or pane now edits inline
+  inside its tab or pane titlebar when visible and wide enough, falling back to
+  the full-width top bar when narrow or hidden.
+- **Live cursor preview in Settings:** **Settings → Appearance** now shows a
+  live two-cell focused/unfocused cursor preview pill and lets the terminal
+  cursor behind Settings update shape, blink, and unfocused style live as you
+  adjust cursor preferences.
 
 ### Changed
 
-- **Agent cards & media viewer:** Inline `kettle show` cards now use elevated
-  card surfaces with quiet idle borders and crisp `2px` accent hover outlines,
-  HiDPI-scaled geometry (`16`-column minimum floor for tall portrait media),
-  white SVG canvases and checkerboards for alpha-transparent rasters inside
-  exact poster bounds, WCAG AA muted provenance text, and antialiased SDF video
-  play badges and rounded dark-scrim pills. Centered floating viewers gain a
-  dim backdrop, multi-layer elevation shadow, rounded corners, smooth
-  open/close reveal motion (snapping under Reduce Motion or on Pin), double-click
-  Fit ↔ 200% cursor-anchored zoom, `ZoomIn`/`Grab`/`Grabbing` cursors, zoom
-  percentage metadata, pre-play click-to-seek and live hover markers/timestamps
-  on video timelines, Pause feedback flashes, crisp left-edge focus seam
-  borders on right-pinned lanes, rounded inset toolbar chips passing WCAG 2.2
-  AA across all bundled themes (rest and hover), and HiDPI-scaled rounded paste
-  receipts.
+- With `histappend` enabled, Bash panes save commands at each prompt so
+  new shells can recall them before the original pane closes. See
+  [Bash history across panes](docs/SHELL-INTEGRATION.md#bash-history-across-panes)
+  for the exit-only setting.
+- `kettle show` previews Markdown text, lists, tables, code and embedded
+  Mermaid diagrams on up to 32 pages. List numbers stay with headings
+  and diagrams across page breaks. Diagram collections and documents
+  that exceed layout limits can open as galleries. In the `show` method,
+  `markdown_index` selects diagrams in document order, including those
+  nested in lists or on a page with text. New lanes
+  give Markdown and PDF pages more room for reading. Light themes use
+  stronger contrast for Markdown text, media details and sender warnings.
+  Markdown links stay legible against both the page and tinted backgrounds.
+- Media cards show transparent images on a checkerboard and adapt SVG
+  backgrounds to the artwork. Double-click a picture to zoom or fit it.
+  Hover over a video's timeline to see a timestamp or drag to seek. Videos
+  with playable audio offer a mute button before playback. For unsupported
+  files, the viewer shows a folder button with a keyboard focus ring
+  when there's room below the instructions.
+  The viewer casts a smooth shadow as it opens and closes. Expired cards
+  keep their caption and a single inactive marker.
 - Updated `kettle update`'s HTTP/TLS client (`ureq` 3.6.0) to enforce total
   connection deadlines across proxy `CONNECT` and TCP fallback attempts and to
   enable hybrid post-quantum TLS key exchange (`X25519MLKEM768`) by default.
 
 ### Fixed
 
+- On GNOME Wayland, double-clicking the title or empty header maximizes
+  the window and double-clicking again restores it.
+- Screenshots of a covered window show the viewer, menus and tabs in their
+  final positions, even if the window hasn't drawn them yet.
+- Successive Kitty images scroll into view at the bottom of the terminal
+  or a scrolling region, including images that fit exactly against a margin.
+  Tall images stop at the top margin without scrolling away extra text.
+- Natural-size Kitty graphics keep sharp edges on fractional cell grids,
+  even after scrolling part of an image out of view.
+- Multipage cards reject replies for the wrong page or diagram and keep the
+  initial page number visible in narrow captions as the thumbnail follows
+  page changes. When a page needs a file read, the viewer explains how to
+  turn it locally.
+- Pinned videos keep their playback buttons as the lane widens and use
+  compact spacing to fit the timeline and clock in narrow or short lanes.
+  Hovering over the timeline keeps elapsed time visible. The seek time
+  beside the pointer hides when the window loses focus.
+- The media viewer draws the Copy icon even when the font lacks the symbol.
+- Password-protected PDFs explain why they need a separate PDF reader.
+- The Find caret leaves the last letter of a right-to-left query clear.
+- A malformed Mermaid diagram no longer hides the rest of a Markdown page.
+- Kettle recognizes standalone Mermaid diagrams with concurrent states,
+  dashes or task lists in labels, and comments or quoted keys in YAML front matter.
+- Sixel images keep their pixel dimensions when their edges fall between
+  terminal cells.
+- Images sent by `kitten icat` now display when the final Base64 chunk
+  omits padding, including animated GIF frames.
 - **Theme switching & Settings:** `NextTheme`, `PrevTheme`, and
   `ToggleLightDark` now persist cleanly under `theme-mode = auto` instead of
-  reverting on config reload; Settings **Font family** and **Quick terminal
+  reverting on config reload. A scheduled toggle lasts until the next
+  transition and keeps the saved mode. Unrelated settings changes no longer
+  restart animated backgrounds. Settings **Font family** and **Quick terminal
   hotkey** now support Reset/Clear (with Delete/Backspace), `font-family` no
   longer falls back to the GPU "not detected" label, Settings category tabs are
   exposed as a `TabList`/`Tab` group to screen readers, `agent-display-agy`
@@ -53,14 +102,31 @@ condensed to user-visible changes; for the full original notes, run
   `sched_setaffinity` to the calling process; OSC 9;9 rejects `..` traversal
   and invalid WSL share names; and OSC 7 host matching handles short vs.
   qualified local hostnames symmetrically while refusing distinct domains.
+- **Prompt navigation, selection, SSH launcher, and window sizing:**
+  - `Previous Prompt` / `Next Prompt` now preserve prompt marks across column
+    reflows (splits and resizes), step through on-screen prompts without
+    sticking at the bottom, avoid false Zsh startup opt-outs on words containing
+    `rcs` or trailing `#` comments in `/etc/zshenv`, and appear in the macOS
+    Edit menu (`Cmd+Up` / `Cmd+Down`).
+  - `Shift+Home`, `Shift+End`, and `Select All` now honor `copy-on-select`.
+  - The selection hint stays clear of the jump-to-bottom button in scrollback.
+  - On macOS, `kettle ctl send_mouse` honors Option-drag for rectangular
+    selections and Shift-click to extend them.
+  - SSH Launcher now follows bounded, unconditional `~/.ssh/config` `Include` directives
+    (tilde, relative, and glob patterns with cycle/depth guards) and surfaces a
+    clear status message when `~/.ssh/config` is skipped for permissions or
+    read errors instead of showing a silent empty list.
+  - Non-quick windows now enforce a minimum inner size (`320×200`, widening for
+    vertical tab bars) with defensive chrome clamping so tiny windows cannot
+    overlap titlebar controls or collapse Settings.
 - **Media & configuration:** Animated-image probing now guards decoder header
   reads, refuses still WebP and over-duration animations early, keeps video
   playing when audio fails mid-playback, avoids misclassifying UTF-8 SVG,
   Markdown, and Mermaid files containing `%PDF-` past byte 0 as PDFs, and
   reports descriptor exhaustion as `RenderResource`. `quick-terminal-position`
-  and `quick-terminal-hotkey = none` now parse case-insensitively, malformed
-  hotkey lines preserve the prior valid binding, and PowerShell shell
-  integration leaves `Ctrl+x` chords untouched in Vi edit mode.
+  and `quick-terminal-hotkey = none` now parse case-insensitively. An empty
+  hotkey clears the binding. A malformed chord keeps the previous one.
+  PowerShell shell integration leaves `Ctrl+x` chords untouched in Vi edit mode.
 
 ## [6.1.3] — 2026-12-13
 

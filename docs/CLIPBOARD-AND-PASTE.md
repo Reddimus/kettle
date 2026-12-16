@@ -13,9 +13,10 @@
 If an app captures the mouse, Kettle can briefly show an in-pane hint to hold
 `Shift` for terminal selection and the context menu.
 
-By default (`copy-on-select = true`), releasing a drag, or double- or
-triple-clicking, copies text to the clipboard right away (and updates `PRIMARY`
-for middle-click paste on Linux). To copy manually, use `Cmd+C` on macOS,
+With `copy-on-select = true` (the default), Kettle copies text when you
+release a drag, double- or triple-click, extend with `Shift+Home` or
+`Shift+End`, or use Select All. On Linux it also updates `PRIMARY` for
+middle-click paste. To copy manually, use `Cmd+C` on macOS,
 `Ctrl+Shift+C`, **Copy** in the menu, or vi-mode yank. With nothing selected,
 explicit copy leaves the clipboard untouched unless `smart-copy = false`.
 

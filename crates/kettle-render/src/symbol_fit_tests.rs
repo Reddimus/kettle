@@ -502,22 +502,17 @@ fn the_block_cursor_draws_the_fitted_symbol() {
 }
 
 parity_scene! {
-/// Letters, wide text, emoji and Nerd Font icons are not fitted: only the
-/// emoji is drawn from a fitted image, and every other glyph 1:1 at its
-/// shaped size.
+/// The bundled face has lightning. A system face can supply the smiley
+/// even without a colour emoji font. Only the emoji use fitted images.
 fn letters_wide_text_emoji_and_icons_keep_their_images() {
     let _serial = gpu_test_guard();
-    let text = "Ab\u{e7}\u{416}\u{65e5}\u{672c}\u{1f600}\u{f015} X\x1b[?25l";
+    let text = "Ab\u{e7}\u{416}\u{65e5}\u{672c}\u{26a1}\u{1f600}\u{f015} X\x1b[?25l";
     let Some((renderer, _, _)) = frame(13.0, 1.0, true, 1.0, text, &focused(false)) else {
         eprintln!("SYMBOL_FIT_GPU_SKIP: no GPU adapter on this host");
         return;
     };
     let fitted: Vec<usize> = renderer.emoji_cells.iter().map(|cell| cell.column).collect();
-    let emoji = if renderer.emoji_family.is_some() { vec![8] } else { Vec::new() };
-    assert!(
-        fitted.iter().all(|column| emoji.contains(column)),
-        "only the emoji is fitted: {fitted:?}"
-    );
+    assert!(matches!(fitted.as_slice(), [8] | [8, 10]), "fitted columns: {fitted:?}");
     let emoji_images: Vec<_> = renderer
         .emoji_cells
         .iter()
