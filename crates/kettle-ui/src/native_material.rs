@@ -620,8 +620,9 @@ fn sync_windows_backdrop(
     caption: (kettle_config::Rgb, kettle_config::Rgb),
 ) -> bool {
     use windows::Win32::Graphics::Dwm::{
-        DWMSBT_NONE, DWMSBT_TRANSIENTWINDOW, DWMWA_CAPTION_COLOR, DWMWA_SYSTEMBACKDROP_TYPE,
-        DWMWA_TEXT_COLOR, DwmSetWindowAttribute,
+        DWMSBT_MAINWINDOW, DWMSBT_NONE, DWMSBT_TRANSIENTWINDOW, DWMWA_CAPTION_COLOR,
+        DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
+        DwmSetWindowAttribute,
     };
     use winit::raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
 
@@ -631,43 +632,78 @@ fn sync_windows_backdrop(
     let RawWindowHandle::Win32(win32) = handle.as_raw() else {
         return false;
     };
-    let value = if enabled {
-        DWMSBT_TRANSIENTWINDOW
-    } else {
-        DWMSBT_NONE
-    };
     let hwnd = windows::Win32::Foundation::HWND(win32.hwnd.get() as *mut core::ffi::c_void);
-    // SAFETY: hwnd comes from the borrowed window; value has the exact type and size for this
-    // attribute.
-    let backdrop = unsafe {
-        DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_SYSTEMBACKDROP_TYPE,
-            (&raw const value).cast(),
-            std::mem::size_of_val(&value) as u32,
-        )
-    };
-    if let Err(error) = &backdrop {
-        log::debug!("native window backdrop unavailable: {error}");
+    let mut backdrop_applied = false;
+    if enabled {
+        // Prefer Acrylic for translucent terminal chrome; fall back to Mica
+        // when the desktop build or policy declines Acrylic.
+        for (value, label) in [
+            (DWMSBT_TRANSIENTWINDOW, "acrylic"),
+            (DWMSBT_MAINWINDOW, "mica"),
+        ] {
+            // SAFETY: hwnd comes from the borrowed window; value has the exact type and size
+            // for DWMWA_SYSTEMBACKDROP_TYPE.
+            match unsafe {
+                DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_SYSTEMBACKDROP_TYPE,
+                    (&raw const value).cast(),
+                    std::mem::size_of_val(&value) as u32,
+                )
+            } {
+                Ok(()) => {
+                    backdrop_applied = true;
+                    break;
+                }
+                Err(error) => {
+                    log::debug!("native window {label} backdrop unavailable: {error}");
+                }
+            }
+        }
+    } else {
+        let value = DWMSBT_NONE;
+        // SAFETY: hwnd comes from the borrowed window; value has the exact type and size.
+        if let Err(error) = unsafe {
+            DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_SYSTEMBACKDROP_TYPE,
+                (&raw const value).cast(),
+                std::mem::size_of_val(&value) as u32,
+            )
+        } {
+            log::debug!("native window backdrop clear unavailable: {error}");
+        }
     }
-    for (attribute, color, name) in [
+    let dark_mode: u32 = u32::from(windows_caption_is_dark(caption.0));
+    for (attribute, value, name) in [
+        (
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            dark_mode,
+            "immersive dark mode",
+        ),
         (DWMWA_CAPTION_COLOR, colorref(caption.0), "caption"),
         (DWMWA_TEXT_COLOR, colorref(caption.1), "caption text"),
     ] {
-        // SAFETY: hwnd belongs to the borrowed window; color is a live COLORREF of the
-        // requested size.
+        // SAFETY: hwnd belongs to the borrowed window; value is a live 4-byte DWORD/BOOL/COLORREF
+        // of the requested size.
         if let Err(error) = unsafe {
             DwmSetWindowAttribute(
                 hwnd,
                 attribute,
-                (&raw const color).cast(),
-                std::mem::size_of_val(&color) as u32,
+                (&raw const value).cast(),
+                std::mem::size_of_val(&value) as u32,
             )
         } {
-            log::debug!("native {name} color unavailable: {error}");
+            log::debug!("native {name} attribute unavailable: {error}");
         }
     }
-    !enabled || backdrop.is_ok()
+    !enabled || backdrop_applied
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn windows_caption_is_dark(color: kettle_config::Rgb) -> bool {
+    contrast_ratio(kettle_config::Rgb::new(255, 255, 255), color)
+        > contrast_ratio(kettle_config::Rgb::new(0, 0, 0), color)
 }
 
 #[cfg(any(target_os = "windows", test))]
@@ -792,7 +828,7 @@ mod tests {
     use super::{
         BackdropStatus, BlurAnswer, MacosMaterialPolicy, blur_state_for, caption_colors, colorref,
         contrast_ratio, linux_blur_policy, macos_backdrop_status, macos_material_policy,
-        macos_native_blur_allowed,
+        macos_native_blur_allowed, windows_caption_is_dark,
     };
     use crate::settings::BlurState;
     use kettle_config::{BackgroundType, Config};
@@ -1166,6 +1202,14 @@ mod tests {
             colorref(kettle_config::Rgb::new(0x12, 0x34, 0x56)),
             0x563412
         );
+    }
+
+    #[test]
+    fn windows_caption_is_dark_tracks_theme_luminance() {
+        assert!(windows_caption_is_dark(kettle_config::Rgb::new(26, 27, 38)));
+        assert!(!windows_caption_is_dark(kettle_config::Rgb::new(
+            230, 233, 240
+        )));
     }
 
     #[test]
