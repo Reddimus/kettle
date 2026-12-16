@@ -12,7 +12,7 @@ pub(super) fn current_ime_owner(ws: &WindowState) -> crate::window_state::ImePre
         crate::window_state::ImePreeditOwner::Other
     } else if ws.search.open {
         crate::window_state::ImePreeditOwner::Search
-    } else if modal_holds_cursor_steady(ws) {
+    } else if modal_holds_cursor_steady(ws) || ws.settings_nav.is_some() {
         crate::window_state::ImePreeditOwner::Other
     } else {
         ws.mux
@@ -174,6 +174,8 @@ impl App {
             return;
         } else if ws.layout_picker_input.is_some() {
             self.layout_picker_key(ws, &key, Some(text));
+        } else if ws.global_search_input.is_some() {
+            self.global_search_key(ws, &key, Some(text));
         } else if ws.ssh_input.is_some() {
             self.ssh_key(ws, &key, Some(text));
         } else if ws.editing_title.is_some() {

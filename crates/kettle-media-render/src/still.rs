@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use image::RgbaImage;
 use kettle_media::video::{StillImage, StillInput};
-use kettle_media::{FailureCode, Job, JobKind, MAX_RENDERED_EDGE, Rendered, content_digest};
+use kettle_media::{FailureCode, Job, JobKind, MAX_RENDERED_EDGE, Rendered};
 
 use crate::{Means, raster, source};
 
@@ -72,26 +72,5 @@ pub(crate) fn render(
         layout.source_width = f64::from(source_width);
         layout.source_height = f64::from(source_height);
     }
-    let digest =
-        content_digest(&snapshot.bytes, snapshot.identity).map_err(|_| FailureCode::BadParams)?;
-    let rendered = Rendered {
-        width,
-        height,
-        rgba,
-        digest,
-        layout,
-        exact_source: None,
-        source_text: Vec::new(),
-        fence_sources: Vec::new(),
-        fence_count: 0,
-        fence_index: None,
-        uncovered_scripts: Vec::new(),
-        warnings: Vec::new(),
-        video: None,
-        page: None,
-    };
-    rendered
-        .validate()
-        .map_err(|_| FailureCode::RenderResource)?;
-    Ok(rendered)
+    raster::finish(&snapshot, (width, height, rgba, layout), None)
 }

@@ -296,14 +296,38 @@ fn a_config_reload_refreshes_the_update_notice() {
 #[test]
 fn watched_reload_loads_once_then_applies_every_window() {
     let src = production_source();
-    let body = src
-        .split("fn reload_config_windows(&mut self)")
-        .nth(1)
-        .and_then(|body| body.split("/// Scan every pane's recent output").next())
-        .expect("reload_config_windows body");
+    let watcher = kettle_test_support::method_body(&src, "reload_config_windows");
+    assert!(watcher.contains("self.reload_windows(None, false)"));
+    let body = kettle_test_support::method_body(&src, "reload_windows");
     assert_eq!(body.matches("self.load_reloaded_config()").count(), 1);
     assert!(body.contains("self.windows.keys().copied().collect()"));
     assert!(body.contains("self.apply_reloaded_config(&mut ws"));
+}
+
+#[test]
+fn settings_edits_leave_decoded_wallpaper_in_place() {
+    use kettle_config::BackgroundType;
+    let mut pending = super::BackgroundEdit::default();
+    for (edit, explicit, reload, cancel) in [
+        ("font-size = 18", false, false, false),
+        ("background-darkness = 0.2", false, false, false),
+        ("", true, true, false),
+        ("background-blur = true", false, true, false),
+        ("background-image = b.gif", false, true, true),
+        ("background-type = solid", false, true, true),
+    ] {
+        let cfg = kettle_config::Config::parse_text(&format!(
+            "background-type = image\nbackground-image = a.gif\nbackground-blur = false\n{edit}"
+        ));
+        let token = pending.begin(1, &None);
+        let old = (BackgroundType::Image, "a.gif".into(), false);
+        assert_eq!(
+            super::reconcile_background(old, &cfg, &mut pending, explicit),
+            reload,
+            "{edit}"
+        );
+        assert_eq!(pending.current(1, token, &None), !cancel, "{edit}");
+    }
 }
 
 #[test]
@@ -540,7 +564,7 @@ fn toggle_light_dark_and_next_theme_prefs_survive_config_reload() {
         &auto_cfg.dark_theme,
     )
     .unwrap();
-    let (key, val) = super::toggle_light_dark_pref(&auto_cfg, &next);
+    let (key, val) = super::toggle_light_dark_pref(&auto_cfg, &next).unwrap();
     assert_eq!((key, val), ("theme-mode", "light"));
     let reloaded = Config::parse_text(&format!(
         "theme-mode = auto\nlight-theme = TokyoNight Day\ndark-theme = TokyoNight Night\n{key} = {val}"
@@ -564,7 +588,7 @@ fn toggle_light_dark_and_next_theme_prefs_survive_config_reload() {
     );
     assert_eq!(
         super::toggle_light_dark_pref(&explicit_cfg, "TokyoNight Day"),
-        ("theme", "TokyoNight Day")
+        Some(("theme", "TokyoNight Day"))
     );
 
     // NextTheme / PrevTheme persist to `theme_pick_key`, not hardcoded `"theme"`.
@@ -573,11 +597,31 @@ fn toggle_light_dark_and_next_theme_prefs_survive_config_reload() {
         .split_once("Action::NextTheme | Action::PrevTheme => {")
         .expect("NextTheme arm")
         .1
-        .split_once("Action::ToggleLightDark => {")
+        .split_once("Action::ToggleLightDark =>")
         .expect("ToggleLightDark arm")
         .0;
     assert!(cycle_arm.contains("let key = self.theme_pick_key();"));
     assert!(cycle_arm.contains("self.persist_pref(key, name)"));
+}
+
+#[test]
+fn scheduled_toggle_is_temporary_across_reloads_until_the_next_transition() {
+    use kettle_config::ThemeMode;
+    for mode in ["auto", "explicit"] {
+        let cfg = kettle_config::Config::parse_text(&format!(
+            "theme-mode = {mode}\ntheme-schedule = 19:00 dark, 07:00 light"
+        ));
+        assert_eq!(super::toggle_light_dark_pref(&cfg, &cfg.light_theme), None);
+    }
+    let mut manual = Some(false);
+    for (dark, expected) in [
+        (true, ThemeMode::Light),
+        (true, ThemeMode::Light),
+        (false, ThemeMode::Light),
+        (true, ThemeMode::Dark),
+    ] {
+        assert_eq!(super::scheduled_theme_mode(dark, &mut manual), expected);
+    }
 }
 
 #[test]

@@ -18,7 +18,7 @@ const VIDEO_FRAME_FIELDS: usize = 8 + 8 + 4 + 4 + 4;
 pub const MAX_PARENT_FRAME_BYTES: usize =
     HEADER_BYTES + MAX_RASTER_BYTES + MAX_FALLBACK_FONTS * (MAX_PATH_BYTES + 8) + 256;
 /// Worker frame cap including pixels, exact source, display lines, saved fences, scripts and
-/// fixed fields.
+/// fixed fields. Animation timelines fit within this cap because their sheets are at most 16 MiB.
 pub const MAX_WORKER_FRAME_BYTES: usize = HEADER_BYTES
     + MAX_RENDERED_BYTES
     + MAX_EXACT_SOURCE_BYTES
@@ -143,6 +143,7 @@ impl Frame {
             Self::VideoFrame(frame) => frame.validate(),
             Self::Job(j) => validate_worker_job(j),
             Self::ExternalRequest(j) => {
+                validate_external_kind(j.kind)?;
                 validate_job(j.kind, &j.fallback_fonts, j.target)?;
                 match &j.source {
                     ExternalSource::Bytes(b) => validate_bytes(j.kind, b),
@@ -151,6 +152,12 @@ impl Frame {
             }
         }
     }
+}
+fn validate_external_kind(kind: JobKind) -> Result<(), ValidationError> {
+    if matches!(kind, JobKind::Animation | JobKind::MarkdownPage { .. }) {
+        return Err(ValidationError::BadParams);
+    }
+    Ok(())
 }
 fn validate_worker_job(j: &Job) -> Result<(), ValidationError> {
     validate_job(j.kind, &j.fallback_fonts, j.target)?;
@@ -163,7 +170,10 @@ fn validate_bytes(kind: JobKind, b: &[u8]) -> Result<(), ValidationError> {
     cap(b.len(), kind.inline_cap())?;
     if matches!(
         kind,
-        JobKind::Mermaid | JobKind::Svg | JobKind::MarkdownDiagrams { .. }
+        JobKind::Mermaid
+            | JobKind::Svg
+            | JobKind::MarkdownDiagrams { .. }
+            | JobKind::MarkdownPage { .. }
     ) {
         std::str::from_utf8(b).map_err(|_| ValidationError::InvalidUtf8)?;
     }
@@ -640,6 +650,11 @@ impl Writer {
                 self.u8(8)?;
                 self.u32(index)
             }
+            JobKind::Animation => self.u8(9),
+            JobKind::MarkdownPage { index } => {
+                self.u8(10)?;
+                self.u8(index)
+            }
         }
     }
     fn job_tail<S>(&mut self, j: &Job<S>) -> Result<(), WireError> {
@@ -911,7 +926,19 @@ fn put_rendered(w: &mut Writer, r: &Rendered) -> Result<(), WireError> {
         w.u32(page.index)?;
         w.u32(page.count)?;
     }
-    Ok(())
+    match &r.animation {
+        None => w.u8(0),
+        Some(Animation::Available) => w.u8(1),
+        Some(Animation::Frames(frames)) => {
+            w.u8(2)?;
+            w.u8(frames.columns)?;
+            w.count(frames.ends_us.len())?;
+            for &end in &frames.ends_us {
+                w.u64(end)?;
+            }
+            w.u32(frames.plays)
+        }
+    }
 }
 
 /// A container's wire tag, from 1: 0 is an animated image, in no container.
@@ -1137,6 +1164,8 @@ impl<'a> Reader<'a> {
                 mtime_nanos: self.u32()?,
             }),
             8 => JobKind::PdfPage { index: self.u32()? },
+            9 => JobKind::Animation,
+            10 => JobKind::MarkdownPage { index: self.u8()? },
             _ => return Err(WireError::UnknownEnum),
         };
         k.validate()?;
@@ -1146,12 +1175,7 @@ impl<'a> Reader<'a> {
         match self.u8()? {
             0 => {
                 let b = self.blob(kind.inline_cap())?;
-                if matches!(
-                    kind,
-                    JobKind::Mermaid | JobKind::Svg | JobKind::MarkdownDiagrams { .. }
-                ) {
-                    std::str::from_utf8(b).map_err(|_| ValidationError::InvalidUtf8)?;
-                }
+                validate_bytes(kind, b)?;
                 Ok(Source::Bytes(self.bytes_owned(b)?))
             }
             1 => {
@@ -1251,6 +1275,37 @@ impl<'a> Reader<'a> {
             }
         }
         Ok(v)
+    }
+    fn animation(
+        &mut self,
+        width: u32,
+        height: u32,
+        pixels: &[u8],
+    ) -> Result<Option<Animation>, WireError> {
+        match self.u8()? {
+            0 => Ok(None),
+            1 => Ok(Some(Animation::Available)),
+            2 => {
+                let columns = self.u8()?;
+                let count = self.count(MAX_ANIMATION_FRAMES)?;
+                let mut ends = [0; MAX_ANIMATION_FRAMES];
+                for end in &mut ends[..count] {
+                    *end = self.u64()?;
+                }
+                let plays = self.u32()?;
+                AnimationFrames::validate_sheet(width, height, pixels, columns, &ends[..count])?;
+                let mut ends_us = self.list(count)?;
+                if self.owned {
+                    ends_us.extend_from_slice(&ends[..count]);
+                }
+                Ok(Some(Animation::Frames(AnimationFrames {
+                    columns,
+                    ends_us,
+                    plays,
+                })))
+            }
+            _ => Err(WireError::UnknownEnum),
+        }
     }
     /// A Rendered payload; for a reply that names its `kind`, its size and
     /// source are held to that kind before its pixels are read: within the
@@ -1379,24 +1434,18 @@ impl<'a> Reader<'a> {
         } else {
             None
         };
-        // A PDF page says which page it is of how many, and no other kind
-        // does.
+        // A PDF or rendered Markdown page says which page it is of how many.
         let page = if self.flag()? {
-            if kind.is_some_and(|kind| kind != MediaKind::Pdf) {
-                return Err(ValidationError::BadParams.into());
-            }
             let page = PageOf {
                 index: self.u32()?,
                 count: self.u32()?,
             };
             page.validate()?;
             Some(page)
-        } else if kind == Some(MediaKind::Pdf) {
-            return Err(ValidationError::BadParams.into());
         } else {
             None
         };
-        Ok(Rendered {
+        let rendered = Rendered {
             width,
             height,
             rgba,
@@ -1414,7 +1463,10 @@ impl<'a> Reader<'a> {
             warnings,
             video,
             page,
-        })
+            animation: self.animation(width, height, pixels)?,
+        };
+        rendered.validate_metadata(kind)?;
+        Ok(rendered)
     }
 }
 fn parse_frame(r: &mut Reader<'_>, kind: u8) -> Result<Frame, WireError> {
@@ -1427,6 +1479,7 @@ fn parse_frame(r: &mut Reader<'_>, kind: u8) -> Result<Frame, WireError> {
         }),
         3 => {
             let kind = r.kind()?;
+            validate_external_kind(kind)?;
             let source = match r.source(kind, true)? {
                 Source::Bytes(b) => ExternalSource::Bytes(b),
                 Source::Path {
@@ -1657,6 +1710,7 @@ fn failure_code(v: u8) -> Result<FailureCode, WireError> {
         25 => OverBudget,
         26 => WorkerUnavailable,
         27 => SandboxUnavailable,
+        28 => PdfPasswordRequired,
         _ => return Err(WireError::UnknownEnum),
     })
 }

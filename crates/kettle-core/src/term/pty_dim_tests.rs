@@ -80,13 +80,16 @@ fn unix_publishes_pixel_only_resize() {
 fn image_placement_uses_exact_fractional_cell_geometry() {
     // 960 / 100 = 9.6 px per cell. Dividing by the rounded 10 px metric
     // would give a 960 px image only 96 cells.
-    assert_eq!(image_cells_for_pixels(960, 100, 960), 100);
-    assert_eq!(image_cells_for_pixels(96, 100, 960), 10);
-    assert_eq!(image_cells_for_pixels(97, 100, 960), 11);
-    assert_eq!(image_cells_for_pixels(0, 100, 960), 0);
-    assert_eq!(image_cells_for_pixels(960, 0, 960), 0);
+    assert_eq!(image_cells_for_pixels(960, 100, 960), (100, 100.0));
+    assert_eq!(image_cells_for_pixels(96, 100, 960), (10, 10.0));
     assert_eq!(
-        image_cells_for_pixels(u32::MAX, usize::MAX, 1),
+        image_cells_for_pixels(97, 100, 960),
+        (11, 97.0 * 100.0 / 960.0)
+    );
+    assert_eq!(image_cells_for_pixels(0, 100, 960), (0, 0.0));
+    assert_eq!(image_cells_for_pixels(960, 0, 960), (0, 0.0));
+    assert_eq!(
+        image_cells_for_pixels(u32::MAX, usize::MAX, 1).0,
         usize::MAX,
         "hostile image/grid products must saturate rather than wrap"
     );

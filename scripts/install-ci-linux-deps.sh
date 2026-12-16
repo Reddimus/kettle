@@ -33,7 +33,13 @@ EOF
 }
 
 install_ci_packages() {
+  local sources="$1/sources.list.d/ubuntu.sources"
+  shift
   local apt_options=(-o Acquire::Retries=2 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o DPkg::Lock::Timeout=60)
+  # All CI packages come from Ubuntu. Leave unrelated runner feeds and their indexes alone.
+  if [[ -s "$sources" ]]; then
+    apt_options+=(-o "Dir::Etc::sourcelist=$sources" -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=false)
+  fi
   sudo -n env DEBIAN_FRONTEND=noninteractive apt-get "${apt_options[@]}" update
   sudo -n env DEBIAN_FRONTEND=noninteractive apt-get "${apt_options[@]}" install --no-install-recommends -y -- "$@"
 }
@@ -46,7 +52,7 @@ main() {
   # Hosted images use both direct sources and mirror+file lists.
   restore_empty_ubuntu_sources /etc/apt /etc/os-release
   rewrite_ci_mirrors /etc/apt
-  install_ci_packages "$@"
+  install_ci_packages /etc/apt "$@"
 }
 
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then

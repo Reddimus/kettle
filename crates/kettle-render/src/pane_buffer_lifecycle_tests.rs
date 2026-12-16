@@ -374,6 +374,10 @@ fn failed_text_prepare_keeps_the_retry_latch_armed() {
             && cursor_prepare < clear,
         "the retry latch must remain armed across every fallible shared-atlas prepare"
     );
+    assert!(
+        src.find("self.animation_slots").unwrap() > start + clear,
+        "the old slots must survive a failed prepare with their image layers"
+    );
 }
 
 /// Drift guard. The per-pane text-buffer vecs are grown with
@@ -633,11 +637,11 @@ fn wallpaper_draws_behind_quads_in_its_own_pass() {
         src.contains("bg_imgs: ImageLayer,") && src.contains("let bg_imgs = shared"),
         "the wallpaper must have its own ImagePipeline field + construction"
     );
-    // The wallpaper items go to bg_img_items, inline images stay in img_items.
     assert!(
-        src.contains("bg_img_items.push(")
+        src.contains("wallpaper = Some(imgpipe::ImageItem::tiled(")
+            && src.contains("wallpaper = Some(imgpipe::ImageItem::full(")
             && src.contains("img_items.push(imgpipe::ImageItem::placement("),
-        "wallpaper pushes to bg_img_items; inline images to img_items"
+        "wallpaper and inline images must stay separate"
     );
     // Draw order: wallpaper (back) -> replacement pane bases -> ordinary
     // quads -> inline images -> text.

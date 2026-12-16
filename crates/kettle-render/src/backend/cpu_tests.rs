@@ -96,6 +96,25 @@ fn a_cpu_renderer_has_no_gpu_context_and_draws_its_frame_into_a_buffer() {
 }
 
 #[test]
+fn rtl_search_caret_uses_padding_only_at_the_left_edge_of_the_query() {
+    let (mut renderer, cfg) = cpu_renderer(1304, 120);
+    let tabs = TabBar::hidden();
+    let mut overlay = focused(false);
+    for (query, shift) in [("\u{62d}\u{62b}", 2.0), ("x\u{62d}\u{62b}", 0.0)] {
+        overlay.search = Some(crate::SearchOverlay {
+            query: query.into(),
+            cursor_byte: query.len(),
+            ..Default::default()
+        });
+        let _outcome = renderer.render_frame(&[], &tabs, &cfg, &overlay).unwrap();
+        let stop = renderer.search_editor_stops().last().unwrap().1;
+        let mut quads = renderer.quads.uploaded().unwrap();
+        let size = [2.0, renderer.cell_h];
+        assert!(quads.any(|quad| quad.size == size && quad.pos[0] + 1.0 == stop - shift));
+    }
+}
+
+#[test]
 fn the_scene_pass_replays_each_pipeline_on_the_cpu_in_gpu_order() {
     let (mut renderer, cfg) = cpu_renderer(320, 120);
     render(&mut renderer, &cfg, b"hello");

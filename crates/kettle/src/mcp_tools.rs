@@ -74,7 +74,7 @@ const ABSOLUTE_PATH_PATTERN: &str = if cfg!(windows) {
 fn show_tool_spec() -> Value {
     json!({
         "name": "kettle_show",
-        "description": "Send an image, SVG, Mermaid file, Markdown Mermaid gallery, PDF or video \
+        "description": "Send an image, SVG, Mermaid file, Markdown document, PDF or video \
             path to the user's Kettle display, or render inline Mermaid source. A video shows as its \
             poster, with its length; a PDF its first page, or the page asked for. Interactive supported harnesses get a card under \
             the call and a shelf entry; other modes use the shelf. Clicking opens it in the \

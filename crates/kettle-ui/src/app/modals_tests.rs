@@ -703,6 +703,7 @@ fn failed_settings_saves_do_not_claim_session_application_or_discard_text() {
             .unwrap()
             .contains("return;")
     );
+    assert!(enter.split_once("if background {").unwrap().1.contains("background_edit.cancel_all()"));
 }
 
 #[test]
@@ -1632,6 +1633,10 @@ fn a_refused_capture_key_is_reported_in_the_settings_row() {
 fn settings_reset_is_one_edit_then_a_reload() {
     let src = production_source();
     let reset = kettle_test_support::method_body(&src, "settings_reset");
+    assert!(
+        reset.find("holds_default(").unwrap() < reset.find("background_edit.cancel_all()").unwrap(),
+        "an inactive Reset must leave another window's chooser alone"
+    );
     let flat: String = reset.split_whitespace().collect();
     assert!(
         flat.contains(
@@ -2527,4 +2532,67 @@ fn settings_field_pointer_routes_chevrons_clicks_and_wheels() {
             "{label}"
         );
     }
+}
+
+#[test]
+fn delayed_background_choices_belong_to_the_original_window_and_profile() {
+    let mut edit = super::BackgroundEdit::default();
+    let profile = Some(std::path::PathBuf::from("profile"));
+    let picker = edit.begin(1, &profile);
+    assert!(edit.current(1, picker, &profile));
+    assert!(!edit.current(1, picker, &None));
+    assert!(!edit.current(2, picker, &profile));
+    let drop = edit.begin(1, &profile);
+    assert!(!edit.finish(1, picker, &profile));
+    edit.cancel(2);
+    assert!(edit.finish(1, drop, &profile));
+    assert!(!edit.finish(1, drop, &profile));
+    let check = edit.begin(1, &profile);
+    let mut ws = WindowState::new(1, Mux::new());
+    ws.settings_text_edit = super::begin_settings_text_edit("background-image", "new.png");
+    edit.cancel_path_check(&ws);
+    assert!(!edit.finish(1, check, &profile));
+    let newer = edit.begin(2, &profile);
+    assert!(!edit.current(1, drop, &profile));
+    assert!(edit.current(2, newer, &profile));
+    edit.cancel_all();
+    assert!(!edit.current(2, newer, &profile));
+    let mouse = finding_body(include_str!("modals.rs"), "settings_mouse");
+    assert!(mouse.split_once("ws.settings_text_edit = None").unwrap().0.contains("cancel_path_check(ws)"));
+}
+
+#[test]
+fn background_drops_need_the_page_or_its_inline_editor() {
+    let cats = crate::settings::categories(&[], &[]);
+    let mut ws = WindowState::new(1, Mux::new());
+    let mut nav = crate::settings::SettingsNav::default();
+    assert!(nav.focus_key(&cats, "background-type"));
+    ws.settings_nav = Some(nav);
+    assert!(super::settings_accepts_background_drop(&ws));
+    let nav = ws.settings_nav.as_mut().unwrap();
+    nav.query = "no matching setting".into();
+    nav.reconcile(&cats, &kettle_config::Config::default(), &EN_TEXT);
+    assert!(!super::settings_accepts_background_drop(&ws));
+    ws.settings_text_edit = super::begin_settings_text_edit("background-image", "");
+    assert!(super::settings_accepts_background_drop(&ws));
+}
+
+#[test]
+fn delayed_chooser_fallback_leaves_the_new_focus_alone() {
+    let cats = crate::settings::categories(&[], &[]);
+    let mut ws = WindowState::new(1, Mux::new());
+    let cfg = kettle_config::Config { background_type: kettle_config::BackgroundType::Image, ..Default::default() };
+    let focused = |ws: &WindowState| super::background_image_focused(ws, &cats, &cfg, &EN_TEXT);
+    let mut nav = crate::settings::SettingsNav::default();
+    assert!(nav.focus_key(&cats, "background-image"));
+    ws.settings_nav = Some(nav);
+    assert!(focused(&ws));
+    assert!(ws.settings_nav.as_mut().unwrap().focus_key(&cats, "background-type"));
+    assert!(!focused(&ws));
+    let nav = ws.settings_nav.as_mut().unwrap();
+    nav.query = "background-image".into();
+    nav.reconcile(&cats, &cfg, &EN_TEXT);
+    assert!(focused(&ws));
+    ws.settings_nav.as_mut().unwrap().focus_search();
+    assert!(!focused(&ws));
 }

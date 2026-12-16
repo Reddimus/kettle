@@ -54,6 +54,10 @@ pub(crate) fn draw_image(
             sampler.tap(Axis::new(ux, dims[0]), texture.width(), 4)
         })
         .collect();
+    let opacity = inst.opacity.clamp(0.0, 1.0);
+    if opacity == 0.0 {
+        return;
+    }
     let stride = texture.width() as usize * 4;
     for y in r.rows.clone() {
         let mut vy = r.lerp_y(y, v[0], v[1]);
@@ -63,7 +67,15 @@ pub(crate) fn draw_image(
         let row = sampler.tap(Axis::new(vy, dims[1]), texture.height(), stride);
         let span = target.span(y, r.cols.start, r.cols.end);
         for (p, col) in span.iter_mut().zip(&cols) {
-            let src = sampler.bilinear(col, &row);
+            let mut src = sampler.bilinear(col, &row);
+            if opacity < 1.0 {
+                src = Premul {
+                    r: src.r * opacity,
+                    g: src.g * opacity,
+                    b: src.b * opacity,
+                    a: src.a * opacity,
+                };
+            }
             if src.a == 1.0 {
                 // `src + dst * 0`: the destination drops out.
                 *p = replace(t, src);
@@ -200,6 +212,7 @@ mod tests {
             uv_origin: [0.0, 0.0],
             uv_size: [1.0, 1.0],
             uv_clamp: [-1.0; 4],
+            opacity: 1.0,
         }
     }
 

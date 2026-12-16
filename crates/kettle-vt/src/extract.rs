@@ -2393,30 +2393,35 @@ fn is_local_host(
 /// label of a qualified name (`host` ↔ `host.lan`), while two qualified names
 /// must match in full so hosts in different domains do not collide.
 fn same_host(host: &str, local: &str) -> bool {
-    let hb = host.as_bytes();
-    if !hb.is_empty()
-        && hb[0] != b'.'
-        && hb[hb.len() - 1] != b'.'
-        && !hb[0].is_ascii_whitespace()
-        && !hb[hb.len() - 1].is_ascii_whitespace()
-        && host.eq_ignore_ascii_case(local)
-    {
-        return true;
+    #[inline]
+    fn trim_host(s: &str) -> &[u8] {
+        let b = s.as_bytes();
+        if !b.is_empty()
+            && !b[0].is_ascii_whitespace()
+            && b[0] < 0x80
+            && !b[b.len() - 1].is_ascii_whitespace()
+            && b[b.len() - 1] != b'.'
+            && b[b.len() - 1] < 0x80
+        {
+            b
+        } else {
+            s.trim().trim_end_matches('.').as_bytes()
+        }
     }
-    let host = host.trim().trim_end_matches('.');
-    let local = local.trim().trim_end_matches('.');
-    if host.is_empty() || local.is_empty() {
+    let h = trim_host(host);
+    let l = trim_host(local);
+    if h.is_empty() || l.is_empty() || !h[0].eq_ignore_ascii_case(&l[0]) {
         return false;
     }
-    if host.eq_ignore_ascii_case(local) {
+    if h.eq_ignore_ascii_case(l) {
         return true;
     }
-    let host_dot = memchr::memchr(b'.', host.as_bytes());
-    let local_dot = memchr::memchr(b'.', local.as_bytes());
-    (local_dot.is_none()
-        && host_dot.is_some_and(|dot| dot > 0 && host[..dot].eq_ignore_ascii_case(local)))
-        || (host_dot.is_none()
-            && local_dot.is_some_and(|dot| dot > 0 && local[..dot].eq_ignore_ascii_case(host)))
+    let first_dot = |b: &[u8]| b.iter().position(|&c| c == b'.');
+    match (first_dot(h), first_dot(l)) {
+        (Some(dot), None) => dot > 0 && h[..dot].eq_ignore_ascii_case(l),
+        (None, Some(dot)) => dot > 0 && l[..dot].eq_ignore_ascii_case(h),
+        _ => false,
+    }
 }
 
 /// Parse an OSC 7 body in either scheme and validate its hostname.

@@ -585,6 +585,7 @@ mod tests {
                         caption: "chart".into(),
                         poster: None,
                         duration_ms: None,
+                        canvas: crate::MediaCanvas::Theme,
                     },
                 )
                 .unwrap();

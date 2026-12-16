@@ -124,6 +124,7 @@ pub(crate) fn text_overlay_requires_continuous_prepare(overlay: &Overlay) -> boo
         || overlay.ssh_query.is_some()
         || overlay.palette_query.is_some()
         || overlay.layout_picker_query.is_some()
+        || overlay.global_search_query.is_some()
         || overlay.theme_picker_query.is_some()
         || overlay.edit_title.is_some()
         || overlay.settings.is_some()
@@ -212,6 +213,11 @@ impl Renderer {
             self.media_receipt_img.upload_counts(),
             self.lane_quads.upload_counts(),
             self.lane_img
+                .as_ref()
+                .map(crate::backend::layers::ImageLayer::upload_counts)
+                .unwrap_or_default(),
+            self.viewer_quads.upload_counts(),
+            self.viewer_img
                 .as_ref()
                 .map(crate::backend::layers::ImageLayer::upload_counts)
                 .unwrap_or_default(),
@@ -323,6 +329,8 @@ impl Renderer {
             posters.draw(&mut pass);
         }
         self.card_decoration.draw(&mut pass);
+        self.rounded_surfaces
+            .draw_range(&mut pass, 0..self.card_surface_count);
         self.card_text_renderer
             .render(&self.atlas, &self.viewport, &mut pass)?;
         self.pane_dimming.draw(&mut pass);
@@ -404,18 +412,35 @@ impl Renderer {
             self.glyph_pipeline
                 .draw_cursor(&mut pass, target_size, glyph_window);
         }
-        // Preview lanes sit above the terminal and below its dimming,
-        // scrollbar and every overlay: menus and dialogs cover them whole.
+        // Pinned preview lanes sit above the terminal and below its dimming,
+        // scrollbar, centered media viewer, and every overlay.
+        let transport_start = self.card_surface_count;
+        let transport_end = transport_start + self.transport_surface_count;
+        let viewer_bg_end = transport_end + self.viewer_bg_surface_count;
+        let viewer_transport_end = viewer_bg_end + self.viewer_transport_surface_count;
+        let settings_end = viewer_transport_end + self.settings_surface_count;
         self.lane_quads.draw(&mut pass);
         if let Some(lanes) = &self.lane_img {
             lanes.draw(&mut pass);
         }
         self.rounded_surfaces
-            .draw_range(&mut pass, 0..self.transport_surface_count);
+            .draw_range(&mut pass, transport_start..transport_end);
         self.lane_text_renderer
             .render(&self.atlas, &self.viewport, &mut pass)?;
-        // Lane dimming and scrollbars sit above the complete lane.
+        // Lane dimming and scrollbars sit above the complete pinned lane.
         self.overlay_quads.draw(&mut pass);
+        // Centered floating media viewer sits above pinned lanes, dimming, and
+        // scrollbars so other panes' pinned lanes dim behind its backdrop.
+        self.rounded_surfaces
+            .draw_range(&mut pass, transport_end..viewer_bg_end);
+        self.viewer_quads.draw(&mut pass);
+        if let Some(viewer) = &self.viewer_img {
+            viewer.draw(&mut pass);
+        }
+        self.rounded_surfaces
+            .draw_range(&mut pass, viewer_bg_end..viewer_transport_end);
+        self.viewer_text_renderer
+            .render(&self.atlas, &self.viewport, &mut pass)?;
         // Menu chrome sits above terminal content. The chrome quads queued
         // before the first menu level, the receipt thumbnail and the toasts
         // draw first, so every open menu covers them. Their labels are in the
@@ -425,11 +450,8 @@ impl Renderer {
         // then its labels, before the next level, so a submenu covers its
         // parent's selection and text. The quads queued after the last level
         // (a picker's caret and selection) draw above them.
-        self.rounded_surfaces.draw_range(
-            &mut pass,
-            self.transport_surface_count
-                ..self.transport_surface_count + self.settings_surface_count,
-        );
+        self.rounded_surfaces
+            .draw_range(&mut pass, viewer_transport_end..settings_end);
         let levels = &self.menu_level_draws;
         let first = levels.first().map_or(u32::MAX, |level| level.quads.start);
         let last = levels.last().map_or(u32::MAX, |level| level.quads.end);
@@ -449,10 +471,8 @@ impl Renderer {
         self.menu_quads.draw_range(&mut pass, last..u32::MAX);
         self.menu_text_renderer
             .render(&self.atlas, &self.viewport, &mut pass)?;
-        self.rounded_surfaces.draw_range(
-            &mut pass,
-            self.transport_surface_count + self.settings_surface_count..u32::MAX,
-        );
+        self.rounded_surfaces
+            .draw_range(&mut pass, settings_end..u32::MAX);
         self.confirmation_text_renderer
             .render(&self.atlas, &self.viewport, &mut pass)?;
         Ok(())

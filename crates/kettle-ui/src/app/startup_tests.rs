@@ -787,8 +787,9 @@ fn window_constructors_size_through_the_shared_startup_rule() {
     let attrs = kettle_test_support::method_body(&src, "window_attributes");
     assert!(
         attrs.contains("let (w, h) = startup_inner_size(&self.cfg, monitor);")
-            && attrs.contains("attrs.with_inner_size(winit::dpi::LogicalSize::new(w, h));"),
-        "window_attributes must apply the shared startup size as a LogicalSize"
+            && attrs.contains("attrs.with_inner_size(winit::dpi::LogicalSize::new(w, h));")
+            && attrs.contains("attrs.with_min_inner_size(winit::dpi::LogicalSize::new(min_w, min_h));"),
+        "window_attributes must apply the shared startup and minimum size as a LogicalSize"
     );
     assert!(
         !attrs.contains("PhysicalSize"),
@@ -1424,4 +1425,26 @@ fn measured_startup_titlebar_default_grid_corrects_band_before_monitor_fit() {
             }
         }
     }
+}
+
+#[test]
+fn minimum_window_size_and_tiny_surface_clamps_prevent_negative_chrome() {
+    use kettle_config::{Config, TabBarPos};
+    let mut cfg = Config::default();
+    assert_eq!(super::startup::minimum_inner_size(&cfg), (320.0, 200.0));
+    cfg.tab_bar_pos = TabBarPos::Left;
+    cfg.tab_bar_width = 240.0;
+    assert_eq!(super::startup::minimum_inner_size(&cfg), (420.0, 200.0));
+    // Tiling WMs can still ignore size hints; chrome helpers must never go negative.
+    let (menu, plus, _) = super::chrome::titlebar_new_tab_controls((78.0, 0.0, 20.0, 28.0), 1.0);
+    assert_eq!(menu, (0.0, 0.0, 0.0, 0.0));
+    assert_eq!(plus, (0.0, 0.0, 0.0, 0.0));
+    let (h_menu, h_plus, _) =
+        super::chrome::horizontal_new_tab_controls((0.0, 0.0, 10.0, 28.0), 1.0, true);
+    assert_eq!(h_menu, (0.0, 0.0, 0.0, 0.0));
+    assert_eq!(h_plus, (0.0, 0.0, 0.0, 0.0));
+    let bottom = super::layout::tab_band_rect((10, 10), TabBarPos::Bottom, 28.0, 180.0, 32.0, 0.0, 0.0);
+    assert!(bottom.1 >= 0.0 && bottom.3 <= 10.0);
+    let right = super::layout::tab_band_rect((10, 10), TabBarPos::Right, 28.0, 180.0, 0.0, 0.0, 0.0);
+    assert!(right.0 >= 0.0 && right.2 <= 10.0);
 }

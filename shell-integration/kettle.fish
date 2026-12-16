@@ -1,9 +1,9 @@
 # kettle shell integration (OSC 133) — fish
 #
 # Source from your ~/.config/fish/config.fish to enable prompt-mark
-# navigation (`Ctrl+Up` / `Ctrl+Down` jump between prompt starts in
-# kettle). If your prompt already emits OSC 133, Kettle picks it up
-# automatically and this snippet is unnecessary.
+# navigation (`Ctrl+Up` / `Ctrl+Down`, or `Cmd+Up` / `Cmd+Down` on macOS,
+# jump between prompt starts in kettle). If your prompt already emits OSC 133,
+# Kettle picks it up automatically and this snippet is unnecessary.
 #
 # One-line install:
 #

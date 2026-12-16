@@ -11,13 +11,8 @@
 //! the kinds it can be, and the actual kind's own cap applies before anything
 //! decodes it. A raster is a supported format recognized by its signature
 //! (a BMP also by its header size, since text can start `BM`); SVG is UTF-8
-//! markup whose root element is `svg`; other UTF-8 text holding a Mermaid
-//! fence, as CommonMark reads it, is a Markdown gallery, whatever it starts
-//! with (a README's HTML block or an autolink is no SVG); other markup, and a
-//! Graphviz DOT graph, are `UnsupportedMedia`, and any other UTF-8 text goes
-//! to the Mermaid renderer, which recognizes a diagram with its own
-//! preprocessing as it parses and refuses anything else. Anything else is
-//! `UnsupportedMedia`.
+//! markup whose root is svg. Markdown needs document structure or a Mermaid
+//! fence. Remaining text goes to Mermaid unless it is other markup or DOT.
 
 use std::time::Instant;
 
@@ -120,34 +115,38 @@ fn render_loaded(
         return svg::render_auto(job, snapshot, || on_kind(MediaKind::Svg))
             .map(|rendered| (MediaKind::Svg, rendered));
     }
-    // Other markup is no SVG, and a gallery only if it holds a Mermaid
-    // fence; too large for that, it is unsupported, however hard it would
-    // be to parse.
+    // A Markdown file can open with markup. Larger markup is unsupported.
     let markup = svg::is_markup(text);
-    if markup && snapshot.within(MAX_MARKDOWN_BYTES).is_err() {
+    // DOT comments can resemble headings and its graph keyword can look like Mermaid.
+    let dot = is_dot(text);
+    if (dot || markup) && snapshot.within(MAX_MARKDOWN_BYTES).is_err() {
         return Err(FailureCode::UnsupportedMedia);
     }
     // A diagram's own deadline starts here, before Markdown is parsed or
     // fonts load, and holds through both.
     let control = mermaid::control();
-    snapshot.within(MAX_MARKDOWN_BYTES)?;
-    let pages = markdown::pages(text, snapshot, &control)?;
-    if !pages.is_empty() {
-        on_kind(MediaKind::Markdown);
-        return markdown::render_page(job, snapshot, text, pages, 0, control)
-            .map(|rendered| (MediaKind::Markdown, rendered));
+    let document = markdown::parse(text, snapshot, &control)?;
+    let markdown = document.is_markdown(dot);
+    // Diagram labels and state dividers can look like Markdown. Announce
+    // Mermaid only after it renders, sharing the original snapshot and deadline.
+    if !markup && !dot && (!markdown || document.could_be_mermaid(text)?) {
+        snapshot.within(JobKind::Mermaid.input_cap())?;
+        match mermaid::render_loaded(job, snapshot, control.clone()) {
+            Ok(rendered) => {
+                on_kind(MediaKind::Mermaid);
+                return Ok((MediaKind::Mermaid, rendered));
+            }
+            Err(FailureCode::RenderParse | FailureCode::UnsupportedMedia) if markdown => {}
+            Err(error) => return Err(error),
+        }
     }
-    // A DOT graph is no Mermaid, though Mermaid's flowchart detector takes
-    // any text starting `graph`.
-    if markup || is_dot(text) {
+    if !markdown {
         return Err(FailureCode::UnsupportedMedia);
     }
-    // Mermaid is known to be Mermaid only once it parses as a diagram, so
-    // the kind is heard after rendering.
-    snapshot.within(JobKind::Mermaid.input_cap())?;
-    let rendered = mermaid::render_loaded(job, snapshot, control)?;
-    on_kind(MediaKind::Mermaid);
-    Ok((MediaKind::Mermaid, rendered))
+    on_kind(MediaKind::Markdown);
+    document
+        .render(job, snapshot, 0, control)
+        .map(|rendered| (MediaKind::Markdown, rendered))
 }
 
 /// Whether `text` starts as a Graphviz DOT graph: after a byte-order mark,
@@ -545,6 +544,7 @@ mod tests {
         let path = directory.path().join("deps.dot");
         for dot in [
             "graph G { a -- b }",
+            "# generated\n# dependencies\ndigraph G { a -> b }",
             "digraph {\n  a -> b;\n}\n",
             "/* generated */\nstrict digraph \"deps\" {\n  a -> b\n}\n",
         ] {
@@ -632,10 +632,7 @@ mod tests {
         assert!(kinds.is_empty());
     }
 
-    /// Text holding a Mermaid fence is a Markdown gallery whatever the file
-    /// is called, heard as Markdown before its first page renders, with
-    /// every page and the document as read; text with fences in other
-    /// languages only is not a gallery, and goes to Mermaid as any text.
+    /// A heading and diagrams keep the gallery, regardless of the file name.
     #[test]
     fn markdown_with_a_mermaid_fence_is_a_gallery_whatever_the_file_is_called() {
         let directory = tempfile::tempdir().unwrap();
@@ -657,14 +654,18 @@ mod tests {
             assert_eq!(rendered.source_text, ["flowchart LR", "  A --> B"]);
             assert!(rendered.digest.path_identity.is_some());
         }
+        // Prose + fenced code Markdown without Mermaid also renders as Markdown.
         let path = directory.path().join("code.md");
-        std::fs::write(&path, "# Code\n\n```rust\nfn main() {}\n```\n").unwrap();
+        let code_doc = "# Code\n\n```rust\nfn main() {}\n```\n";
+        std::fs::write(&path, code_doc).unwrap();
         let (kinds, result) = classify(&job(&path));
+        let (kind, rendered) = result.unwrap();
         assert_eq!(
-            result.map(|(kind, _)| kind),
-            Err(FailureCode::UnsupportedMedia)
+            (kind, kinds),
+            (MediaKind::Markdown, vec![MediaKind::Markdown])
         );
-        assert!(kinds.is_empty());
+        assert_eq!(rendered.exact_source.as_deref(), Some(code_doc));
+        assert!(rendered.page.is_some_and(|p| p.index == 0 && p.count >= 1));
     }
 
     /// A gallery has the Markdown limit, not a diagram's: prose past a
@@ -691,14 +692,15 @@ mod tests {
         assert!(kinds.is_empty());
         huge.pop();
         std::fs::write(&path, &huge).unwrap();
-        assert_eq!(classify(&job(&path)).1.unwrap().0, MediaKind::Markdown);
+        let (kind, gallery) = classify(&job(&path)).1.unwrap();
+        assert_eq!(kind, MediaKind::Markdown);
+        assert_eq!(gallery.page, None);
+        assert_eq!(gallery.fence_count, 1);
+        assert_eq!(gallery.exact_source.as_deref(), Some(huge.as_str()));
     }
 
-    /// Markdown is a gallery whatever it starts with: an autolink, an HTML
-    /// block as a README's logo is, or a comment. Other markup without a
-    /// Mermaid fence stays unsupported.
     #[test]
-    fn markdown_starting_with_markup_is_still_a_gallery() {
+    fn markdown_starting_with_markup_still_shows_diagrams() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("README.md");
         let fence = "```mermaid\nflowchart LR\n  A --> B\n```\n";

@@ -72,12 +72,176 @@ impl App {
         rect_contains(self.tab_band(ws, h), ws.cursor.x as f32, ws.cursor.y as f32)
     }
 
+    /// Whether the active title edit takes over the full-width top bar rather
+    /// than editing inline inside the target tab or pane titlebar.
+    pub(super) fn title_edit_uses_top_bar(&self, ws: &WindowState) -> bool {
+        ws.editing_title.is_some() && self.inline_title_edit_rect(ws).is_none()
+    }
+
+    /// Target rect for inline tab/pane title editing (Terminator-style) when
+    /// the tab or pane titlebar is visible and wide enough; `None` falls back
+    /// to the full-width top bar.
+    pub(super) fn inline_title_edit_rect(&self, ws: &WindowState) -> Option<kettle_render::Rect4> {
+        let state = ws.editing_title.as_ref()?;
+        let scale = ws
+            .window
+            .as_ref()
+            .map_or(ws.startup_scale, |w| w.scale_factor() as f32);
+        let cw = self.overlay_text_cell_width(ws);
+        let surface = Self::surface_size(ws).unwrap_or((800, 600));
+        match (&state.scope, &state.target) {
+            (TitleEditScope::Pane, TitleEditTarget::Pane(pane_id)) => {
+                let base_tab_h = if tab_strip_visible(
+                    self.cfg.tab_bar,
+                    ws.mux.tabs.len(),
+                    ws.dock_preview.is_some(),
+                    false,
+                    ws.macos_titlebar_tabs,
+                ) {
+                    self.tab_strip_height_for(ws, false)
+                } else {
+                    0.0
+                };
+                let bands = ContentBands {
+                    tab_bar_h: base_tab_h,
+                    status_bar_h: self.status_bar_h(ws),
+                    vertical_title_edit_h: 0.0,
+                };
+                let base_area = self.area_with_bands(ws, bands);
+                let tb = self.pane_partition(ws, base_area, *pane_id)?.titlebar?;
+                inline_title_edit_fits(tb, surface, cw, scale).then_some(tb)
+            }
+            (TitleEditScope::Tab, TitleEditTarget::Tab(panes)) => {
+                if !tab_strip_visible(
+                    self.cfg.tab_bar,
+                    ws.mux.tabs.len(),
+                    ws.dock_preview.is_some(),
+                    false,
+                    ws.macos_titlebar_tabs,
+                ) {
+                    return None;
+                }
+                if lone_header_title(
+                    ws.linux_titlebar,
+                    ws.mux.tabs.len(),
+                    (false, ws.dock_preview.is_some()),
+                    self.cfg.tab_bar,
+                    self.cfg.tab_bar_pos,
+                ) {
+                    return None;
+                }
+                let idx = ws.mux.tab_index_of_any_pane(panes)?;
+                let height = self.tab_strip_height_for(ws, false);
+                let rect = self.inline_tab_segment_rect(ws, idx, height)?;
+                inline_title_edit_fits(rect, surface, cw, scale).then_some(rect)
+            }
+            _ => None,
+        }
+    }
+
+    fn inline_tab_segment_rect(
+        &self,
+        ws: &WindowState,
+        idx: usize,
+        strip_h: f32,
+    ) -> Option<kettle_render::Rect4> {
+        let band = self.tab_band(ws, strip_h);
+        let n = ws.mux.tabs.len();
+        if idx >= n {
+            return None;
+        }
+        if self.cfg.tab_bar_pos.is_vertical() {
+            let (strip_x, strip_y, strip_w, sh) = band;
+            let rows = (sh / strip_h).floor().max(0.0) as usize;
+            let layout = side_tab_rows(n, ws.mux.active, rows);
+            let shown = layout.first..layout.first + layout.shown;
+            if !shown.contains(&idx) {
+                return None;
+            }
+            let seg_y = strip_y + (layout.top + idx - layout.first) as f32 * strip_h;
+            return Some((strip_x, seg_y, strip_w, strip_h));
+        }
+        let scale = ws
+            .window
+            .as_ref()
+            .map_or(ws.startup_scale, |w| w.scale_factor() as f32);
+        let button_layout = self.linux_button_layout(ws);
+        let header_h = LINUX_HEADER_HEIGHT * scale;
+        let two_row = ws.linux_titlebar && strip_h > header_h + 0.5;
+        let (tab_row_y, tab_row_h) = if two_row {
+            (band.1 + header_h, (strip_h - header_h).max(0.0))
+        } else {
+            (band.1, strip_h)
+        };
+        let (left_controls, right_controls) = if ws.linux_titlebar {
+            button_layout.reservations(band.2, header_h.min(strip_h))
+        } else {
+            (0.0, 0.0)
+        };
+        let tab_lane = horizontal_tab_lane(band, (left_controls, right_controls));
+        let mut strip_state = ws.titlebar_strip.get();
+        let hold = rect_contains(band, ws.cursor.x as f32, ws.cursor.y as f32);
+        let geom = if two_row {
+            linux_two_row_tab_geometry_in(
+                band,
+                tab_row_y,
+                tab_row_h,
+                scale,
+                (n, ws.mux.active),
+                &button_layout,
+                &self.cfg,
+                (&mut strip_state, hold),
+            )
+        } else {
+            horizontal_tab_geometry_in(
+                tab_lane,
+                scale,
+                (ws.linux_titlebar, ws.macos_titlebar_tabs),
+                (n, ws.mux.active),
+                &self.cfg,
+                (&mut strip_state, hold),
+            )
+        };
+        let x0 = (if two_row { band.0 } else { tab_lane.0 }) + geom.lead;
+        let now = std::time::Instant::now();
+        let mut previous_tab = None;
+        let mut target = None;
+        for i in 0..=idx {
+            let laid_x = geom
+                .layout
+                .xs
+                .get(i)
+                .copied()
+                .flatten()
+                .map_or(PARKED_TAB, |ox| x0 + ox);
+            let laid_w = if i + 1 == n {
+                geom.layout.last_width
+            } else {
+                geom.layout.width
+            };
+            let (x, seg_w) = match ws.mux.tabs.get(i) {
+                Some(tab) => ws.surface_motion.tabs.place(
+                    tab.focus,
+                    (laid_x, laid_w),
+                    PARKED_TAB,
+                    now,
+                    &mut previous_tab,
+                ),
+                None => (laid_x, laid_w),
+            };
+            if i == idx && laid_x != PARKED_TAB {
+                target = Some((x, tab_row_y, seg_w, tab_row_h));
+            }
+        }
+        target
+    }
+
     pub(super) fn tab_bar_h(&self, ws: &WindowState) -> f32 {
         let show = tab_strip_visible(
             self.cfg.tab_bar,
             ws.mux.tabs.len(),
             ws.dock_preview.is_some(),
-            ws.editing_title.is_some(),
+            self.title_edit_uses_top_bar(ws),
             ws.macos_titlebar_tabs,
         );
         if show { self.tab_strip_height(ws) } else { 0.0 }
@@ -95,7 +259,7 @@ impl App {
     }
 
     pub(super) fn vertical_title_edit_h(&self, ws: &WindowState) -> f32 {
-        if self.cfg.tab_bar_pos.is_vertical() && ws.editing_title.is_some() {
+        if self.cfg.tab_bar_pos.is_vertical() && self.title_edit_uses_top_bar(ws) {
             self.tab_bar_h(ws)
         } else {
             0.0
@@ -245,7 +409,7 @@ impl App {
         if is_vertical {
             return self.tab_bar_vertical(ws, band, height);
         }
-        if ws.editing_title.is_some() {
+        if self.title_edit_uses_top_bar(ws) {
             let two_row = ws.linux_titlebar && height > header_h + 0.5;
             let control_band = if two_row {
                 (band.0, band.1, band.2, header_h)
@@ -328,7 +492,7 @@ impl App {
         let lone_title = lone_header_title(
             ws.linux_titlebar,
             labels.len(),
-            (ws.editing_title.is_some(), ws.dock_preview.is_some()),
+            (self.title_edit_uses_top_bar(ws), ws.dock_preview.is_some()),
             self.cfg.tab_bar,
             self.cfg.tab_bar_pos,
         );
@@ -648,6 +812,9 @@ impl App {
     }
 
     pub(super) fn title_edit_rect(&self, ws: &WindowState) -> kettle_render::Rect4 {
+        if let Some(inline) = self.inline_title_edit_rect(ws) {
+            return inline;
+        }
         let (w, h) = ws
             .renderer
             .as_ref()
@@ -699,7 +866,7 @@ impl App {
         let active = ws.mux.active;
         let now = std::time::Instant::now();
         let silence = std::time::Duration::from_millis(self.cfg.tab_silence_threshold_ms);
-        // While a title is edited, its editor takes the window's top row
+        // While a top-bar title editor is active, it takes the window's top row
         // across both the strip and the panes; the strip starts below it.
         let lead = self.vertical_title_edit_h(ws);
         let strip_rows = ((sh - lead) / height).floor().max(0.0) as usize;
@@ -1427,9 +1594,15 @@ pub(super) fn horizontal_new_tab_controls(
     let edge = 8.0 * scale;
     let reserve = side + edge + gap + if dropdown { side + gap } else { 0.0 };
     let y = band.1 + (band.3 - side).max(0.0) * 0.5;
-    let plus = (band.0 + band.2 - edge - side, y, side, side);
-    let menu = if dropdown {
-        (plus.0 - gap - side, y, side, side)
+    let plus_x = band.0 + band.2 - edge - side;
+    let plus = if plus_x >= band.0 {
+        (plus_x, y, side, side)
+    } else {
+        (0.0, 0.0, 0.0, 0.0)
+    };
+    let menu_x = plus_x - gap - side;
+    let menu = if dropdown && plus.2 > 0.0 && menu_x >= band.0 {
+        (menu_x, y, side, side)
     } else {
         (0.0, 0.0, 0.0, 0.0)
     };
@@ -2782,13 +2955,19 @@ pub(super) fn tab_goto_hint(
 pub(super) fn titlebar_new_tab_controls(band: Rect, scale: f32) -> (Rect, Rect, f32) {
     let (_, _, reserve) = horizontal_new_tab_controls(band, scale, true);
     let side = band.3.max(28.0 * scale);
-    let menu = (
-        band.0 + band.2 - 8.0 * scale - 28.0 * scale,
-        band.1,
-        28.0 * scale,
-        side,
-    );
-    let plus = (menu.0 - side, menu.1, side, side);
+    let menu_w = 28.0 * scale;
+    let menu_x = band.0 + band.2 - 8.0 * scale - menu_w;
+    let menu = if menu_x >= band.0 {
+        (menu_x, band.1, menu_w, side)
+    } else {
+        (0.0, 0.0, 0.0, 0.0)
+    };
+    let plus_x = menu_x - side;
+    let plus = if menu.2 > 0.0 && plus_x >= band.0 {
+        (plus_x, band.1, side, side)
+    } else {
+        (0.0, 0.0, 0.0, 0.0)
+    };
     (menu, plus, reserve)
 }
 

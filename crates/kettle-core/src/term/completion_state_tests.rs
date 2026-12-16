@@ -1,10 +1,10 @@
 use super::{
-    COMPLETION_HIDE_GRACE, CompletionSlot, MAX_COMPLETION_REQUEST, apply_completion_prompt_start,
-    apply_completion_reader_prompt_start, apply_completion_update, arm_completion_refresh_slot,
-    clear_completion_slot, completion_input_effect, completion_visible, hide_completion_view_slot,
-    invalidate_completion_slot, poll_completion_hide_slot, prepare_optional_completion_resync,
-    reset_completion_session, with_completion_input_admission_slot,
-    with_completion_input_admission_slot_at,
+    COMPLETION_HIDE_GRACE, CompletionSlot, MAX_COMPLETION_REQUEST, PromptMarks,
+    apply_completion_prompt_start, apply_completion_reader_prompt_start, apply_completion_update,
+    arm_completion_refresh_slot, clear_completion_slot, completion_input_effect,
+    completion_visible, hide_completion_view_slot, invalidate_completion_slot,
+    poll_completion_hide_slot, prepare_optional_completion_resync, reset_completion_session,
+    with_completion_input_admission_slot, with_completion_input_admission_slot_at,
 };
 use kettle_vt::{CompletionKind, CompletionList, CompletionUpdate};
 use std::sync::Mutex;
@@ -114,7 +114,7 @@ fn a_duplicate_prompt_mark_preserves_sync_but_a_reused_row_after_output_does_not
 #[test]
 fn reader_prompt_glue_deduplicates_the_ring_before_resetting_completion() {
     let completion = Mutex::new(CompletionSlot::default());
-    let prompts = Mutex::new(std::collections::VecDeque::new());
+    let prompts = Mutex::new(PromptMarks::default());
 
     apply_completion_reader_prompt_start(&completion, &prompts, Some((10, 0)), 1);
     apply_completion_update(
@@ -127,7 +127,13 @@ fn reader_prompt_glue_deduplicates_the_ring_before_resetting_completion() {
     apply_completion_reader_prompt_start(&completion, &prompts, Some((10, 0)), 2);
     assert_eq!(completion.lock().unwrap().session, Some(7));
     assert_eq!(
-        prompts.lock().unwrap().iter().copied().collect::<Vec<_>>(),
+        prompts
+            .lock()
+            .unwrap()
+            .ring
+            .iter()
+            .copied()
+            .collect::<Vec<_>>(),
         vec![10]
     );
 
@@ -205,7 +211,7 @@ fn optional_resync_preserves_requests_between_prompt_and_sync() {
 #[test]
 fn a_moved_prompt_without_a_command_preserves_or_replaces_its_session() {
     let completion = Mutex::new(CompletionSlot::default());
-    let prompts = Mutex::new(std::collections::VecDeque::new());
+    let prompts = Mutex::new(PromptMarks::default());
     apply_completion_reader_prompt_start(&completion, &prompts, Some((10, 0)), 1);
     apply_completion_update(
         &completion,
@@ -376,7 +382,7 @@ fn the_first_reader_prompt_preserves_startup_sync_after_focus_loss() {
         startup_sync_pending: true,
         ..CompletionSlot::default()
     });
-    let prompts = Mutex::new(std::collections::VecDeque::new());
+    let prompts = Mutex::new(PromptMarks::default());
 
     // This is the production reader path: a new prompt mark, already
     // admitted at the focus-loss generation, reaches completion state.

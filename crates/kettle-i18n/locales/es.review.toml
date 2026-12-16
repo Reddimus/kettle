@@ -107,6 +107,8 @@ ssh_status_saved = "accepted"
 ssh_status_removed = "accepted"
 ssh_status_not_saved = "accepted"
 ssh_status_not_removed = "accepted"
+ssh_status_config_permissions = "accepted"
+ssh_status_config_unreadable = "accepted"
 menu_open_layout = "accepted"
 menu_save_layout = "accepted"
 palette_launch_profile = "accepted"
@@ -240,6 +242,14 @@ macos_menu_palette = "draft"
 macos_menu_theme = "draft"
 macos_menu_select_all = "draft"
 macos_menu_find = "draft"
+macos_menu_find_all = "draft"
+palette_find_across_panes = "draft"
+picker_a11y_find_all = "accepted"
+picker_find_prompt = "draft"
+picker_find_type_prompt = "draft"
+picker_hint_jump = "draft"
+picker_no_matching_lines = "draft"
+picker_placeholder_find_all = "draft"
 macos_menu_clear = "draft"
 macos_menu_font_increase = "draft"
 macos_menu_font_decrease = "draft"
@@ -353,6 +363,7 @@ theme_builtin_dark = "accepted"
 theme_builtin_light = "accepted"
 update_toast_details = "accepted"
 update_toast_installed = "accepted"
+media_viewer_animation_hint = "draft"
 media_viewer_video_hint = "draft"
 media_viewer_theater = "draft"
 media_viewer_fullscreen = "draft"
@@ -397,7 +408,8 @@ media_viewer_kind_mermaid = "accepted"
 media_viewer_kind_video = "accepted"
 media_video_with_audio = "accepted"
 media_video_no_audio = "accepted"
-media_viewer_kind_markdown = "accepted"
+media_viewer_kind_markdown = "draft"
+media_viewer_kind_markdown_gallery = "draft"
 media_viewer_kind_pdf = "accepted"
 media_viewer_kind_file = "accepted"
 media_viewer_from_pane = "accepted"
@@ -407,6 +419,7 @@ media_viewer_unverified_signed = "accepted"
 media_viewer_unknown_program = "accepted"
 media_viewer_released = "accepted"
 media_viewer_file_unsupported = "accepted"
+media_viewer_pdf_password_required = "draft"
 media_viewer_file_no_decoder = "draft"
 media_viewer_file_too_large = "accepted"
 media_lane_a11y = "accepted"
@@ -445,6 +458,7 @@ media_lane_notice_rendering = "accepted"
 media_lane_notice_rendering_page = "accepted"
 media_lane_notice_rendering_document_page = "draft"
 media_lane_notice_render_failed = "accepted"
+media_lane_notice_page_input = "draft"
 media_lane_notice_changed = "accepted"
 media_lane_a11y_stop_preview = "accepted"
 media_lane_notice_preview_loading = "accepted"
@@ -453,6 +467,11 @@ media_lane_notice_preview_failed = "accepted"
 media_lane_notice_preview_timed_out = "accepted"
 media_lane_notice_preview_needs_decoder = "accepted"
 media_lane_notice_preview_needs_sandbox = "draft"
+media_lane_a11y_play_animation = "draft"
+media_lane_a11y_pause_animation = "draft"
+media_lane_notice_animation_loading = "draft"
+media_lane_notice_animation_failed = "draft"
+media_lane_notice_animation_busy = "draft"
 media_lane_a11y_play_video = "accepted"
 media_lane_a11y_pause_video = "accepted"
 media_lane_a11y_mute_video = "accepted"
@@ -1386,6 +1405,8 @@ keys = [
     "ssh_status_removed",
     "ssh_status_not_saved",
     "ssh_status_not_removed",
+    "ssh_status_config_permissions",
+    "ssh_status_config_unreadable",
     "confirm_rebind",
     "hint_a11y_list",
     "media_lane_a11y",
@@ -1401,7 +1422,9 @@ keys = [
     "media_lane_a11y_next_diagram",
     "media_lane_a11y_next_page",
     "media_lane_a11y_page",
+    "media_lane_a11y_pause_animation",
     "media_lane_a11y_pause_video",
+    "media_lane_a11y_play_animation",
     "media_lane_a11y_play_video",
     "media_lane_a11y_previous",
     "media_lane_a11y_previous_diagram",
@@ -1419,6 +1442,7 @@ keys = [
     "menu_a11y_submenu",
     "menu_a11y_tab",
     "menu_a11y_terminal",
+    "picker_a11y_find_all",
     "picker_a11y_layouts",
     "picker_a11y_palette",
     "picker_a11y_results",

@@ -240,20 +240,17 @@ pub(crate) struct ItemSource {
     /// For a page of a gallery: every page, and the one shown. Given back
     /// with the item's other charged bytes.
     gallery: Option<(Arc<Gallery>, u8)>,
-    /// For a page of a gallery read from a file: that file, and the page
-    /// shown, which a reload reads again. Kept when the pages go.
-    origin: Option<(NativePath, u8)>,
-    /// For a PDF: the page shown, from 0, and how many the document has.
-    /// Every page renders from the same source, read again, so the digest
-    /// is the document's for each.
-    document: Option<(u32, u32)>,
+    /// A Markdown reload keeps the file and selection after the source bytes go.
+    origin: Option<(NativePath, ReadPage)>,
+    document: Option<kettle_media::PageOf>,
 }
 
-/// The page a reload reads its file again at: a gallery's or a PDF's.
+/// The Markdown or PDF page to request on a reload.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ReadPage {
     Gallery(u8),
-    Document(u32),
+    Markdown(u8),
+    Pdf(u32),
 }
 
 impl ReadPage {
@@ -261,7 +258,8 @@ impl ReadPage {
     pub(crate) fn job_kind(self) -> JobKind {
         match self {
             Self::Gallery(index) => JobKind::MarkdownDiagrams { index },
-            Self::Document(index) => JobKind::PdfPage { index },
+            Self::Markdown(index) => JobKind::MarkdownPage { index },
+            Self::Pdf(index) => JobKind::PdfPage { index },
         }
     }
 }
@@ -288,7 +286,7 @@ fn display_row_count(text: &str) -> usize {
 impl ItemSource {
     /// The source of an item rendered by `spec`. `exact_source` is the text
     /// the worker read, kept, charged, for a textual file; dropped when the
-    /// account has no room, as copying it is then all that is lost.
+    /// account has no room. Markdown pages require a retained snapshot.
     pub(crate) fn new(
         spec: JobSpec,
         digest: Digest,
@@ -348,11 +346,33 @@ impl ItemSource {
         )
     }
 
-    /// This source as page `page` of a document, which pages through by
-    /// reading it again.
     pub(crate) fn with_pages(mut self, page: Option<kettle_media::PageOf>) -> Self {
-        self.document = page.map(|page| (page.index, page.count));
+        self.document = page;
         self
+    }
+
+    // Retain one charged snapshot and digest for all page, canvas and crop
+    // requests. Only an explicit reload needs the path again.
+    pub(crate) fn with_markdown_page(mut self, page: kettle_media::PageOf) -> Option<Self> {
+        let index = u8::try_from(page.index).ok()?;
+        self.spec.kind = JobKind::MarkdownPage { index };
+        if let SourceInput::Path { path, .. } = &self.spec.input {
+            let bytes = self.file_text.take()?;
+            self.digest = kettle_media::content_digest(bytes.as_slice(), None).ok()?;
+            self.origin = Some((path.clone(), ReadPage::Markdown(index)));
+            self.spec.input = SourceInput::Bytes(bytes);
+        }
+        Some(self.with_pages(Some(page)))
+    }
+
+    fn document_page(&self, index: u32) -> Option<ReadPage> {
+        if index >= self.document?.count || matches!(self.spec.input, SourceInput::Released) {
+            return None;
+        }
+        Some(match self.spec.kind {
+            JobKind::MarkdownPage { .. } => ReadPage::Markdown(index.try_into().ok()?),
+            _ => ReadPage::Pdf(index),
+        })
     }
 
     /// Page `index` of `gallery`, the pages a render by `spec` returned or
@@ -361,7 +381,7 @@ impl ItemSource {
     /// `None` past the last page.
     pub(crate) fn page(spec: &JobSpec, gallery: Arc<Gallery>, index: u8) -> Option<Self> {
         let origin = match &spec.input {
-            SourceInput::Path { path, .. } => Some((path.clone(), index)),
+            SourceInput::Path { path, .. } => Some((path.clone(), ReadPage::Gallery(index))),
             _ => None,
         };
         let mut source = Self {
@@ -385,12 +405,17 @@ impl ItemSource {
     /// False, changing nothing, past the last page or once a gallery's pages
     /// are gone.
     pub(crate) fn select(&mut self, index: u32) -> bool {
-        if let Some((_, count)) = self.document {
-            if index >= count {
+        if self.document.is_some() {
+            let Some(request) = self.document_page(index) else {
                 return false;
+            };
+            self.spec.kind = request.job_kind();
+            if let Some(page) = &mut self.document {
+                page.index = index;
             }
-            self.document = Some((index, count));
-            self.spec.kind = JobKind::PdfPage { index };
+            if let Some((_, shown)) = &mut self.origin {
+                *shown = request;
+            }
             return true;
         }
         let Ok(index) = u8::try_from(index) else {
@@ -412,7 +437,7 @@ impl ItemSource {
             *shown = index;
         }
         if let Some((_, page)) = &mut self.origin {
-            *page = index;
+            *page = ReadPage::Gallery(index);
         }
         true
     }
@@ -422,11 +447,9 @@ impl ItemSource {
     /// reads its source again. `None` past the last page, without pages, or
     /// once a gallery's pages or a document's carried bytes are gone.
     pub(crate) fn page_spec(&self, index: u32) -> Option<JobSpec> {
-        if let Some((_, count)) = self.document {
-            // A document's bytes, once given back, have no pages to read.
-            let readable = !matches!(self.spec.input, SourceInput::Released);
-            return (index < count && readable).then(|| JobSpec {
-                kind: JobKind::PdfPage { index },
+        if self.document.is_some() {
+            return Some(JobSpec {
+                kind: self.document_page(index)?.job_kind(),
                 ..self.spec.clone()
             });
         }
@@ -444,16 +467,16 @@ impl ItemSource {
     /// again has unless the file changed. `None` past the last page, without
     /// pages, or once a gallery's pages are gone.
     pub(crate) fn page_digest(&self, index: u32) -> Option<Digest> {
-        if let Some((_, count)) = self.document {
-            return (index < count).then(|| self.digest.clone());
+        if self.document.is_some() {
+            self.document_page(index)?;
+            return Some(self.digest.clone());
         }
         let (gallery, _) = self.gallery.as_ref()?;
         kettle_media::content_digest(gallery.page(usize::try_from(index).ok()?)?.as_slice(), None)
             .ok()
     }
 
-    /// Whether the item is a page of a document, which reads its source
-    /// again for every page.
+    /// Whether the item is a page of a PDF or Markdown document.
     pub(crate) fn is_document(&self) -> bool {
         self.document.is_some()
     }
@@ -466,8 +489,8 @@ impl ItemSource {
     /// The page shown, from 0, and how many there are: of a gallery whose
     /// pages are still held, or of a document.
     pub(crate) fn shown_page(&self) -> Option<(u32, usize)> {
-        if let Some((shown, count)) = self.document {
-            return Some((shown, usize::try_from(count).unwrap_or(usize::MAX)));
+        if let Some(page) = self.document {
+            return Some((page.index, page.count as usize));
         }
         self.gallery
             .as_ref()
@@ -479,11 +502,11 @@ impl ItemSource {
     /// document.
     pub(crate) fn reload_file(&self) -> Option<(&NativePath, Option<ReadPage>)> {
         match (&self.spec.input, &self.origin, self.document) {
-            (SourceInput::Path { path, .. }, _, Some((shown, _))) => {
-                Some((path, Some(ReadPage::Document(shown))))
+            (SourceInput::Path { path, .. }, _, Some(page)) => {
+                Some((path, self.document_page(page.index)))
             }
             (SourceInput::Path { path, .. }, _, None) => Some((path, None)),
-            (_, Some((path, page)), _) => Some((path, Some(ReadPage::Gallery(*page)))),
+            (_, Some((path, page)), _) => Some((path, Some(*page))),
             _ => None,
         }
     }
@@ -1042,5 +1065,60 @@ mod tests {
         assert_eq!(released.text_rows(), 0, "no text, no rows");
         let not_text = ItemSource::sample(b"<svg>\xff</svg>");
         assert_eq!((not_text.text(), not_text.text_rows()), (None, 0));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn markdown_pages_and_zoom_share_the_snapshot_until_release() {
+        let md = b"# Title\n\nBody text.\n";
+        let id = kettle_media::PathIdentity {
+            dev: 1,
+            ino: 2,
+            size: md.len() as u64,
+            mtime_seconds: 3,
+            mtime_nanos: 4,
+        };
+        let path_digest = kettle_media::content_digest(md, Some(id)).unwrap();
+        let bytes_digest = kettle_media::content_digest(md, None).unwrap();
+        let file_spec = spec(Source::Path {
+            path: NativePath::from_path(std::path::Path::new("/tmp/doc.md")).unwrap(),
+            authorization: Authorization::ExternalAttested(kettle_media::ExternalAttested {
+                dev: 1,
+                ino: 2,
+            }),
+        });
+        let first = kettle_media::PageOf { index: 0, count: 2 };
+        assert!(
+            ItemSource::new(file_spec.clone(), path_digest.clone(), true, None)
+                .with_markdown_page(first)
+                .is_none()
+        );
+        let mut src = ItemSource::new(
+            file_spec,
+            path_digest,
+            true,
+            Some(String::from_utf8(md.to_vec()).unwrap()),
+        )
+        .with_markdown_page(first)
+        .unwrap();
+        assert_eq!(src.shown_page(), Some((0, 2)));
+        assert_eq!(src.digest, bytes_digest);
+        assert_eq!(src.page_digest(1), Some(bytes_digest));
+        assert!(!src.reads_file());
+        assert!(!src.select(2));
+        assert!(src.page_spec(2).is_none());
+        let page1 = src.page_spec(1).unwrap();
+        assert!(matches!(page1.input, SourceInput::Bytes(_)));
+        assert_eq!(page1.kind, JobKind::MarkdownPage { index: 1 });
+        assert!(src.select(1));
+        assert_eq!(src.shown_page(), Some((1, 2)));
+        assert_eq!(
+            src.reload_file().map(|(_, page)| page),
+            Some(Some(ReadPage::Markdown(1)))
+        );
+        src.release();
+        assert_eq!(src.page_digest(0), None);
+        assert!(src.page_spec(0).is_none());
+        assert_eq!(src.reload_file().unwrap().1, Some(ReadPage::Markdown(1)));
     }
 }

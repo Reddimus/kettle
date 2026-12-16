@@ -125,9 +125,7 @@ pub(super) fn preview_menu_items(
     tr: kettle_i18n::Translator,
 ) -> Vec<ContextMenuItem> {
     use kettle_i18n::Text as T;
-    use kettle_render::{
-        MediaLaneHit as H, MediaLaneMode as M, MediaLanePlay as P, MediaLaneSound as S,
-    };
+    use kettle_render::{MediaLaneHit as H, MediaLaneMode as M, MediaLaneSound as S};
 
     let row = |label, action| ContextMenuItem::Preview {
         label,
@@ -135,13 +133,9 @@ pub(super) fn preview_menu_items(
         action,
     };
     // Keep supported actions available when toolbar buttons overflow.
-    let video = lane.play.is_some() && lane.mode == M::Rendered;
+    let video = lane.play.is_some_and(|action| !action.is_animation()) && lane.mode == M::Rendered;
     let pinning = lane.pin_label.is_some();
-    let zooms = content_visible
-        && lane.mode == M::Rendered
-        && lane.image.is_some()
-        && lane.frame.is_none()
-        && !video;
+    let zooms = content_visible && lane.mode == M::Rendered && lane.image.is_some() && !video;
     let mut items = Vec::with_capacity(16);
     if lane.copy {
         let label = if lane.mode == M::Source {
@@ -198,15 +192,7 @@ pub(super) fn preview_menu_items(
             },
             H::NextPage,
         ),
-        (
-            lane.play.is_some(),
-            match lane.play {
-                Some(P::Pause) => T::MediaLaneA11yPauseVideo,
-                Some(P::Stop) => T::MediaLaneA11yStopPreview,
-                _ => T::MediaLaneA11yPlayVideo,
-            },
-            H::Play,
-        ),
+        (lane.play.is_some(), preview_play_label(lane.play), H::Play),
         (
             lane.sound.is_some(),
             if lane.sound == Some(S::Heard) {
@@ -3482,18 +3468,8 @@ pub(super) fn fit_context_menu_row(row: &mut ContextMenuRow, max_columns: usize)
     if row.swatches.is_some() && kettle_render::menu_row_chars(row) > max_columns {
         row.swatches = None;
     }
-    let hint_columns = if row.hint.is_empty() {
-        0
-    } else {
-        row.hint.width().saturating_add(2)
-    };
-    let hint_columns = if hint_columns >= max_columns {
-        row.hint.clear();
-        0
-    } else {
-        hint_columns
-    };
-    let fitted = ellipsize_menu_label(&row.label, max_columns.saturating_sub(hint_columns));
+    let columns = menu_label_columns(&mut row.hint, max_columns, 1);
+    let fitted = ellipsize_menu_label(&row.label, columns);
     if fitted != row.label {
         let kept = fitted.chars().count().saturating_sub(1);
         if let Some(ranges) = &mut row.matched_chars {
@@ -3504,6 +3480,18 @@ pub(super) fn fit_context_menu_row(row: &mut ContextMenuRow, max_columns: usize)
         }
     }
     row.label = fitted;
+}
+
+pub(super) fn menu_label_columns(hint: &mut String, columns: usize, minimum: usize) -> usize {
+    if hint.is_empty() {
+        return columns;
+    }
+    let available = columns.saturating_sub(hint.width() + 2);
+    if available < minimum {
+        hint.clear();
+        return columns;
+    }
+    available
 }
 
 pub(super) fn scale_context_menu_anchor(

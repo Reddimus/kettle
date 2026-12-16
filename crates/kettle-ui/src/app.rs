@@ -262,6 +262,12 @@ pub enum UserEvent {
         generation: u64,
         result: crate::file_dialog::FilePickerResult,
     },
+    BackgroundImageChecked {
+        window_seq: u64,
+        generation: u64,
+        stored: Option<String>,
+        from_drop: bool,
+    },
     #[cfg(target_os = "linux")]
     Wayland,
     #[cfg(target_os = "linux")]
@@ -631,6 +637,8 @@ pub struct App {
     /// The most-recent auto-theme "schedule decision" (true=dark)
     /// we've applied, so a boundary-crossing fires the swap exactly once.
     last_schedule_decision: Option<bool>,
+    manual_theme_dark: Option<bool>,
+    background_edit: BackgroundEdit,
     os_theme_dark: Option<bool>,
     system_appearance: std::sync::OnceLock<crate::appearance::SystemAppearance>,
     /// Resolved non-default config file (explicit path or named profile).
@@ -903,6 +911,17 @@ impl ApplicationHandler<UserEvent> for App {
                 };
                 self.finish_background_file_picker(&mut ws, generation, result);
                 self.finish_window_dispatch(el, window_seq, ws);
+            }
+            UserEvent::BackgroundImageChecked {
+                window_seq,
+                generation,
+                stored,
+                from_drop,
+            } => {
+                if let Some(mut ws) = self.windows.remove(&window_seq) {
+                    self.finish_background_image_check(&mut ws, generation, stored, from_drop);
+                    self.finish_window_dispatch(el, window_seq, ws);
+                }
             }
             // A watcher event starts a short non-blocking settle window. The
             // pending latch stays closed until about_to_wait clears it just

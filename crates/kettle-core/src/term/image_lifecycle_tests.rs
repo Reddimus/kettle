@@ -46,11 +46,12 @@ use super::{
 use crate::event::{OutputWakeGate, TermEvent};
 use crate::{EventProxy, ImageData, Waker};
 use alacritty_terminal::Term;
+use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line, Point};
 use alacritty_terminal::term::Config as TermConfig;
 use alacritty_terminal::vte::ansi::Processor;
 use kettle_vt::{Chunk, Extractor, PlacementParams};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 fn image(channel: u8) -> ImageData {
@@ -111,6 +112,23 @@ fn ordinary_reply_bytes(harness: &SyncGraphicsHarness) -> Vec<String> {
 }
 
 #[test]
+fn sixel_reserves_whole_cells_but_draws_only_the_raster() {
+    let mut pane = SyncGraphicsHarness::sized(20, 12, TermConfig::default(), true);
+    pane.geometry.lock().unwrap().geometry = PtyGeometry::new(20, 12, 192, 216);
+    let before = pane.hold.generation();
+    pane.feed(b"\x1bPq#0;2;100;0;0#0!12~\x1b\\");
+    assert_ne!(pane.hold.generation(), before);
+    pane.feed(b"X");
+    let images = pane.images.lock().unwrap();
+    let placed = &images[0];
+    assert_eq!((placed.cell_cols, placed.cell_rows), (2, 1));
+    close(placed.display_cols, 1.25);
+    close(placed.display_rows, 1.0 / 3.0);
+    drop(images);
+    assert_eq!(pane.term.lock().unwrap().grid()[Line(1)][Column(0)].c, 'X');
+}
+
+#[test]
 fn iterm_inline_box_controls_render_extent_and_following_text() {
     // A 30 x 12 RGB PNG. The pane has 10 x 20 pixel cells.
     let png = "iVBORw0KGgoAAAANSUhEUgAAAB4AAAAMCAIAAAD6TJplAAAAGklEQVR4nGMoV2KgEaKVuaNGjxo9avQgMhoAqdHXKYanVEwAAAAASUVORK5CYII=";
@@ -147,31 +165,13 @@ fn iterm_inline_box_controls_render_extent_and_following_text() {
             let osc = format!("\x1b]1337;File=inline=1;{args}:{png}\x07");
             if synchronized {
                 pane.feed(b"\x1b[?2026h");
-                pane.feed(osc.as_bytes());
+            }
+            let before = pane.hold.generation();
+            pane.feed(osc.as_bytes());
+            assert_ne!(pane.hold.generation(), before);
+            assert_eq!(pane.hold.is_held(), synchronized);
+            if synchronized {
                 pane.feed(b"\x1b[?2026l");
-            } else {
-                let placed = pane
-                    .extractor
-                    .feed(osc.as_bytes())
-                    .into_iter()
-                    .find_map(|chunk| {
-                        if let Chunk::Image(placed) = chunk {
-                            Some(placed)
-                        } else {
-                            None
-                        }
-                    })
-                    .expect("OSC image");
-                super::place_image(
-                    &pane.term,
-                    &pane.images,
-                    &pane.relatives,
-                    &pane.geometry,
-                    &mut pane.processor,
-                    placed,
-                    &mut pane.extractor,
-                )
-                .unwrap();
             }
             let images = pane.images.lock().unwrap();
             let [placed] = images.as_slice() else {
@@ -202,19 +202,19 @@ fn iterm_inline_box_controls_render_extent_and_following_text() {
 fn ordinary_graphics_no_cursor_movement_is_an_accepted_placement() {
     for synchronized in [false, true] {
         let mut harness = SyncGraphicsHarness::new();
+        harness.feed(b"\x1b[4;2H");
         if synchronized {
             harness.feed(b"\x1b[?2026h");
         }
-        harness.feed(b"\x1b_Ga=T,i=381,p=9,f=24,s=1,v=1,C=1;AAAA\x1b\\");
+        harness.feed(b"\x1b_Ga=T,i=381,p=9,f=24,s=1,v=1,r=3,C=1;AAAA\x1b\\");
         if synchronized {
             harness.feed(b"\x1b[?2026l");
         }
         assert_eq!(ordinary_reply_bytes(&harness), ["\x1b_Gi=381,p=9;OK\x1b\\"]);
         assert_eq!(harness.active_ids(), [381]);
-        assert_eq!(
-            harness.term.lock().unwrap().grid().cursor.point,
-            Point::new(Line(0), Column(0))
-        );
+        let term = harness.term.lock().unwrap();
+        assert_eq!(term.grid().cursor.point, Point::new(Line(3), Column(1)));
+        assert_eq!(term.grid().history_size(), 0);
     }
 }
 
@@ -626,6 +626,279 @@ fn kitty_image(id: u32, placement: u32, columns: u32, rows: u32) -> Vec<u8> {
         .into_bytes()
 }
 
+#[test]
+fn first_kitty_image_starts_after_restored_scrollback() {
+    let mut harness = SyncGraphicsHarness::new();
+    super::seed_restored_content(
+        &mut harness.term.lock().unwrap(),
+        "A\r\nB\r\nC\r\nD\r\n",
+        &Arc::new(AtomicBool::new(false)),
+    );
+    harness.feed(&kitty_image(1, 1, 1, 1));
+    assert_eq!(harness.images.lock().unwrap()[0].abs_line, 4);
+}
+
+#[test]
+fn rejected_kitty_image_does_not_reserve_rows() {
+    let mut harness = SyncGraphicsHarness::new();
+    let images = harness.images.clone();
+    let _ = std::panic::catch_unwind(|| {
+        let _guard = images.lock().unwrap();
+        panic!("poison the image registry");
+    });
+    harness.feed(b"\x1b[4;1H");
+    harness.feed(&kitty_image(1, 1, 1, 3));
+    let term = harness.term.lock().unwrap();
+    assert_eq!(term.grid().history_size(), 0);
+    assert_eq!(term.grid().cursor.point.column, Column(0));
+}
+
+#[test]
+fn kitty_reservation_respects_horizontal_margins() {
+    for synchronized in [false, true] {
+        let mut harness = SyncGraphicsHarness::new();
+        if synchronized {
+            harness.feed(b"\x1b[?2026h");
+        }
+        harness.feed(b"\x1b[?69h\x1b[3;6s\x1b[1;3HX\x1b[3;3H");
+        harness.feed(&kitty_image(1, 1, 1, 1));
+        harness.feed(b"\x1b[4;2H");
+        harness.feed(&kitty_image(2, 1, 1, 3));
+        if synchronized {
+            harness.feed(b"\x1b[?2026l");
+        }
+        let term = harness.term.lock().unwrap();
+        assert_eq!(term.grid()[Point::new(Line(0), Column(2))].c, 'X');
+        assert_eq!(term.grid().cursor.point, Point::new(Line(3), Column(2)));
+        let images = harness.images.lock().unwrap();
+        assert_eq!((images[0].abs_line, images[1].abs_line), (2, 3));
+    }
+}
+
+#[test]
+fn kitty_pixel_offsets_preserve_exact_margin_fits() {
+    for (margins, column) in [("\x1b[3;6s", 6), ("", 8)] {
+        for (size, width, height, rows) in [
+            (",c=1,r=3,Y=1", 1, 1, [1, 0]),
+            (",c=2,r=3", 1, 1, [3, 3]),
+            (",r=3", 8, 30, [1, 0]),
+            (",r=3", 9, 30, [3, 3]),
+            (",r=3,Y=1", 8, 29, [1, 0]),
+            (",c=1,Y=1", 8, 19, [1, 0]),
+            ("", 8, 30, [1, 0]),
+            ("", 9, 30, [3, 3]),
+            (",Y=1", 8, 29, [1, 0]),
+            ("", 8, 12, [2, 1]),
+        ] {
+            let mut harness = SyncGraphicsHarness::new();
+            harness.feed(format!("\x1b[?69h{margins}\x1b[4;{column}H").as_bytes());
+            let pixels = "AAAA".repeat(width * height);
+            harness.feed(
+                format!("\x1b_Ga=T,i=1,p=1,f=24,s={width},v={height},X=2{size};{pixels}\x1b\\")
+                    .as_bytes(),
+            );
+            for (i, expected) in rows.into_iter().enumerate() {
+                if i > 0 {
+                    harness.feed(b"\x1b[S");
+                }
+                let top = harness.term.lock().unwrap().grid().history_size() as u64;
+                let images = harness.images.lock().unwrap();
+                assert_eq!(images.len(), 1, "{size} {width}x{height}");
+                assert_eq!(
+                    images[0].abs_line,
+                    top + expected,
+                    "{size} {width}x{height}"
+                );
+                assert_eq!(images[0].source_crop, None);
+            }
+        }
+    }
+}
+
+#[test]
+fn one_axis_kitty_placements_advance_only_past_real_cell_edges() {
+    let data = "AAAA".repeat(7 * 5);
+    for (pixels, span) in [(840, 1), (841, 2)] {
+        let wide = PtyGeometry::new(100, 24, pixels, 432);
+        let tall = PtyGeometry::new(24, 100, 432, pixels);
+        for (grid, size, right, scroll) in [
+            (wide, "s=7,v=5,c=3", 3, span - 1),
+            (tall, "s=5,v=7,r=3", span, 2),
+        ] {
+            let rows = grid.rows;
+            let mut harness =
+                SyncGraphicsHarness::sized(grid.columns, rows, TermConfig::default(), true);
+            commit_local_geometry(&harness.term, &harness.geometry, grid, None);
+            harness.feed(format!("\x1b[{rows};1H\x1b_Ga=T,f=24,{size};{data}\x1b\\").as_bytes());
+            let term = harness.term.lock().unwrap();
+            assert_eq!(term.grid().history_size(), scroll);
+            assert_eq!(term.grid().cursor.point.column, Column(right));
+        }
+    }
+}
+
+#[test]
+fn cropped_kitty_image_still_scrolls_after_a_pixel_resize() {
+    for (cut, scroll, offset) in [("2T", "S", 0), ("2S", "T", 3), ("S\x1b[S", "T", 8)] {
+        let mut harness = SyncGraphicsHarness::new();
+        harness.feed(
+            format!(
+                "\x1b[2;4r\x1b[2;1H\x1b_Ga=T,i=1,f=32,s=1,v=1,c=1,r=3,Y={offset},C=1;AQIDBA==\x1b\\"
+            )
+            .as_bytes(),
+        );
+        harness.feed(format!("\x1b[{cut}").as_bytes());
+        for height in [40, 44, 40] {
+            let resized = PtyGeometry::new(8, 4, 88, height);
+            commit_local_geometry(&harness.term, &harness.geometry, resized, None);
+            recompute_kitty_placements(&mut harness.images.lock().unwrap(), resized);
+            if height == 40 {
+                assert_eq!(
+                    harness.images.lock().unwrap()[0].cell_rows,
+                    1,
+                    "{cut}, Y={offset}"
+                );
+            }
+        }
+        harness.feed(format!("\x1b[{scroll}").as_bytes());
+        let images = harness.images.lock().unwrap();
+        assert_eq!((images[0].abs_line, images[0].cell_rows), (2, 1), "{cut}");
+    }
+}
+
+#[test]
+fn history_keeps_the_visible_tail_of_a_one_axis_kitty_image() {
+    let mut harness = SyncGraphicsHarness::new();
+    harness.feed(b"\x1b[?1049h\x1b[1;3r\x1b_Ga=T,i=1,f=32,s=1,v=1,c=1,Y=5,C=1;AQIDBA==\x1b\\");
+    let mut pruner = ImageHistoryPruner::default();
+    harness.feed(b"\x1b[S");
+    assert!(pruner.prune_if_changed(&harness.term, &harness.images));
+    assert_eq!(harness.images.lock().unwrap()[0].cell_rows, 1);
+    harness.feed(b"\x1b[S");
+    assert!(!pruner.prune_if_changed(&harness.term, &harness.images));
+}
+
+#[test]
+fn kitty_row_deletion_survives_pruning_between_reads() {
+    for split in [false, true] {
+        let mut harness = SyncGraphicsHarness::new();
+        harness.feed(b"\x1b[?1049h\x1b_Ga=T,i=1,f=32,s=1,v=1,c=1,X=5,C=1;AQIDBA==\x1b\\");
+        assert_eq!(harness.active_ids(), [1]);
+        harness.feed(b"\x1b[S");
+        if split {
+            ImageHistoryPruner::default().prune_if_changed(&harness.term, &harness.images);
+        }
+        harness.feed(b"\x1b_Ga=d,d=Y,y=1\x1b\\\x1b_Ga=p,i=1,C=1\x1b\\");
+        assert!(harness.active_ids().is_empty(), "split={split}");
+    }
+}
+
+#[test]
+fn kitty_visible_delete_reaches_the_last_painted_row() {
+    let mut harness = SyncGraphicsHarness::new();
+    harness.feed(b"\x1b[?1049h\x1b[1;3r\x1b_Ga=T,i=1,f=32,s=1,v=1,c=1,Y=5,C=1;AQIDBA==\x1b\\");
+    harness.feed(b"\x1b[S\x1b_Ga=d,d=a\x1b\\");
+    assert!(harness.active_ids().is_empty());
+}
+
+#[test]
+fn resized_natural_crop_uses_its_last_painted_row_for_deletion() {
+    for (height, survives) in [(70, true), (71, false)] {
+        let mut harness = SyncGraphicsHarness::new();
+        let original = PtyGeometry::new(8, 4, 80, 120);
+        commit_local_geometry(&harness.term, &harness.geometry, original, None);
+        let pixels = "AAAA".repeat(10 * height);
+        harness.feed(
+            format!("\x1b[2;4r\x1b[2;1H\x1b_Ga=T,i=1,f=24,s=10,v={height},C=1;{pixels}\x1b\\")
+                .as_bytes(),
+        );
+        harness.feed(b"\x1b[2S");
+        let resized = PtyGeometry::new(8, 4, 80, 40);
+        commit_local_geometry(&harness.term, &harness.geometry, resized, None);
+        recompute_kitty_placements(&mut harness.images.lock().unwrap(), resized);
+        assert_eq!(harness.active_ids(), [1]);
+        harness.feed(b"\x1b_Ga=d,d=y,y=3\x1b\\");
+        assert_eq!(!harness.active_ids().is_empty(), survives, "{height}px");
+    }
+}
+
+#[test]
+fn bottom_crop_excludes_the_next_row_from_kitty_deletion() {
+    let mut harness = SyncGraphicsHarness::sized(8, 5, TermConfig::default(), true);
+    harness.feed(b"\x1b[2;4r\x1b[2;1H\x1b_Ga=T,i=1,f=32,s=1,v=1,c=1,r=2,Y=3,C=1;AQIDBA==\x1b\\");
+    harness.feed(b"\x1b[2T\x1b_Ga=d,d=y,y=5\x1b\\");
+    assert_eq!(harness.active_ids(), [1]);
+    harness.feed(b"\x1b_Ga=d,d=y,y=4\x1b\\");
+    assert!(harness.active_ids().is_empty());
+}
+
+#[test]
+fn kitty_reserves_rows_inside_scrolling_margins() {
+    for margins in ["\x1b[2;4r", "\x1b[2;4r\x1b[?69h\x1b[1;6s"] {
+        for synchronized in [false, true] {
+            let mut harness = SyncGraphicsHarness::new();
+            if synchronized {
+                harness.feed(b"\x1b[?2026h");
+            }
+            harness.feed(format!("{margins}\x1b[4;1HX").as_bytes());
+            harness.feed(&kitty_image(1, 1, 1, 3));
+            if synchronized {
+                harness.feed(b"\x1b[?2026l");
+            }
+            let term = harness.term.lock().unwrap();
+            assert_eq!(term.grid()[Point::new(Line(1), Column(0))].c, 'X');
+            assert_eq!(harness.images.lock().unwrap()[0].abs_line, 1);
+        }
+    }
+}
+
+#[test]
+fn oversized_kitty_images_stop_at_the_top_margin() {
+    for (region, start, target, history) in [
+        ("1;3", 3, 0, 2),
+        ("2;4", 4, 1, 0),
+        ("2;3", 1, 0, 0),
+        ("1;3", 4, 3, 0),
+    ] {
+        let mut harness = SyncGraphicsHarness::new();
+        harness.feed(format!("\x1b[{region}r\x1b[2;1HT\x1b[{start};1HX").as_bytes());
+        harness.feed(&kitty_image(1, 1, 1, 4));
+        let term = harness.term.lock().unwrap();
+        assert_eq!(term.grid().history_size(), history, "{region} {start}");
+        assert_eq!(term.grid()[Point::new(Line(target), Column(0))].c, 'X');
+        if start == 1 {
+            assert_eq!(term.grid()[Point::new(Line(1), Column(0))].c, 'T');
+        }
+        let anchor = harness.images.lock().unwrap()[0].abs_line;
+        assert_eq!(anchor, history as u64 + target as u64);
+    }
+}
+
+#[test]
+fn successive_kitty_images_scroll_with_their_rows() {
+    for mode in [b"\x1b[?69l", b"\x1b[?69h"] {
+        for synchronized in [false, true] {
+            let mut harness = SyncGraphicsHarness::new();
+            harness.feed(mode);
+            if synchronized {
+                harness.feed(b"\x1b[?2026h");
+            }
+            harness.feed(&kitty_image(1, 1, 1, 3));
+            harness.feed(b"\r\n");
+            harness.feed(&kitty_image(2, 1, 1, 3));
+            harness.feed(b"X\r\n");
+            if synchronized {
+                harness.feed(b"\x1b[?2026l");
+            }
+            let term = harness.term.lock().unwrap();
+            assert_eq!(term.grid().history_size(), 3);
+            assert_eq!(term.grid()[Point::new(Line(2), Column(1))].c, 'X');
+            let images = harness.images.lock().unwrap();
+            assert_eq!((images[0].abs_line, images[1].abs_line), (0, 3));
+        }
+    }
+}
+
 /// A placement asking for billions of rows or columns moves the cursor to
 /// the same cell inside a synchronized update as outside one: the grid's
 /// last row and column, not a row its line arithmetic wrapped to.
@@ -643,7 +916,9 @@ fn kitty_cursor_movement_is_bounded_in_both_placement_paths() {
             if synchronized {
                 harness.feed(b"\x1b[?2026l");
             }
-            cursors.push(harness.term.lock().unwrap().grid().cursor.point);
+            let term = harness.term.lock().unwrap();
+            cursors.push(term.grid().cursor.point);
+            assert_eq!(term.grid().history_size(), 1);
         }
         assert_eq!(cursors[0], cursors[1], "c={columns}, r={rows}");
         assert_eq!(cursors[1].line, Line(3), "c={columns}, r={rows}");
@@ -1404,11 +1679,11 @@ fn placement_at(id: u32, abs_line: u64, rows: usize) -> Placement {
     let mut placement = placement(id);
     placement.abs_line = abs_line;
     placement.cell_rows = rows;
-    placement.display_rows = rows as f32;
+    placement.display_rows = rows as f64;
     placement
 }
 
-fn close(actual: f32, expected: f32) {
+fn close(actual: f64, expected: f64) {
     assert!((actual - expected).abs() < 1e-6, "{actual} != {expected}");
 }
 
@@ -1931,8 +2206,7 @@ fn partial_scroll_up_moves_wholly_contained_images_and_crops_at_top_margin() {
     assert_eq!(clipped.abs_line, 102);
     close(clipped.display_rows, 1.0);
     let crop = clipped.source_crop.expect("top crop");
-    close(crop.top, 0.5);
-    close(crop.bottom, 1.0);
+    assert_eq!(crop.normalized(), Some((0.5, 0.5)));
     assert_eq!(
         clipped.kitty_params,
         Some(PlacementParams::default()),
@@ -2042,7 +2316,11 @@ fn horizontal_margins_scroll_only_images_wholly_inside_the_rectangle() {
     let mut outside = placement_at(3, 103, 1);
     outside.col = 7;
     outside.display_cols = 1.0;
-    let images: Images = Arc::new(Mutex::new(vec![inside, crossing, outside]));
+    let mut overhang = placement_at(4, 103, 1);
+    overhang.col = 2;
+    overhang.x_offset_cells = 0.5;
+    overhang.display_cols = f64::from(3.5_f32.next_up());
+    let images: Images = Arc::new(Mutex::new(vec![inside, crossing, outside, overhang]));
     assert!(scroll_regular_placements(
         &images,
         GraphicsScroll {
@@ -2066,14 +2344,19 @@ fn horizontal_margins_scroll_only_images_wholly_inside_the_rectangle() {
         images[2].abs_line, 103,
         "image outside horizontal margin stays stationary"
     );
+    assert_eq!(
+        images[3].abs_line, 103,
+        "fractional overhang crosses the right margin"
+    );
 }
 
 #[test]
 fn partial_scroll_down_crops_at_bottom_margin_and_composes_source_ranges() {
     let mut first = placement_at(1, 103, 2);
     first.source_crop = Some(crate::ImageSourceCrop {
-        top: 0.2,
-        bottom: 1.0,
+        top: 0.5,
+        height: 2.0,
+        bottom: 0.0,
     });
     let images: Images = Arc::new(Mutex::new(vec![first, placement_at(2, 104, 1)]));
 
@@ -2097,8 +2380,7 @@ fn partial_scroll_down_crops_at_bottom_margin_and_composes_source_ranges() {
     assert_eq!(clipped.abs_line, 105);
     close(clipped.display_rows, 1.0);
     let crop = clipped.source_crop.expect("bottom crop");
-    close(crop.top, 0.2);
-    close(crop.bottom, 0.6);
+    assert_eq!(crop.normalized(), Some((0.2, 0.4)));
 }
 
 #[test]

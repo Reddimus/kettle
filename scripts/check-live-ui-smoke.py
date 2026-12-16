@@ -15112,6 +15112,20 @@ def run_search_selection(kettle: str, root: Path, *, isolated_clipboard: bool = 
         sx1, sy1 = wait_for_text_cell_point(live, target, at_end=True)
         if sy0 >= float(bar_rect["y"]):  # type: ignore[index]
             raise SystemExit("search-selection smoke: fixture row lies inside the search lane")
+        # Start one column in so the next drag begins on a different cell.
+        cell_width = float(opened["cell"]["width"])
+        x = sx0 + cell_width
+        end = sx1 - cell_width
+        _, row2 = wait_for_text_cell_point(live, f"{row_marker}2")
+        _, row3 = wait_for_text_cell_point(live, f"{row_marker}3")
+        for event, px, py in (("press", x, sy0), ("move", end, row2), ("release", end, row2)):
+            live.ctl("send_mouse", params={"event": event, "button": "left", "mods": "alt", "x": px, "y": py})
+        if selection_text(live, "block") != "\n".join([row_marker[1:]] * 2):
+            raise SystemExit("search-selection smoke: Alt-drag did not select a rectangle")
+        live.ctl("send_mouse", params={"event": "click", "button": "left", "mods": "shift", "x": end, "y": row3})
+        if selection_text(live, "extended") != "\n".join([row_marker[1:]] * 3):
+            raise SystemExit("search-selection smoke: Shift-click did not extend the rectangle")
+
         live.ctl("send_mouse", params={"event": "press", "x": sx0, "y": sy0, "button": "left"})
         time.sleep(0.05)
         live.ctl("send_mouse", params={"event": "move", "x": sx1, "y": sy1})

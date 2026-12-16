@@ -18,17 +18,66 @@ use crate::{source, svg};
 
 mod contrast;
 
-fn hex(color: [u8; 4]) -> String {
+pub(super) fn hex(color: [u8; 4]) -> String {
     format!("#{:02x}{:02x}{:02x}", color[0], color[1], color[2])
 }
 
-fn mixed(a: [u8; 4], b: [u8; 4], weight: u16) -> String {
-    let mut color = [0; 4];
+pub(super) fn mixed_rgb(a: [u8; 4], b: [u8; 4], weight: u16) -> [u8; 4] {
+    let mut color = [0, 0, 0, 255];
     for channel in 0..3 {
         color[channel] =
             ((u16::from(a[channel]) * (100 - weight) + u16::from(b[channel]) * weight) / 100) as u8;
     }
-    hex(color)
+    color
+}
+
+fn mixed(a: [u8; 4], b: [u8; 4], weight: u16) -> String {
+    hex(mixed_rgb(a, b, weight))
+}
+
+fn rel_luma(c: [u8; 4]) -> f64 {
+    let lin = |v: u8| {
+        let s = f64::from(v) / 255.0;
+        if s <= 0.04045 {
+            s / 12.92
+        } else {
+            ((s + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2])
+}
+
+pub(super) fn contrast(a: [u8; 4], b: [u8; 4]) -> f64 {
+    let (la, lb) = (rel_luma(a), rel_luma(b));
+    let (hi, lo) = if la > lb { (la, lb) } else { (lb, la) };
+    (hi + 0.05) / (lo + 0.05)
+}
+
+pub(super) fn strongest_ink(surface: [u8; 4]) -> [u8; 4] {
+    let black = [0, 0, 0, 255];
+    let white = [255; 4];
+    if contrast(black, surface) > contrast(white, surface) {
+        black
+    } else {
+        white
+    }
+}
+
+pub(super) fn contrasting_ink(fg: [u8; 4], surface: [u8; 4], min_ratio: f64) -> [u8; 4] {
+    if contrast(fg, surface) >= min_ratio {
+        return fg;
+    }
+    let end = strongest_ink(surface);
+    let (mut lo, mut hi) = (0, 100);
+    while lo + 1 < hi {
+        let mid = (lo + hi) / 2;
+        if contrast(mixed_rgb(fg, end, mid), surface) >= min_ratio {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    mixed_rgb(fg, end, hi)
 }
 
 fn theme(job: &Job, family: &str) -> Result<HostTheme, FailureCode> {
@@ -54,31 +103,38 @@ fn theme(job: &Job, family: &str) -> Result<HostTheme, FailureCode> {
             .map_err(|_| FailureCode::RenderParse);
     }
     let bg = job.theme.background;
-    let fg = job.theme.foreground;
     let accent = job.theme.accent;
+    let surface = mixed_rgb(bg, accent, 12);
+    let fg = contrasting_ink(job.theme.foreground, surface, if dark { 4.5 } else { 6.0 });
+    let subtle = hex(contrasting_ink(
+        mixed_rgb(fg, bg, if dark { 30 } else { 24 }),
+        surface,
+        4.5,
+    ));
+    let stroke = contrasting_ink(accent, bg, 3.5);
     for (role, color) in [
         (ThemeRole::Canvas, hex(bg)),
-        (ThemeRole::Surface, mixed(bg, accent, 12)),
+        (ThemeRole::Surface, hex(surface)),
         (ThemeRole::SurfaceAlt, mixed(bg, fg, 8)),
         (ThemeRole::SurfaceMuted, mixed(bg, fg, 4)),
         (ThemeRole::Text, hex(fg)),
-        (ThemeRole::SubtleText, mixed(fg, bg, 30)),
-        (ThemeRole::Border, hex(accent)),
-        (ThemeRole::Line, hex(accent)),
+        (ThemeRole::SubtleText, subtle),
+        (ThemeRole::Border, hex(stroke)),
+        (ThemeRole::Line, hex(stroke)),
         (ThemeRole::EdgeLabelBackground, hex(bg)),
         (ThemeRole::ClusterBackground, mixed(bg, accent, 4)),
-        (ThemeRole::ClusterBorder, hex(accent)),
+        (ThemeRole::ClusterBorder, hex(stroke)),
         (
             ThemeRole::NoteBackground,
             mixed(bg, job.theme.palette[3], 15),
         ),
         (ThemeRole::NoteBorder, hex(job.theme.palette[3])),
         (ThemeRole::NoteText, hex(fg)),
-        (ThemeRole::ActorBackground, mixed(bg, accent, 12)),
-        (ThemeRole::ActorBorder, hex(accent)),
+        (ThemeRole::ActorBackground, hex(surface)),
+        (ThemeRole::ActorBorder, hex(stroke)),
         (ThemeRole::ActorText, hex(fg)),
         (ThemeRole::ActivationBackground, mixed(bg, accent, 20)),
-        (ThemeRole::ActivationBorder, hex(accent)),
+        (ThemeRole::ActivationBorder, hex(stroke)),
         (ThemeRole::Error, hex(job.theme.palette[1])),
         (ThemeRole::Warning, hex(job.theme.palette[3])),
         (ThemeRole::Success, hex(job.theme.palette[2])),
@@ -187,19 +243,18 @@ pub(crate) fn render(job: &Job) -> Result<Rendered, FailureCode> {
     render_loaded(job, &snapshot, control)
 }
 
-pub(crate) fn render_loaded(
+pub(crate) fn render_svg_source(
     job: &Job,
-    snapshot: &source::Snapshot<'_>,
+    text: &str,
+    fonts: &Arc<svg::fonts::JobFonts>,
     control: OperationControl,
-) -> Result<Rendered, FailureCode> {
-    if snapshot.bytes.len() > MAX_MERMAID_BYTES {
+) -> Result<String, FailureCode> {
+    if text.len() > MAX_MERMAID_BYTES {
         return Err(FailureCode::TooLarge);
     }
-    let text = std::str::from_utf8(&snapshot.bytes).map_err(|_| FailureCode::RenderParse)?;
     control
         .checkpoint()
         .map_err(|_| FailureCode::RenderTimeout)?;
-    let fonts = Arc::new(svg::fonts::for_mermaid_job(&job.fallback_fonts)?);
     let host = svg::text_host::NativeTextHost::new(fonts.clone(), control.clone());
     host.finish()?;
     let host_theme = theme(job, &fonts.family)?;
@@ -256,8 +311,24 @@ pub(crate) fn render_loaded(
     }
     let (generated, _) = output.into_parts();
     host.finish()?;
+    Ok(generated)
+}
+
+pub(crate) fn render_loaded(
+    job: &Job,
+    snapshot: &source::Snapshot<'_>,
+    control: OperationControl,
+) -> Result<Rendered, FailureCode> {
+    if snapshot.bytes.len() > MAX_MERMAID_BYTES {
+        return Err(FailureCode::TooLarge);
+    }
+    let text = std::str::from_utf8(&snapshot.bytes).map_err(|_| FailureCode::RenderParse)?;
+    let fonts = Arc::new(svg::fonts::for_mermaid_job(&job.fallback_fonts)?);
+    let generated = render_svg_source(job, text, &fonts, control.clone())?;
     let rendered = svg::render_generated_svg(job, generated, snapshot, &fonts)?;
-    host.finish()?;
+    control
+        .checkpoint()
+        .map_err(|_| FailureCode::RenderTimeout)?;
     Ok(rendered)
 }
 

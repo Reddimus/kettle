@@ -325,34 +325,201 @@ fn prompt_mark_ring_dedups_and_caps_oldest_first() {
 }
 
 #[test]
-fn widening_reanchors_only_a_single_row_active_prompt() {
+fn column_reflow_preserves_multiline_and_historical_prompt_marks() {
+    use alacritty_terminal::grid::Dimensions;
+    use alacritty_terminal::term::Config as TermConfig;
+    use alacritty_terminal::vte::ansi::Processor;
+
+    let (tx, _rx) = crossbeam_channel::unbounded();
+    let mut term = Term::new(
+        TermConfig::default(),
+        &TermSize::new(80, 12),
+        EventProxy::new(tx, Arc::new(|| {})),
+    );
+    let mut parser: Processor = Processor::new();
+    let mut prompts = PromptMarks::default();
+    let record_prompt = |term: &Term<EventProxy>, prompts: &mut PromptMarks| {
+        let grid = term.primary_grid();
+        let row = stable_grid_line_id(
+            grid.history_origin(),
+            grid.history_size(),
+            grid.cursor.point.line.0,
+        );
+        push_prompt_mark(&mut prompts.ring, row);
+    };
+
+    // Prompt 1, long output line that wraps when narrowed, Prompt 2 (multiline),
+    // output, and active Prompt 3.
+    record_prompt(&term, &mut prompts);
+    parser.advance(
+        &mut term,
+        b"$ echo long\r\n01234567890123456789012345678901234567890123456789\r\n",
+    );
+    record_prompt(&term, &mut prompts);
+    parser.advance(&mut term, b"~/repo\r\n$ ls\r\nfile.txt\r\n");
+    record_prompt(&term, &mut prompts);
+    parser.advance(&mut term, b"$ ");
+    assert_eq!(prompts.ring.len(), 3);
+
+    // Narrow to 20 columns: the 50-char output line wraps into 3 rows, pushing
+    // later prompts down, yet all three marks stay anchored to their prompt lines.
+    let snapshot = prompt_marks_before_reflow(term.primary_grid(), &prompts);
+    term.resize_pulling_history(TermSize::new(20, 12), usize::MAX);
+    rebase_prompt_marks_after_reflow(term.primary_grid(), &snapshot, &mut prompts);
+    assert_eq!(prompts.ring.len(), 3);
+    let narrowed: Vec<u64> = prompts.ring.iter().copied().collect();
+    assert!(
+        narrowed[1] - narrowed[0] >= 4,
+        "wrapped output expanded distance between prompt 1 and 2: {narrowed:?}"
+    );
+    let grid = term.primary_grid();
+    let active_cursor = stable_grid_line_id(
+        grid.history_origin(),
+        grid.history_size(),
+        grid.cursor.point.line.0,
+    );
+    assert_eq!(narrowed[2], active_cursor);
+
+    // Widening back to 80 columns unwraps the output and restores exact spacing.
+    let snapshot = prompt_marks_before_reflow(term.primary_grid(), &prompts);
+    term.resize_pulling_history(TermSize::new(80, 12), usize::MAX);
+    rebase_prompt_marks_after_reflow(term.primary_grid(), &snapshot, &mut prompts);
+    let widened: Vec<u64> = prompts.ring.iter().copied().collect();
+    assert_eq!(widened.len(), 3);
+    assert_eq!(widened[1] - widened[0], 2);
+    assert_eq!(widened[2] - widened[1], 3);
+    assert_eq!(term.columns(), 80);
+
+    // Narrowing a tiny 3-row pane where cursor clamps at row 0 must never move
+    // a prompt mark onto unrelated output below the cursor.
+    let (tx2, _rx2) = crossbeam_channel::unbounded();
+    let mut tiny = Term::new(
+        TermConfig::default(),
+        &TermSize::new(40, 3),
+        EventProxy::new(tx2, Arc::new(|| {})),
+    );
+    let mut tiny_prompts = PromptMarks::default();
+    parser.advance(&mut tiny, b"PROMPT-ZERO\r\n");
+    parser.advance(&mut tiny, b"unrelated-long-output-0123456789");
+    parser.advance(&mut tiny, b"\x1b[1;1H");
+    record_prompt(&tiny, &mut tiny_prompts);
+    let snapshot = prompt_marks_before_reflow(tiny.primary_grid(), &tiny_prompts);
+    tiny.resize_pulling_history(TermSize::new(8, 3), usize::MAX);
+    rebase_prompt_marks_after_reflow(tiny.primary_grid(), &snapshot, &mut tiny_prompts);
+    let tiny_grid = tiny.primary_grid();
+    let tiny_origin = tiny_grid.history_origin();
+    let tiny_hist = tiny_grid.history_size();
+    assert_eq!(tiny_prompts.ring.len(), 1);
+    for &row_id in &tiny_prompts.ring {
+        let row = (row_id - tiny_origin) as i32 - tiny_hist as i32;
+        let mut line = String::new();
+        crate::grid_text::append_row_text(tiny_grid, row, tiny_grid.columns(), &mut line);
+        assert!(
+            line.starts_with("PROMPT-Z"),
+            "prompt mark drifted onto unrelated row {row}: {line:?}"
+        );
+    }
+
+    // Identical output below a clamped top-row prompt must discard the
+    // ambiguous mark rather than anchoring onto the unmarked duplicate line.
+    let (tx3, _rx3) = crossbeam_channel::unbounded();
+    let mut dup = Term::new(
+        TermConfig::default(),
+        &TermSize::new(40, 3),
+        EventProxy::new(tx3, Arc::new(|| {})),
+    );
+    let mut dup_prompts = PromptMarks::default();
+    parser.advance(&mut dup, b"SAME-LINE-0123456789\r\n");
+    parser.advance(&mut dup, b"SAME-LINE-0123456789");
+    parser.advance(&mut dup, b"\x1b[1;1H");
+    record_prompt(&dup, &mut dup_prompts);
+    let snapshot = prompt_marks_before_reflow(dup.primary_grid(), &dup_prompts);
+    dup.resize_pulling_history(TermSize::new(6, 3), usize::MAX);
+    rebase_prompt_marks_after_reflow(dup.primary_grid(), &snapshot, &mut dup_prompts);
+    assert!(
+        dup_prompts.ring.is_empty(),
+        "ambiguous identical duplicate under cursor clamp must be discarded"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn reflow_keeps_a_prompt_jump_only_while_active() {
+    use alacritty_terminal::grid::Scroll;
+
+    let prompt = format!(r"\033]133;A\007$ {}", r"\n".repeat(10));
+    let output = format!("{}{}", r"\n".repeat(80), prompt.repeat(3));
+    let mut pane = pane_after(
+        &output,
+        |t| t.keyboard_claims().history_size == 87,
+        Duration::from_secs(5),
+    )
+    .unwrap();
+    assert_eq!(pane.jump_to_prompt_row(true), Some(90));
+    pane.resize(90, 24, 8, 16).unwrap();
+    assert_eq!(pane.jump_to_prompt_row(true), Some(80));
+    pane.term.lock().unwrap().scroll_display(Scroll::Delta(1));
+    pane.resize(100, 24, 8, 16).unwrap();
+    assert_eq!(pane.jump_to_prompt_row(false), Some(80));
+
+    // Shrinking hides row 90 without changing the bottom scroll offset.
+    assert_eq!(pane.jump_to_prompt_row(false), Some(90));
+    pane.resize(100, 12, 8, 16).unwrap();
+    pane.resize(110, 24, 8, 16).unwrap();
+    assert_eq!(pane.jump_to_prompt_row(true), Some(90));
+}
+
+#[cfg(unix)]
+#[test]
+fn reflow_keeps_a_newer_prompt_above_an_older_one() {
+    for row in [2, 1] {
+        let output = format!(r"\033[5;1H\033]133;A\007$ \033[{row};1H\033]133;A\007$ ");
+        let mut pane = pane_after(
+            &output,
+            |t| t.prompt_marks().len() == 2,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        let start = row - 1;
+        assert_eq!(pane.completion_command_rows(), Some((start, start)));
+        pane.resize(100, 24, 8, 16).unwrap();
+        assert_eq!(pane.completion_command_rows(), Some((start, start)));
+        assert_eq!(pane.prompt_marks(), [4, start as u64]);
+    }
+}
+
+#[test]
+fn on_screen_prompts_step_both_ways_without_sticking_at_bottom() {
     use std::collections::VecDeque;
 
-    let mut active = VecDeque::from([4, 9]);
-    rebase_prompt_marks_after_column_reflow(&mut active, 80, 160, 9, 7, false);
-    assert_eq!(active, VecDeque::from([7]));
+    let mut ring = VecDeque::from([10, 30, 52, 60, 70]);
+    let (origin, hist, screen) = (0, 50, 24);
+    let mut jump = None;
+    let mut offset = 0;
 
-    let mut multiline = VecDeque::from([4, 8]);
-    rebase_prompt_marks_after_column_reflow(&mut multiline, 80, 160, 9, 7, false);
-    assert!(
-        multiline.is_empty(),
-        "a prompt starting above the cursor cannot be reconstructed after reflow"
-    );
+    // From bottom (offset 0), step up through visible prompts 60 and 52, then
+    // scroll into history 30 and 10.
+    let mut visited = Vec::new();
+    while let Some((row, next_off)) =
+        prompt_navigation_offset_with_row(&mut ring, jump, origin, hist, screen, offset, true)
+    {
+        visited.push((row, next_off));
+        offset = next_off;
+        jump = Some((row, next_off));
+    }
+    assert_eq!(visited, vec![(60, 0), (52, 0), (30, 20), (10, 40)]);
 
-    let mut narrowed = VecDeque::from([9]);
-    rebase_prompt_marks_after_column_reflow(&mut narrowed, 160, 80, 9, 12, false);
-    assert!(
-        narrowed.is_empty(),
-        "narrowing can split even a formerly single-row prompt"
-    );
-
-    let mut unchanged_row = VecDeque::from([9]);
-    rebase_prompt_marks_after_column_reflow(&mut unchanged_row, 128, 98, 9, 9, false);
-    assert_eq!(
-        unchanged_row,
-        VecDeque::from([9]),
-        "a transient narrowing that added no row keeps the exact prompt anchor"
-    );
+    // Now step forward all the way back through 30, 52, 60, 70 without
+    // sticking at display_offset == 0.
+    let mut forward = Vec::new();
+    while let Some((row, next_off)) =
+        prompt_navigation_offset_with_row(&mut ring, jump, origin, hist, screen, offset, false)
+    {
+        forward.push((row, next_off));
+        offset = next_off;
+        jump = Some((row, next_off));
+    }
+    assert_eq!(forward, vec![(30, 20), (52, 0), (60, 0), (70, 0)]);
 }
 
 #[test]

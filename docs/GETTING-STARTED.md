@@ -58,8 +58,8 @@ palette (`Ctrl+Shift+K`) for workspace tools:
   directory; drop a `NAME.config` file there and reopen the menu.
 - **Layouts (`Save Layout…` / `Open Layout…` / `--layout NAME`):** Saves open
   windows, tabs, splits, and working directories, excluding quick terminals.
-  Reopening a layout starts fresh shells in those directories without prior
-  scrollback or live processes.
+  Reopening a layout starts fresh shells in those directories. Kettle can also
+  restore [recent output](SESSION-RESTORE.md#recent-output) from the last session.
 - **SSH launcher (`Ctrl+Shift+S`):** Search configured `ssh-host` entries and
   `Host` aliases from `~/.ssh/config`, or type a target such as
   `me@db.example.com` and press `Enter` to connect. Select **Save "…" as a
@@ -115,6 +115,7 @@ font options.
 | Resize focused split | `Shift+Arrow` (yielded to interactive TUIs when running) |
 | Next / previous tab | `Ctrl+PageDown` / `Ctrl+PageUp`, or `Shift+Cmd+]` / `Shift+Cmd+[` (macOS) |
 | Search screen + scrollback | `Ctrl+Shift+F`, or `Cmd+F` (macOS) |
+| Find Across Panes & Tabs | `Ctrl+Alt+Shift+F`, or `Cmd+Shift+F` (macOS) |
 | Settings | `Ctrl+,`, or `Cmd+,` (macOS) |
 | Command palette | `Ctrl+Shift+K`, or `Shift+Cmd+P` (macOS) |
 
@@ -151,7 +152,9 @@ to set a different size, or press `Ctrl+Shift+X` to zoom a split temporarily.
 
 ## 5. Search screen and scrollback
 
-Press `Ctrl+Shift+F` to open the search bar below the active pane. See
+Press `Ctrl+Shift+F` to search the active pane. Extend the search to recent
+output across this window with `Ctrl+Alt+Shift+F` (`Cmd+Shift+F` on macOS).
+Choose a result and press `Enter` to jump to it. See
 [Scrollback search](CONFIG.md#scrollback-search) for regex behavior and limits.
 
 ![The search bar under a pane of test results, with FAILED found 4 of 4 times, the current match in orange and the others in blue](images/search-bar.png)

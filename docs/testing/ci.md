@@ -225,6 +225,8 @@ See [Fuzzing](fuzzing.md#fuzzing) for targets, durations, limits, and reproducti
 
 Linux CI package setup rewrites Azure HTTP entries in direct sources and mirror
 lists to the Ubuntu HTTPS archive, bounds network waits and omits recommendations.
+When the runner has an `ubuntu.sources` file, both the update and installation
+use only that file so an unrelated package feed cannot block the build.
 Required Xauthority, fonts and cross-linker headers remain explicit dependencies.
 
 ## Native Linux audio: `linux-audio.yml`

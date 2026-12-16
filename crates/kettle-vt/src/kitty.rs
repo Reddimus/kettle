@@ -1194,7 +1194,7 @@ impl KittyState {
         // transient CPU or per-image limits, and cannot help when other
         // terminals hold the rest of the process CPU budget.
         let temporary = self.budget.query_scope();
-        let img = crate::decode_base64::decode(payload, &temporary)
+        let img = crate::decode_base64::kitty(payload.bytes(), &temporary)
             .and_then(|(raw, reservation)| {
                 decode_raw_with_budget(kv.clone(), raw, reservation, &temporary)
             })
@@ -2405,7 +2405,7 @@ fn decode_with_budget(control: &str, b64: &str, budget: &GraphicsBudget) -> Opti
     if b64.len() > budget.limits().transmission_bytes {
         return None;
     }
-    let (raw, reservation) = crate::decode_base64::decode(b64, budget).ok()?;
+    let (raw, reservation) = crate::decode_base64::kitty(b64.bytes(), budget).ok()?;
     decode_raw_with_budget(parse_control(control), raw, reservation, budget).ok()
 }
 
@@ -2418,7 +2418,7 @@ fn decode_status(error: DecodeError) -> CommandStatus {
 
 fn decode_acc_with_budget(acc: Acc, budget: &GraphicsBudget) -> Result<ImageData, DecodeError> {
     let kv = parse_control(&acc.control);
-    let (raw, reservation) = crate::decode_base64::decode_bytes(acc.payload.bytes(), budget)?;
+    let (raw, reservation) = crate::decode_base64::kitty(acc.payload.bytes(), budget)?;
     // The accumulator owns both payload capacity and its lease. Neither survives
     // into inflation or pixel decoding, including queries and animation frames.
     drop(acc);
@@ -4707,7 +4707,7 @@ mod tests {
         state.feed("a=t,i=21,f=32,s=1,v=1;AQID/w==");
         let old = std::sync::Arc::downgrade(&state.image(21).unwrap().rgba);
         assert_eq!(budget.usage().0, 4);
-        state.feed("a=t,i=21,f=32,s=1,v=1;BQYH/w==");
+        state.feed("a=t,i=21,f=32,s=1,v=1;BQYH/w");
         assert_eq!(state.image(21).unwrap().rgba.as_slice(), &[5, 6, 7, 255]);
         assert!(old.upgrade().is_none());
         assert_eq!(budget.usage().0, 4);

@@ -1920,7 +1920,7 @@ fn moving_onto_a_lane_button_repaints_to_light_it() {
         "let hovered = self.hovered_lane_control(ws); if hovered != ws.lane_control_hover { ws.lane_control_hover = hovered; if let Some(window) = &ws.window { window.request_redraw(); } }"
     ));
     assert!(source.contains(
-        "(!matches!(hit, Hit::Inside | Hit::Resize) && lane_control_enabled(&lane, hit)) .then_some((lane, button, hit))"
+        "(!matches!(hit, Hit::Inside) && lane_control_enabled(&lane, hit)) .then_some((lane, button, hit))"
     ));
     let mut ws = crate::window_state::WindowState::new(0, crate::mux::Mux::new());
     ws.lane_control_hover = Some((1, kettle_render::MediaLaneHit::ZoomIn));
