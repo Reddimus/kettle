@@ -623,45 +623,10 @@ impl App {
             )
             .receipt
         {
-            let label =
-                media_receipt_accessibility_label(&receipt.kind, receipt.remote, &receipt.tr);
-            let mut node = Node::new(Role::Button);
-            node.set_label(label);
-            node.set_description(self.ui_text.text(if receipt.openable {
-                kettle_i18n::Text::ReceiptA11yOpenImage
-            } else if matches!(
-                receipt.kind,
-                kettle_render::MediaPasteReceiptKind::Video { .. }
-            ) {
-                kettle_i18n::Text::ReceiptA11yHideVideo
-            } else {
-                kettle_i18n::Text::ReceiptA11yDismiss
-            }));
-            node.set_live(accesskit::Live::Polite);
-            node.add_action(AccessibilityAction::Click);
-            let (x, y, _width, height) = geometry.rect;
-            let open_width = (geometry.dismiss_rect.0 - x).max(0.0);
-            node.set_bounds(accesskit::Rect::new(
-                f64::from(x),
-                f64::from(y),
-                f64::from(x + open_width),
-                f64::from(y + height),
-            ));
-            children.push(ACCESSIBILITY_MEDIA_RECEIPT_ID);
-            nodes.push((ACCESSIBILITY_MEDIA_RECEIPT_ID, node));
-
-            let mut dismiss = Node::new(Role::Button);
-            dismiss.set_label(self.ui_text.text(kettle_i18n::Text::ReceiptA11yDismiss));
-            dismiss.add_action(AccessibilityAction::Click);
-            let (x, y, width, height) = geometry.dismiss_rect;
-            dismiss.set_bounds(accesskit::Rect::new(
-                f64::from(x),
-                f64::from(y),
-                f64::from(x + width),
-                f64::from(y + height),
-            ));
-            children.push(ACCESSIBILITY_MEDIA_RECEIPT_DISMISS_ID);
-            nodes.push((ACCESSIBILITY_MEDIA_RECEIPT_DISMISS_ID, dismiss));
+            for (id, node) in media_receipt_nodes(receipt, geometry) {
+                children.push(id);
+                nodes.push((id, node));
+            }
         }
         if let Some(toast) = &overlay.update_toast {
             let projected = update_toast_nodes(
@@ -1560,8 +1525,9 @@ impl App {
             return;
         }
         if request.target_node == ACCESSIBILITY_MEDIA_RECEIPT_DISMISS_ID {
-            if request.action == AccessibilityAction::Click {
-                ws.media_paste_receipt = None;
+            if request.action == AccessibilityAction::Click
+                && ws.media_paste_receipt.take().is_some()
+            {
                 ws.accessibility_pending = true;
                 if let Some(window) = &ws.window {
                     window.request_redraw();
@@ -1638,18 +1604,12 @@ impl App {
             return;
         }
         if request.target_node == ACCESSIBILITY_MEDIA_RECEIPT_ID {
-            if request.action == AccessibilityAction::Click {
-                let openable = self
+            if request.action == AccessibilityAction::Click
+                && self
                     .media_paste_receipt_projection(ws)
-                    .is_some_and(|(receipt, _)| receipt.openable);
-                if openable {
-                    self.open_media_paste_receipt(ws);
-                } else if ws.media_paste_receipt.take().is_some() {
-                    ws.accessibility_pending = true;
-                    if let Some(window) = &ws.window {
-                        window.request_redraw();
-                    }
-                }
+                    .is_some_and(|(receipt, _)| receipt.openable)
+            {
+                self.open_media_paste_receipt(ws);
             }
             return;
         }
@@ -1841,6 +1801,47 @@ impl App {
             window.request_redraw();
         }
     }
+}
+
+pub(super) fn media_receipt_nodes(
+    receipt: &kettle_render::MediaPasteReceiptOverlay,
+    geometry: kettle_render::MediaPasteReceiptGeometry,
+) -> Vec<(NodeId, Node)> {
+    let mut nodes = Vec::with_capacity(2);
+    let label = media_receipt_accessibility_label(&receipt.kind, receipt.remote, &receipt.tr);
+    let mut node = Node::new(Role::Button);
+    node.set_label(label);
+    node.set_description(receipt.tr.text(if receipt.openable {
+        kettle_i18n::Text::ReceiptA11yOpenImage
+    } else if matches!(
+        receipt.kind,
+        kettle_render::MediaPasteReceiptKind::Video { .. }
+    ) {
+        kettle_i18n::Text::ReceiptA11yHideVideo
+    } else {
+        kettle_i18n::Text::ReceiptA11yDismiss
+    }));
+    node.set_live(accesskit::Live::Polite);
+    node.add_action(AccessibilityAction::Click);
+    // A queued Dismiss must never turn into Open if the worker recovers.
+    if receipt.openable {
+        let (x, y, _, height) = geometry.rect;
+        node.set_bounds(accessibility_rect((
+            x,
+            y,
+            (geometry.dismiss_rect.0 - x).max(0.0),
+            height,
+        )));
+        nodes.push((ACCESSIBILITY_MEDIA_RECEIPT_ID, node));
+        node = Node::new(Role::Button);
+        node.set_label(receipt.tr.text(kettle_i18n::Text::ReceiptA11yDismiss));
+        node.add_action(AccessibilityAction::Click);
+        node.set_bounds(accessibility_rect(geometry.dismiss_rect));
+    } else {
+        node.set_bounds(accessibility_rect(geometry.rect));
+    }
+    nodes.push((ACCESSIBILITY_MEDIA_RECEIPT_DISMISS_ID, node));
+    nodes
 }
 
 pub(super) fn update_toast_nodes(

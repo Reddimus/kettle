@@ -9,7 +9,7 @@ use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, TryLockError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, TryLockError};
 use std::time::Instant;
 
 use crate::lifecycle::{self, Budgets};
@@ -232,6 +232,7 @@ pub struct WorkerClient {
 pub(crate) struct Shared {
     platform: Box<dyn WorkerPlatform>,
     state: Mutex<State>,
+    preview_changed: OnceLock<Box<dyn Fn() + Send + Sync>>,
     /// How many killed workers would not exit.
     pub(crate) stuck: AtomicUsize,
     /// Those of them not reaped yet, kept so they are reaped once they do
@@ -295,6 +296,7 @@ impl WorkerClient {
             shared: Arc::new(Shared {
                 platform,
                 state: Mutex::new(State::default()),
+                preview_changed: OnceLock::new(),
                 stuck: AtomicUsize::new(0),
                 abandoned: Mutex::new(Vec::new()),
                 late_spawns: AtomicUsize::new(0),
@@ -308,6 +310,12 @@ impl WorkerClient {
     /// The identity this GUI's worker must answer with.
     pub fn build_id(&self) -> &BuildId {
         &self.build_id
+    }
+
+    /// Register the UI wakeup once, so a change to preview actions can be
+    /// announced even when every window is idle.
+    pub fn on_preview_change(&self, wake: impl Fn() + Send + Sync + 'static) {
+        let _ = self.shared.preview_changed.set(Box::new(wake));
     }
 
     /// Whether a preview can be requested without a known failure. Reading
@@ -335,12 +343,16 @@ impl WorkerClient {
                 .spawn(move || {
                     let result = check(shared.platform.as_ref(), verified);
                     let mut state = shared.lock();
-                    state.last = Some(result);
                     state.checking = false;
+                    shared.record_check(state, result);
                 });
             match spawned {
                 Ok(_) => state.checking = true,
-                Err(_) => state.last = Some(Err(UnavailableCause::CheckFailed)),
+                Err(_) => {
+                    self.shared
+                        .record_check(state, Err(UnavailableCause::CheckFailed));
+                    return MediaAvailability::Unavailable(UnavailableCause::CheckFailed);
+                }
             }
         }
         match state.last {
@@ -502,14 +514,38 @@ impl Shared {
     pub(crate) fn checked_path(&self) -> Result<&Path, UnavailableCause> {
         let verified = self.lock().last.and_then(Result::ok);
         let result = check(self.platform.as_ref(), verified);
-        self.lock().last = Some(result);
+        self.record_check(self.lock(), result);
         result?;
         self.platform.worker_path()
     }
 
+    fn record_check(
+        &self,
+        mut state: std::sync::MutexGuard<'_, State>,
+        result: Result<FileIdentity, UnavailableCause>,
+    ) {
+        let was_unavailable = matches!(state.last.replace(result), Some(Err(_)));
+        drop(state);
+        if was_unavailable != result.is_err()
+            && self.stuck.load(Ordering::Acquire) < MAX_STUCK_WORKERS
+        {
+            self.notify_preview_change();
+        }
+    }
+
+    fn notify_preview_change(&self) {
+        if let Some(wake) = self.preview_changed.get()
+            && self.platform.worker_path().is_ok()
+        {
+            wake();
+        }
+    }
+
     /// Count a killed worker that would not exit, and keep it to reap later.
     pub(crate) fn abandon(&self, process: Box<dyn WorkerProcess>) {
-        self.stuck.fetch_add(1, Ordering::AcqRel);
+        if self.stuck.fetch_add(1, Ordering::AcqRel) + 1 == MAX_STUCK_WORKERS {
+            self.notify_preview_change();
+        }
         self.abandoned
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -651,6 +687,31 @@ mod tests {
             assert!(Instant::now() < deadline, "the check never finished");
             std::thread::sleep(Duration::from_millis(2));
         }
+    }
+
+    #[test]
+    fn preview_actions_refresh_when_a_background_check_fails_or_recovers() {
+        let (release, gate) = mpsc::channel();
+        let missing = Err(UnavailableCause::WorkerMissing);
+        let mut scripted = Scripted::new(vec![missing, missing, Ok(identity(1))]);
+        scripted.inspect_gate = Some(Mutex::new(gate));
+        let client = Arc::new(client(&Arc::new(scripted)));
+        let (changed, events) = mpsc::channel();
+        let weak = Arc::downgrade(&client);
+        client.on_preview_change(move || {
+            let _ = changed.send(weak.upgrade().unwrap().can_request_preview());
+        });
+
+        assert_eq!(client.availability(), MediaAvailability::Checking);
+        release.send(()).unwrap();
+        assert!(!events.recv_timeout(Duration::from_secs(2)).unwrap());
+        client.availability();
+        release.send(()).unwrap();
+        wait_idle(&client);
+        client.availability();
+        assert!(!client.can_request_preview());
+        drop(release);
+        assert!(events.recv_timeout(Duration::from_secs(2)).unwrap());
     }
 
     #[test]

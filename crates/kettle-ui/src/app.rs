@@ -320,6 +320,7 @@ pub enum UserEvent {
     /// The media lane finished a `show` render; publish it and start the
     /// next.
     MediaRendered,
+    PreviewAvailabilityChanged,
     /// A lane's video playback has something new: a frame, or a change of
     /// state. Coalesced by the session until the lane looks.
     LanePlayback,
@@ -944,6 +945,21 @@ impl ApplicationHandler<UserEvent> for App {
                     };
                     self.poll_lane_playbacks(&mut ws);
                     self.finish_window_dispatch(el, seq, ws);
+                }
+            }
+            UserEvent::PreviewAvailabilityChanged => {
+                for ws in self.windows.values_mut() {
+                    if ws.media_paste_receipt.as_ref().is_some_and(|receipt| {
+                        matches!(
+                            receipt.kind,
+                            crate::window_state::MediaPasteReceiptKind::Image { .. }
+                        )
+                    }) {
+                        ws.accessibility_pending = true;
+                        if let Some(window) = &ws.window {
+                            window.request_redraw();
+                        }
+                    }
                 }
             }
             UserEvent::MediaRendered => {
