@@ -80,6 +80,7 @@ use batching::{
     pane_outline, prepared_text_areas_damage_key, push_ime_preedit_quads, rect,
     text_bounds_for_rect, text_layout_damage_key, text_overlay_requires_continuous_prepare,
 };
+pub use bg_image::BgImageError;
 pub use capture::{
     DebugScene, capture_png, capture_png_with, capture_png_with_annotation, offscreen_selftest,
     offscreen_selftest_with_config, render_tab_bar_preview_to_png,
@@ -108,7 +109,7 @@ use fonts::{font_features, load_bundled_font, measure_cell};
 use geometry::{
     MACOS_WINDOW_CORNER_RADIUS_POINTS, OUTLINE_BOTTOM_LEFT, OUTLINE_BOTTOM_RIGHT,
     background_image_rect, cell_locked_pen_x, centered_text_origin, fair_placement_quotas,
-    ime_preedit_rect, inline_image_clip, inline_placement_rect, live_surface_dimensions,
+    ime_preedit_rect, inline_image_clip, inline_placement_geometry, live_surface_dimensions,
     pane_backdrop_rect, pane_bottom_window_corner_mask, pane_titlebar_rect,
     placement_intersects_clip, placement_viewport_row, rect_covers_surface, rects_overlap,
     row_thumb_floor, selection_row_span, visible_selection_rows,
@@ -153,9 +154,10 @@ pub use overlays::{
     PickerScrollbarGeometry, PromptJumpHighlightOverlay, StatusBar, THEME_PICKER_ICON,
     TITLE_EDIT_ICON, TabActivity, TabBar, TabPeekBadge, TabSeg, TitleEditOverlay,
     UpdateToastGeometry, UpdateToastHit, UpdateToastOverlay, WindowControl, WindowControlButton,
-    context_menu_row_rects, format_media_size, hint_label_rect, layout_picker_prefix,
-    media_paste_receipt_geometry, menu, menu_option_row, menu_row_chars, menu_row_description_left,
-    menu_row_option, notification_geometry, notification_geometry_with_notices,
+    context_menu_row_rects, format_media_size, global_search_picker_prefix, hint_label_rect,
+    layout_picker_prefix, media_paste_receipt_geometry, menu, menu_option_row, menu_row_chars,
+    menu_row_description_left, menu_row_option, notification_geometry,
+    notification_geometry_with_notices, notification_geometry_with_notices_scaled,
     persistent_notice_geometry, persistent_notice_geometry_at_bottom, picker_scrollbar_geometry,
     picker_scrollbar_offset_for_y, tab_drag, theme_picker_prefix, title_edit_prefix,
     toast_text_rows, update_toast_columns, update_toast_geometry,
@@ -202,12 +204,13 @@ use search::{search_bar_text, search_editor_label, search_focused_label};
 use settings::SettingsTextKind;
 use settings::settings_text_items;
 pub use settings::{
-    SettingsControl, SettingsHintLine, SettingsHit, SettingsHover, SettingsLayout, SettingsOverlay,
-    SettingsPanelGeometry, SettingsResetChip, SettingsRow, SettingsRowGeometry,
-    SettingsScrollbarGeometry, settings_control_height, settings_hit_test,
-    settings_hit_test_with_text_width, settings_layout, settings_panel_geometry,
-    settings_scrollbar_geometry, settings_scrollbar_offset_for_y, settings_scrollbar_thumb,
-    settings_switch_size, settings_value_rect,
+    SettingsControl, SettingsCursorPreview, SettingsHintLine, SettingsHit, SettingsHover,
+    SettingsLayout, SettingsOverlay, SettingsPanelGeometry, SettingsResetChip, SettingsRow,
+    SettingsRowGeometry, SettingsScrollbarGeometry, settings_control_height,
+    settings_cursor_preview_rect, settings_hit_test, settings_hit_test_with_text_width,
+    settings_layout, settings_panel_geometry, settings_scrollbar_geometry,
+    settings_scrollbar_offset_for_y, settings_scrollbar_thumb, settings_switch_size,
+    settings_value_rect,
 };
 pub use terminal::{HighlightRect, LinkRect, PaintedCard, PaneBroadcast, PaneView};
 use terminal::{
@@ -296,7 +299,7 @@ mod reveal;
 #[cfg(test)]
 mod reveal_frame_tests;
 pub use reveal::{OverlayMotion, Reveal};
-use reveal::{reveal_quads, reveal_surfaces, reveal_text, run_color};
+use reveal::{reveal_images, reveal_quads, reveal_surfaces, reveal_text, run_color};
 mod rounded_surface;
 mod update_toast;
 
@@ -727,7 +730,6 @@ pub struct Renderer {
     media_receipt_detail_buffer: TextBuffer,
     media_receipt_detail_text: String,
     media_receipt_dismiss_buffer: TextBuffer,
-    media_receipt_badge_buffer: TextBuffer,
     tabbar_buffer: TextBuffer,
     /// The `▾` new-tab dropdown-arrow glyph, in its own buffer
     /// (drawn left of `+`) so it lands precisely in `new_tab_menu` and the `+`
@@ -814,7 +816,10 @@ pub struct Renderer {
     /// Each open menu level's labels, drawn after that level's chrome and
     /// before the next level, so a submenu covers its parent's text.
     menu_level_text: Vec<TextRenderer>,
+    card_surface_count: u32,
     transport_surface_count: u32,
+    viewer_bg_surface_count: u32,
+    viewer_transport_surface_count: u32,
     settings_surface_count: u32,
     confirmation_text_renderer: TextRenderer,
     confirmation_text: confirm::ConfirmText,
@@ -830,12 +835,19 @@ pub struct Renderer {
     /// drawn above the terminal and below every overlay.
     lane_quads: QuadLayer,
     lane_img: Option<ImageLayer>,
+    animation_slots: Vec<(u64, bool, usize)>,
     lane_text_renderer: TextRenderer,
     /// Each lane's text, by pane, kept while its lane shows.
     lane_texts: std::collections::HashMap<u64, media_lane::LaneText>,
     /// Whether the lane text renderer last prepared any text, so closing the
     /// last lane prepares it once more, empty.
     lane_labels_prepared: bool,
+    /// Centered floating media viewer layer, drawn above pinned lanes and pane
+    /// scrollbars/dimming so other panes' pinned lanes dim behind its backdrop.
+    viewer_quads: QuadLayer,
+    viewer_img: Option<ImageLayer>,
+    viewer_text_renderer: TextRenderer,
+    viewer_labels_prepared: bool,
     card_image_shared: ImageSharedLayer,
     card_frames: Vec<inline_cards::CardFrame>,
     card_scene: card_scene::CardScene,
@@ -902,13 +914,12 @@ pub struct Renderer {
     /// winit event loop and every window's render pass depend on.
     bg_image_worker: Option<BgImageWorker>,
     bg_image_redraw: Option<Arc<dyn Fn() + Send + Sync>>,
-    /// The `(path, blur_radius)` key of the job currently in flight on
-    /// `bg_image_worker`, if any. Lets `apply_bg_image_worker_result` discard
-    /// a stale result (config changed again before the first decode
-    /// finished) instead of overwriting a newer request's outcome, and lets
-    /// `request_bg_image_reload` avoid resubmitting the same job every frame
-    /// while it's still decoding.
-    bg_image_pending: Option<(String, u32)>,
+    /// The `(path, blur_radius, generation)` key of the job currently in flight
+    /// on `bg_image_worker`, if any. Matching on generation prevents an
+    /// already-queued obsolete decode from satisfying a reload submitted after
+    /// `invalidate_bg_image_cache`.
+    bg_image_pending: Option<(String, u32, u64)>,
+    bg_image_generation: u64,
 
     /// `Arc<str>` so `render_frame_with_status`'s per-frame
     /// `self.font_family.clone()` (needed to satisfy the borrow checker while
@@ -1342,22 +1353,13 @@ impl Renderer {
         let mut decorations = Vec::new();
         // Drawn after lane content: lane dimming and scrollbar thumbs.
         let mut over: Vec<QuadInstance> = Vec::with_capacity(panes.len() * 4 + 8);
-        let mut img_items: Vec<imgpipe::ImageItem> = Vec::with_capacity(16);
-        let mut media_receipt_items: Vec<imgpipe::ImageItem> = Vec::with_capacity(1);
+        let mut media_receipt_item = None;
         let mut lane_items: Vec<imgpipe::ImageItem> = Vec::with_capacity(overlay.media_lanes.len());
         let mut lane_q: Vec<QuadInstance> = Vec::new();
-        if let Some(shades) = overlay
-            .media_viewer_rect
-            .and_then(|viewer| media_lane::viewer_backdrop(viewer, (sw, sh)))
-        {
-            for (x, y, width, height) in shades {
-                over.push(rect(x, y, width, height, Rgb::new(0, 0, 0), 0.35));
-            }
-        }
         // The wallpaper is always one retained item in its own back-most pass;
         // tile mode repeats UVs in the sampler instead of rebuilding a quad per
         // tile on every frame.
-        let mut bg_img_items: Vec<imgpipe::ImageItem> = Vec::with_capacity(1);
+        let mut wallpaper = None;
         // When `chrome-background = auto`, the average color of the
         // currently-displayed wallpaper frame, used to tint the chrome strips.
         // Computed once from the displayed frame below (only when auto is set).
@@ -1370,7 +1372,7 @@ impl Renderer {
 
         // Terminator parity, bg-image: when cfg.background_type = Image +
         // cfg.background_image is set, decode once, cache, and push the
-        // wallpaper into `bg_img_items`, its own back-most pass. The
+        // wallpaper into its own back-most pass. The
         // `decode_bg_image_frames_with_blur` helper handles the
         // file-not-found / decode-error paths gracefully.
         if matches!(cfg.background_type, BackgroundType::Image) && !cfg.background_image.is_empty()
@@ -1398,7 +1400,7 @@ impl Renderer {
                         || (c.frames.is_empty()
                             && self
                                 .bg_image_retry_at
-                                .is_none_or(|t| std::time::Instant::now() >= t))
+                                .is_some_and(|t| std::time::Instant::now() >= t))
                 }
             };
             if need_reload {
@@ -1470,7 +1472,7 @@ impl Renderer {
                 let img_w = data.width as f32;
                 let img_h = data.height as f32;
                 if cfg.background_image_mode == "tile" {
-                    bg_img_items.push(imgpipe::ImageItem::tiled(sw, sh, data.clone()));
+                    wallpaper = Some(imgpipe::ImageItem::tiled(sw, sh, data.clone()));
                     opaque_wallpaper_covers_surface = frame_is_opaque;
                 } else {
                     let rect @ [x, y, w, h] = background_image_rect(
@@ -1480,7 +1482,7 @@ impl Renderer {
                         [sw, sh],
                         [img_w, img_h],
                     );
-                    bg_img_items.push(imgpipe::ImageItem::full(x, y, w, h, data.clone()));
+                    wallpaper = Some(imgpipe::ImageItem::full(x, y, w, h, data.clone()));
                     opaque_wallpaper_covers_surface =
                         frame_is_opaque && rect_covers_surface(rect, [sw, sh]);
                 }
@@ -2094,6 +2096,7 @@ impl Renderer {
             })
             .collect::<Vec<_>>();
         let placement_quotas = fair_placement_quotas(&visible_placement_counts, placement_limit);
+        let mut img_items = Vec::with_capacity(placement_quotas.iter().sum());
         let mut card_frames = std::mem::take(&mut self.card_frames);
         card_frames.resize_with(panes.len(), inline_cards::CardFrame::default);
         card_frames.truncate(panes.len());
@@ -2229,6 +2232,8 @@ impl Renderer {
                         (cw, ch),
                     )
                 {
+                    let accent = self.ui_accent(cfg, theme);
+                    let palette = self.chrome_colors.completion(theme, accent);
                     card_scene.append(
                         cards,
                         card_frame,
@@ -2237,11 +2242,14 @@ impl Renderer {
                             grid_origin: [grid_origin.0, grid_origin.1],
                             cell: [cw, ch],
                             clip,
+                            scale: self.scale,
                             tr: pv.tr,
                         },
                         &card_scene::CardColors {
-                            background: theme.background,
-                            frame: self.ui_accent(cfg, theme),
+                            gutter_background: theme.background,
+                            surface: palette.panel_bg,
+                            border: palette.border,
+                            skeleton: palette.divider,
                             selection: theme.selection_background,
                         },
                     );
@@ -2256,6 +2264,12 @@ impl Renderer {
             } else {
                 card_frame.clear();
             }
+            let cursor_focused =
+                if let Some(preview) = overlay.settings.as_ref().and_then(|s| s.cursor_preview) {
+                    overlay.window_focused && pv.focused && !preview.preview_unfocused
+                } else {
+                    overlay.window_focused && pv.focused && !overlay.modal_owns_focus()
+                };
             any_pane_text_changed |= self.build_pane(
                 i,
                 pv,
@@ -2263,7 +2277,7 @@ impl Renderer {
                 pane_inactive_amount(pv, panes.len(), cfg),
                 &family,
                 overlay.window_focused,
-                overlay.window_focused && pv.focused && !overlay.modal_owns_focus(),
+                cursor_focused,
                 pv.focused && overlay.ime_preedit.is_some(),
                 if pane_has_search {
                     &overlay.highlights
@@ -2294,16 +2308,16 @@ impl Renderer {
                     let Some(row) = placement_viewport_row(pv.snap, p) else {
                         return;
                     };
-                    let (image_x, image_y, image_width, image_height) =
-                        inline_placement_rect(grid_origin.0, grid_origin.1, row, cw, ch, p);
+                    let ((x, y, width, height), clip) =
+                        inline_placement_geometry(grid_origin, row, (cw, ch), p, image_clip);
                     // Placements shift below the titlebar so a Kitty/Sixel
                     // image at row zero cannot overlap the pane chrome.
                     img_items.push(imgpipe::ImageItem::placement(
-                        [image_x, image_y, image_width, image_height],
+                        [x, y, width, height],
                         p.img.clone(),
                         p.source_rect,
                         p.source_crop,
-                        image_clip,
+                        clip,
                     ));
                 };
                 if quota > 1 {
@@ -3003,8 +3017,6 @@ impl Renderer {
             let lowest = geometry.editor.0 + 1.0;
             let highest = (geometry.editor.0 + geometry.editor.2 - 1.0).max(lowest);
             let inside = |x: f32| x.max(lowest).min(highest);
-            let x_at =
-                |byte: usize| inside(editor_left + stop_x(&stops, byte.saturating_sub(skip)));
             // The selection goes under the caret, so a caret at either end of
             // it stays whole.
             if let Some((a, b)) = search.selection {
@@ -3038,9 +3050,20 @@ impl Renderer {
                     accent,
                     1.0,
                 ));
-                // The caret is a bar on the boundary between two glyphs.
+                let byte = search.cursor_byte.min(search.query.len());
+                let stop = stop_x(&self.search_editor_stops, byte);
+                // A final RTL stroke can reach the left edge. Leave a pixel
+                // between it and the bar in the padding, keeping hit tests
+                // and selection on the shaped boundary.
+                let center = if self.search_editor_clusters.last().is_some_and(|cluster| {
+                    cluster.rtl && cluster.end == byte && (cluster.left - editor_left).abs() < 0.5
+                }) {
+                    stop - 2.0
+                } else {
+                    stop
+                };
                 quads.push(rect(
-                    x_at(search.cursor_byte.min(search.query.len())) - 1.0,
+                    inside(center) - 1.0,
                     geometry.editor.1 + ((geometry.editor.3 - ch) * 0.5).max(0.0),
                     2.0,
                     ch.min(geometry.editor.3),
@@ -4095,7 +4118,7 @@ impl Renderer {
             }
         }
 
-        let notifications = notification_geometry_with_notices(
+        let notifications = notification_geometry_with_notices_scaled(
             overlay.update_toast.as_ref().map(|toast| toast.geometry),
             &overlay.notices,
             overlay.media_paste_receipt.as_ref(),
@@ -4103,6 +4126,7 @@ impl Renderer {
             (cw, ch),
             self.overlay_text_cell_width(),
             self.overlay_text_line_height(),
+            self.scale,
         );
         if overlay.confirm_dialog.is_none()
             && let Some(receipt) = &overlay.media_paste_receipt
@@ -4132,16 +4156,6 @@ impl Renderer {
                 .set_size(Some(geometry.dismiss_rect.2), Some(geometry.dismiss_rect.3));
             self.media_receipt_dismiss_buffer
                 .shape_until_scroll(&mut self.font_system, false);
-
-            if matches!(receipt.kind, MediaPasteReceiptKind::Video { .. }) {
-                self.media_receipt_badge_buffer.set_metrics(metrics);
-                self.media_receipt_badge_buffer.set_size(
-                    geometry.preview_rect.map(|rect| rect.2),
-                    geometry.preview_rect.map(|rect| rect.3),
-                );
-                self.media_receipt_badge_buffer
-                    .shape_until_scroll(&mut self.font_system, false);
-            }
 
             if let Some(detail_rect) = geometry.detail_rect {
                 self.media_receipt_detail_buffer.set_metrics(metrics);
@@ -4547,68 +4561,90 @@ impl Renderer {
                 custom_glyphs: &[],
             });
         }
+        let mut receipt_surfaces: Vec<rounded_surface::RoundedSurface> = Vec::new();
         if overlay.confirm_dialog.is_none()
             && let Some(receipt) = &overlay.media_paste_receipt
             && let Some(geometry) = notifications.receipt
         {
+            let rgba = |c: Rgb, a: f32| {
+                [
+                    c.r as f32 / 255.0,
+                    c.g as f32 / 255.0,
+                    c.b as f32 / 255.0,
+                    a,
+                ]
+            };
             let accent = self.ui_accent(cfg, theme);
             let palette = self.chrome_colors.completion(theme, accent);
             let (x, y, width, height) = geometry.rect;
-            for (offset, alpha) in [(1.0_f32, 0.28_f32), (2.0, 0.16), (3.0, 0.08)] {
-                menu_q.push(rect(
-                    x + offset,
-                    y + offset,
-                    width,
-                    height,
-                    Rgb::new(0, 0, 0),
-                    alpha,
-                ));
+            let border_w = (1.0 * self.scale).round().max(1.0);
+            let radius = (8.0 * self.scale).min(width * 0.5).min(height * 0.5);
+            for &(spread, drop, alpha) in overlays::MENU_SHADOW_LAYERS.iter().rev() {
+                let (spread, drop) = (spread * self.scale, drop * self.scale);
+                receipt_surfaces.push(rounded_surface::RoundedSurface {
+                    pos: [x - spread, y - spread + drop],
+                    size: [width + 2.0 * spread, height + 2.0 * spread],
+                    fill: rgba(Rgb::new(0, 0, 0), alpha),
+                    stroke: [0.0; 4],
+                    params: [radius + spread, 0.0, 0.0, 0.0],
+                });
             }
             // The receipt is also captured as a standalone review artifact.
             // Keep its surface opaque so terminal text beneath the card cannot
             // bleed into that crop.
-            menu_q.push(rect(x, y, width, height, palette.panel_bg, 1.0));
+            receipt_surfaces.push(rounded_surface::RoundedSurface {
+                pos: [x, y],
+                size: [width, height],
+                fill: rgba(palette.panel_bg, 1.0),
+                stroke: rgba(palette.border, 1.0),
+                params: [radius, border_w, 0.0, 0.0],
+            });
             let rail_color = if receipt.remote {
-                self.chrome_colors.text(theme.palette[3], palette.panel_bg)
+                palette.warning
             } else {
                 palette.emphasis
             };
-            menu_q.push(rect(x + 1.0, y + 1.0, 3.0, height - 2.0, rail_color, 1.0));
-            menu_q.push(rect(x, y, width, 1.0, palette.border, 1.0));
-            menu_q.push(rect(x, y + height - 1.0, width, 1.0, palette.border, 1.0));
-            menu_q.push(rect(x + width - 1.0, y, 1.0, height, palette.border, 1.0));
+            let rail_w = (3.0 * self.scale).round().max(2.0);
+            let rail_inset = (radius * 0.5).round().max(border_w);
+            menu_q.push(rect(
+                x + border_w,
+                y + rail_inset,
+                rail_w,
+                (height - 2.0 * rail_inset).max(0.0),
+                rail_color,
+                1.0,
+            ));
 
             let dismiss = geometry.dismiss_rect;
             let dismiss_bg = if receipt.dismiss_hovered {
-                chrome::strip_hover(palette.divider, theme.foreground, false)
+                media_transport::hover_fill(palette.divider, palette.label)
             } else {
                 palette.divider
             };
-            menu_q.push(rect(
-                dismiss.0, dismiss.1, dismiss.2, dismiss.3, dismiss_bg, 1.0,
-            ));
-            menu_q.push(rect(
-                dismiss.0,
-                dismiss.1,
-                dismiss.2,
-                1.0,
-                palette.border,
-                1.0,
-            ));
+            let dismiss_radius = (4.0 * self.scale)
+                .min(dismiss.2 * 0.45)
+                .min(dismiss.3 * 0.45);
+            receipt_surfaces.push(rounded_surface::RoundedSurface {
+                pos: [dismiss.0, dismiss.1],
+                size: [dismiss.2, dismiss.3],
+                fill: rgba(dismiss_bg, 1.0),
+                stroke: [0.0; 4],
+                params: [dismiss_radius, 0.0, 0.0, 0.0],
+            });
 
             if let Some(preview_rect) = geometry.preview_rect {
                 // A quiet matte keeps transparent screenshots legible and
                 // gives the generic video poster a deliberate frame.
                 menu_q.push(rect(
-                    preview_rect.0 - 1.0,
-                    preview_rect.1 - 1.0,
-                    preview_rect.2 + 2.0,
-                    preview_rect.3 + 2.0,
+                    preview_rect.0 - border_w,
+                    preview_rect.1 - border_w,
+                    preview_rect.2 + 2.0 * border_w,
+                    preview_rect.3 + 2.0 * border_w,
                     theme.background,
                     1.0,
                 ));
                 if let Some(image) = receipt.image.as_ref() {
-                    media_receipt_items.push(imgpipe::ImageItem::placement(
+                    media_receipt_item = Some(imgpipe::ImageItem::placement(
                         [
                             preview_rect.0,
                             preview_rect.1,
@@ -4622,8 +4658,8 @@ impl Renderer {
                     ));
                 }
                 if matches!(receipt.kind, MediaPasteReceiptKind::Video { .. }) {
-                    let badge = 36.0_f32
-                        .min(preview_rect.2 * 0.45)
+                    let badge = (36.0 * self.scale)
+                        .min(preview_rect.2 * 0.48)
                         .min(preview_rect.3 * 0.68);
                     let badge_rect = (
                         preview_rect.0 + (preview_rect.2 - badge) * 0.5,
@@ -4631,41 +4667,23 @@ impl Renderer {
                         badge,
                         badge,
                     );
-                    if receipt.image.is_none() {
-                        menu_q.push(rect(
-                            badge_rect.0,
-                            badge_rect.1,
-                            badge_rect.2,
-                            badge_rect.3,
-                            palette.divider,
-                            1.0,
-                        ));
-                    }
-                    let badge_left = badge_rect.0
-                        + (badge_rect.2 - self.overlay_text_cell_width()).max(0.0) * 0.5;
-                    let badge_top =
-                        badge_rect.1 + (badge_rect.3 - self.metrics.line_height).max(0.0) * 0.5;
-                    // Four dark copies form a one-pixel outline, keeping the
-                    // play glyph legible over both bright and dark posters.
-                    for (dx, dy) in [(-1.0_f32, 0.0_f32), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)] {
-                        menu_areas.push(TextArea {
-                            buffer: &self.media_receipt_badge_buffer,
-                            left: badge_left + dx,
-                            top: badge_top + dy,
-                            scale: 1.0,
-                            bounds: text_bounds_for_rect(badge_rect),
-                            default_color: GColor::rgb(0, 0, 0),
-                            custom_glyphs: &[],
-                        });
-                    }
-                    menu_areas.push(TextArea {
-                        buffer: &self.media_receipt_badge_buffer,
-                        left: badge_left,
-                        top: badge_top,
-                        scale: 1.0,
-                        bounds: text_bounds_for_rect(badge_rect),
-                        default_color: GColor::rgb(255, 255, 255),
-                        custom_glyphs: &[],
+                    let icon_side = badge * 0.56;
+                    toast_surfaces.push(rounded_surface::RoundedSurface {
+                        pos: [badge_rect.0, badge_rect.1],
+                        size: [badge_rect.2, badge_rect.3],
+                        fill: [0.0, 0.0, 0.0, 1.0],
+                        stroke: [0.0, 0.0, 0.0, 1.0],
+                        params: [badge * 0.5, 0.0, 4.0, card_scene::PLAY_SCRIM_ALPHA],
+                    });
+                    toast_surfaces.push(rounded_surface::RoundedSurface {
+                        pos: [
+                            badge_rect.0 + (badge - icon_side) * 0.5,
+                            badge_rect.1 + (badge - icon_side) * 0.5,
+                        ],
+                        size: [icon_side, icon_side],
+                        fill: [1.0, 1.0, 1.0, 1.0],
+                        stroke: [1.0, 1.0, 1.0, 1.0],
+                        params: [0.0, 0.0, 1.0, 0.0],
                     });
                 }
             }
@@ -4691,51 +4709,150 @@ impl Renderer {
                     custom_glyphs: &[],
                 });
             }
+            let dismiss_ink = self.chrome_colors.text(theme.foreground, dismiss_bg);
             menu_areas.push(TextArea {
                 buffer: &self.media_receipt_dismiss_buffer,
                 left: dismiss.0 + (dismiss.2 - self.overlay_text_cell_width()).max(0.0) * 0.5,
                 top: dismiss.1 + (dismiss.3 - self.metrics.line_height).max(0.0) * 0.5,
                 scale: 1.0,
                 bounds: text_bounds_for_rect(dismiss),
-                default_color: gc(palette.label),
+                default_color: gc(dismiss_ink),
                 custom_glyphs: &[],
             });
         }
-        // The preview lanes: each panel fills its lane, opaque, with a rule
-        // along the edge it shares with the terminal. Drawn in their own layer
-        // above the terminal and below every overlay, so a menu or dialog
+        // The preview lanes: floating centered viewers paint as elevated rounded
+        // modals with a full-window dim backdrop; pinned lanes fill their split
+        // seamlessly with a divider along the shared seam. Drawn in their own
+        // layer above the terminal and below every overlay, so a menu or dialog
         // covers a lane's text as well as its frame.
-        let mut transport_surfaces = Vec::new();
+        let mut transport_surfaces: Vec<rounded_surface::RoundedSurface> = Vec::new();
         let mut lane_areas: Vec<TextArea> = Vec::with_capacity(overlay.media_lanes.len() * 8);
+        let mut viewer_bg_surfaces: Vec<rounded_surface::RoundedSurface> = Vec::new();
+        let mut viewer_q: Vec<QuadInstance> = Vec::new();
+        let mut viewer_items: Vec<imgpipe::ImageItem> = Vec::new();
+        let mut animation_slots = Vec::new();
+        let mut viewer_transport_surfaces: Vec<rounded_surface::RoundedSurface> = Vec::new();
+        let mut viewer_areas: Vec<TextArea> = Vec::new();
         // Inside the pane's focus border, as the terminal's backdrop is.
         let lane_border = if cfg.handle_size < 0 {
             1.0
         } else {
             cfg.handle_size as f32
         };
+        let rgba = |c: Rgb, a: f32| {
+            [
+                c.r as f32 / 255.0,
+                c.g as f32 / 255.0,
+                c.b as f32 / 255.0,
+                a,
+            ]
+        };
         for lane in &overlay.media_lanes {
             let accent = self.ui_accent(cfg, theme);
             let palette = self.chrome_colors.completion(theme, accent);
             let (x, y, width, height) = lane.rect;
-            let inner = if lane.pin_label.is_some() {
-                lane.rect
+            let border_w = (1.0 * self.scale).round().max(1.0);
+            let is_centered_viewer = lane.pin_label.is_some();
+            let is_fullscreen_viewer = is_centered_viewer
+                && x <= 0.5
+                && y <= 0.5
+                && width >= sw - 0.5
+                && height >= sh - 0.5;
+            let (q_out, items_out, surfaces_out, areas_out) = if is_centered_viewer {
+                (
+                    &mut viewer_q,
+                    &mut viewer_items,
+                    &mut viewer_transport_surfaces,
+                    &mut viewer_areas,
+                )
             } else {
                 (
+                    &mut lane_q,
+                    &mut lane_items,
+                    &mut transport_surfaces,
+                    &mut lane_areas,
+                )
+            };
+            let viewer_bg_start = viewer_bg_surfaces.len();
+            let mut viewer_bg_backdrop_end = viewer_bg_start;
+            let q_start = q_out.len();
+            let items_start = items_out.len();
+            let transport_start = surfaces_out.len();
+            let areas_start = areas_out.len();
+            if is_centered_viewer {
+                if !is_fullscreen_viewer {
+                    // Full-window dim scrim sits behind the floating viewer's
+                    // soft shadow and rounded corners so no corner gap bleeds.
+                    viewer_bg_surfaces.push(rounded_surface::RoundedSurface {
+                        pos: [0.0, 0.0],
+                        size: [sw, sh],
+                        fill: rgba(Rgb::new(0, 0, 0), 0.35),
+                        stroke: [0.0; 4],
+                        params: [0.0; 4],
+                    });
+                    viewer_bg_backdrop_end = viewer_bg_surfaces.len();
+                    let radius = (overlays::MENU_PANEL_RADIUS * self.scale)
+                        .min(width * 0.5)
+                        .min(height * 0.5);
+                    // One smooth falloff avoids rounding the faded shadow into the
+                    // backdrop once per layer over the whole viewer.
+                    let spread = 10.0 * self.scale;
+                    viewer_bg_surfaces.push(rounded_surface::RoundedSurface {
+                        pos: [x - spread, y - 4.0 * self.scale],
+                        size: [width + 2.0 * spread, height + 2.0 * spread],
+                        fill: rgba(Rgb::new(0, 0, 0), 0.23),
+                        stroke: [0.0; 4],
+                        params: [
+                            radius + spread,
+                            14.0 * self.scale,
+                            rounded_surface::SHAPE_SHADOW,
+                            0.0,
+                        ],
+                    });
+                    viewer_bg_surfaces.push(rounded_surface::RoundedSurface {
+                        pos: [x, y],
+                        size: [width, height],
+                        fill: rgba(palette.panel_bg, 1.0),
+                        stroke: rgba(palette.border, 1.0),
+                        params: [radius, border_w, 0.0, 0.0],
+                    });
+                } else {
+                    q_out.push(rect(x, y, width, height, palette.panel_bg, 1.0));
+                }
+            } else {
+                let inner = (
                     x + lane_border,
                     y + lane_border,
                     (width - 2.0 * lane_border).max(0.0),
                     (height - 2.0 * lane_border).max(0.0),
-                )
-            };
-            lane_q.push(rect(
-                inner.0,
-                inner.1,
-                inner.2,
-                inner.3,
-                palette.panel_bg,
-                1.0,
-            ));
-            lane_q.push(rect(inner.0, inner.1, inner.2, 1.0, palette.border, 1.0));
+                );
+                q_out.push(rect(
+                    inner.0,
+                    inner.1,
+                    inner.2,
+                    inner.3,
+                    palette.panel_bg,
+                    1.0,
+                ));
+                let seam_w = if lane.focused {
+                    (2.0 * self.scale).round().max(1.0)
+                } else {
+                    border_w
+                };
+                let seam_color = if lane.focused {
+                    palette.emphasis
+                } else {
+                    palette.border
+                };
+                match lane.edge {
+                    Some(MediaLaneEdge::Left) => {
+                        q_out.push(rect(inner.0, inner.1, seam_w, inner.3, seam_color, 1.0));
+                    }
+                    Some(MediaLaneEdge::Top) | None => {
+                        q_out.push(rect(inner.0, inner.1, inner.2, seam_w, seam_color, 1.0));
+                    }
+                }
+            }
             let Some(geometry) = media_lane_geometry_scaled(
                 lane,
                 (cw, ch),
@@ -4753,14 +4870,15 @@ impl Renderer {
                 self.scale,
             );
             if let Some(paint) = transport_paint {
-                transport_surfaces.extend(paint.shapes);
+                surfaces_out.extend(paint.shapes);
             }
-            // Each button's chip, lit while the pointer is over a button
-            // that would act, as the player's buttons are.
-            let hovered = overlay
+            // Each button's rounded pill chip, lit while the pointer is over a
+            // button that would act, as the player's buttons are.
+            let raw_hovered = overlay
                 .media_pointer
-                .and_then(|(px, py)| geometry.hit_test(px, py))
-                .filter(|hit| media_lane::media_lane_control_enabled(lane, *hit));
+                .and_then(|(px, py)| geometry.hit_test(px, py));
+            let hovered =
+                raw_hovered.filter(|hit| media_lane::media_lane_control_enabled(lane, *hit));
             for (button, hit) in geometry.chip_controls() {
                 let Some(button) = button else {
                     continue;
@@ -4776,30 +4894,163 @@ impl Renderer {
                 } else {
                     palette.divider
                 };
-                let (x, y, w, h) = geometry.chip(button);
-                lane_q.push(rect(x, y, w, h, fill, 1.0));
-            }
-            if let Some((fx, fy, fw, fh)) = lane.focused_control {
-                let line = (2.0 * self.scale).max(1.0).min(fw / 2.0).min(fh / 2.0);
-                for (x, y, w, h) in [
-                    (fx, fy, fw, line),
-                    (fx, fy + fh - line, fw, line),
-                    (fx, fy, line, fh),
-                    (fx + fw - line, fy, line, fh),
-                ] {
-                    lane_q.push(rect(x, y, w, h, palette.emphasis, 1.0));
+                let (cx, cy, cw_chip, ch_chip) = geometry.chip(button);
+                if cw_chip > 0.0 && ch_chip > 0.0 {
+                    let chip_radius = (3.0 * self.scale).min(cw_chip * 0.35).min(ch_chip * 0.35);
+                    surfaces_out.push(rounded_surface::RoundedSurface {
+                        pos: [cx, cy],
+                        size: [cw_chip, ch_chip],
+                        fill: rgba(fill, 1.0),
+                        stroke: [0.0; 4],
+                        params: [chip_radius, 0.0, 0.0, 0.0],
+                    });
+                    if hit == MediaLaneHit::Copy {
+                        let ink = if hovered == Some(hit) {
+                            palette.chip_hover_emphasis
+                        } else {
+                            palette.chip_emphasis
+                        };
+                        let size = (12.0 * self.scale).min(0.75 * cw_chip.min(ch_chip)).round();
+                        let offset = (size * 0.25).round();
+                        let left = (cx + (cw_chip - size) * 0.5).round();
+                        let top = (cy + (ch_chip - size) * 0.5).round();
+                        for pos in [[left + offset, top], [left, top + offset]] {
+                            surfaces_out.push(rounded_surface::RoundedSurface {
+                                pos,
+                                size: [size - offset; 2],
+                                fill: rgba(fill, 1.0),
+                                stroke: rgba(ink, 1.0),
+                                params: [size / 6.0, size / 9.0, 0.0, 0.0],
+                            });
+                        }
+                    }
                 }
             }
-            // A short grip in the middle of the edge that resizes the lane
-            // says it can be dragged.
+            // A muted video's sound button: draw the strike-through in the
+            // surface layer AFTER the opaque rounded chip so it stays visible.
+            if let (Some(MediaLaneSound::Muted), Some(button)) = (lane.sound, geometry.sound)
+                && geometry
+                    .transport
+                    .is_none_or(|transport| button.1 < transport.1)
+            {
+                let thick = (1.5 * self.scale).round().max(1.0);
+                let glyph = self.overlay_text_cell_width();
+                let strike_color = if hovered == Some(MediaLaneHit::Sound) {
+                    palette.chip_hover_muted
+                } else {
+                    palette.chip_muted
+                };
+                surfaces_out.push(rounded_surface::RoundedSurface {
+                    pos: [
+                        button.0 + ((button.2 - glyph) / 2.0).max(0.0).round(),
+                        button.1 + ((button.3 - thick) / 2.0).round(),
+                    ],
+                    size: [glyph.min(button.2).round(), thick],
+                    fill: rgba(strike_color, 1.0),
+                    stroke: [0.0; 4],
+                    params: [thick * 0.5, 0.0, 0.0, 0.0],
+                });
+            }
+            if let Some(focus) = lane
+                .focused_control
+                .filter(|r| geometry.transport.is_none_or(|transport| r.1 < transport.1))
+                && Some(focus) != geometry.open_outside_cta
+            {
+                let chip = geometry.chip(focus);
+                let ring = if chip.2 > 0.0 && chip.3 > 0.0 {
+                    chip
+                } else {
+                    focus
+                };
+                let line = (2.0 * self.scale)
+                    .max(1.0)
+                    .min(ring.2 / 2.0)
+                    .min(ring.3 / 2.0);
+                let ring_radius = (3.5 * self.scale).min(ring.2 * 0.35).min(ring.3 * 0.35);
+                surfaces_out.push(rounded_surface::RoundedSurface {
+                    pos: [ring.0, ring.1],
+                    size: [ring.2, ring.3],
+                    fill: [0.0; 4],
+                    stroke: rgba(palette.emphasis, 1.0),
+                    params: [ring_radius, line, 0.0, 0.0],
+                });
+            }
+            // A rounded pill grip in the middle of the edge that resizes the
+            // lane says it can be dragged, lighting up under pointer hover.
             if let Some((rx, ry, rw, rh)) = geometry.resize {
-                let (long, thick) = (32.0 * self.scale, (2.0 * self.scale).max(1.0));
+                let (long, thick) = (32.0 * self.scale, (3.0 * self.scale).round().max(2.0));
                 let grip = if rw > rh {
                     (rx + (rw - long) / 2.0, ry + (rh - thick) / 2.0, long, thick)
                 } else {
                     (rx + (rw - thick) / 2.0, ry + (rh - long) / 2.0, thick, long)
                 };
-                lane_q.push(rect(grip.0, grip.1, grip.2, grip.3, palette.divider, 1.0));
+                let grip_color = if raw_hovered == Some(MediaLaneHit::Resize) {
+                    palette.emphasis
+                } else {
+                    palette.divider
+                };
+                surfaces_out.push(rounded_surface::RoundedSurface {
+                    pos: [grip.0, grip.1],
+                    size: [grip.2, grip.3],
+                    fill: rgba(grip_color, 1.0),
+                    stroke: [0.0; 4],
+                    params: [thick * 0.5, 0.0, 0.0, 0.0],
+                });
+            }
+            if let Some((cx, cy, cw_cta, ch_cta)) = geometry.open_outside_cta {
+                let cta_fill = if hovered == Some(MediaLaneHit::OpenOutside) {
+                    media_transport::hover_fill(palette.divider, palette.label)
+                } else {
+                    palette.divider
+                };
+                let cta_radius = (6.0 * self.scale).min(cw_cta * 0.35).min(ch_cta * 0.45);
+                let (stroke, width) = if lane.focused_control == geometry.open_outside_cta {
+                    (palette.emphasis, (2.0 * self.scale).max(1.0))
+                } else {
+                    (palette.border, border_w)
+                };
+                surfaces_out.push(rounded_surface::RoundedSurface {
+                    pos: [cx, cy],
+                    size: [cw_cta, ch_cta],
+                    fill: rgba(cta_fill, 1.0),
+                    stroke: rgba(stroke, 1.0),
+                    params: [cta_radius, width, 0.0, 0.0],
+                });
+            }
+            if geometry.full
+                && lane.shows_status()
+                && let Some(text) = self.lane_texts.get(&lane.pane)
+            {
+                let icon_w = (36.0 * self.scale).round();
+                let icon_h = (44.0 * self.scale).round();
+                let status = text.status_rect(&geometry, self.metrics.line_height);
+                let icon_y = (status.1 - 8.0 * self.scale - icon_h).round();
+                if icon_y >= geometry.image_area.1 + 8.0 * self.scale
+                    && geometry.image_area.2 >= icon_w + 16.0 * self.scale
+                {
+                    let icon_x =
+                        (geometry.image_area.0 + (geometry.image_area.2 - icon_w) * 0.5).round();
+                    let icon_r = (5.0 * self.scale).round();
+                    surfaces_out.push(rounded_surface::RoundedSurface {
+                        pos: [icon_x, icon_y],
+                        size: [icon_w, icon_h],
+                        fill: rgba(palette.divider, 0.55),
+                        stroke: rgba(palette.border, 1.0),
+                        params: [icon_r, border_w, 0.0, 0.0],
+                    });
+                    let bar_h = (2.0 * self.scale).round().max(1.5);
+                    let bar_pad = (8.0 * self.scale).round();
+                    for (row, frac) in [(0.36_f32, 0.58_f32), (0.54, 0.78), (0.72, 0.66)] {
+                        let bar_w = ((icon_w - 2.0 * bar_pad) * frac).max(4.0);
+                        surfaces_out.push(rounded_surface::RoundedSurface {
+                            pos: [icon_x + bar_pad, (icon_y + icon_h * row).round()],
+                            size: [bar_w, bar_h],
+                            fill: rgba(palette.description, 0.75),
+                            stroke: [0.0; 4],
+                            params: [bar_h * 0.5, 0.0, 0.0, 0.0],
+                        });
+                    }
+                }
             }
             // A zoomed image reaches past the content, which clips it; its
             // canvas is drawn behind the part that shows. A preview's frame
@@ -4814,16 +5065,19 @@ impl Renderer {
                 let (ix, iy, iw, ih) = shown;
                 match lane.canvas {
                     MediaCanvas::Theme => {
-                        lane_q.push(rect(ix, iy, iw, ih, theme.background, 1.0));
+                        q_out.push(rect(ix, iy, iw, ih, theme.background, 1.0));
                     }
                     MediaCanvas::White => {
-                        lane_q.push(rect(ix, iy, iw, ih, Rgb::new(255, 255, 255), 1.0));
+                        q_out.push(rect(ix, iy, iw, ih, Rgb::new(255, 255, 255), 1.0));
+                    }
+                    MediaCanvas::Dark => {
+                        q_out.push(rect(ix, iy, iw, ih, media_lane::DARK_MATTE, 1.0))
                     }
                     MediaCanvas::Checker => {
-                        lane_q.push(rect(ix, iy, iw, ih, Rgb::new(0xee, 0xee, 0xee), 1.0));
+                        q_out.push(rect(ix, iy, iw, ih, Rgb::new(0xee, 0xee, 0xee), 1.0));
                         let square = (8.0 * self.scale).round().max(4.0);
                         for (sx, sy, sw, sh) in media_lane::checker_squares(shown, square) {
-                            lane_q.push(rect(sx, sy, sw, sh, Rgb::new(0xcc, 0xcc, 0xcc), 1.0));
+                            q_out.push(rect(sx, sy, sw, sh, Rgb::new(0xcc, 0xcc, 0xcc), 1.0));
                         }
                     }
                 }
@@ -4840,7 +5094,10 @@ impl Renderer {
                     width: width as f32,
                     height: height as f32,
                 });
-                lane_items.push(imgpipe::ImageItem::placement(
+                if lane.frame.is_some() && lane.play.is_some_and(MediaLanePlay::is_animation) {
+                    animation_slots.push((lane.pane, is_centered_viewer, items_out.len()));
+                }
+                items_out.push(imgpipe::ImageItem::placement(
                     [rect.0, rect.1, rect.2, rect.3],
                     pixels.clone(),
                     source,
@@ -4848,21 +5105,8 @@ impl Renderer {
                     [content.0, content.1, content.2, content.3],
                 ));
             }
-            // A muted video's sound button: its glyph struck through.
-            if let (Some(MediaLaneSound::Muted), Some(button)) = (lane.sound, geometry.sound) {
-                let thick = (1.5 * self.scale).round().max(1.0);
-                let glyph = self.overlay_text_cell_width();
-                lane_q.push(rect(
-                    button.0 + ((button.2 - glyph) / 2.0).max(0.0).round(),
-                    button.1 + ((button.3 - thick) / 2.0).round(),
-                    glyph.min(button.2).round(),
-                    thick,
-                    palette.description,
-                    1.0,
-                ));
-            }
-            // A playing video's bar: the track, the part played in the
-            // accent, and a knob where the video is.
+            // A playing video's compact bar: the track, hover preview marker,
+            // the part played in the accent, and a knob where the video is.
             if let (Some(bar), Some(track)) = (&lane.scrubber, geometry.scrubber)
                 && geometry.transport.is_none()
             {
@@ -4874,11 +5118,40 @@ impl Renderer {
                     (bar.position_ms.min(bar.duration_ms) as f64 / bar.duration_ms as f64) as f32
                 };
                 let played = (track.2 * along).round();
-                lane_q.push(rect(track.0, top, track.2, thick, palette.divider, 1.0));
-                lane_q.push(rect(track.0, top, played, thick, palette.emphasis, 1.0));
+                q_out.push(rect(track.0, top, track.2, thick, palette.divider, 1.0));
+                if bar.seekable
+                    && raw_hovered == Some(MediaLaneHit::Scrub)
+                    && let Some((px, _)) = overlay.media_pointer
+                    && let Some(hover_frac) = geometry.scrub_at(px)
+                {
+                    let hover_w = (track.2 * hover_frac as f32).round();
+                    if hover_w > played {
+                        q_out.push(rect(
+                            track.0 + played,
+                            top,
+                            hover_w - played,
+                            thick,
+                            palette.label,
+                            0.28,
+                        ));
+                    }
+                    let tick_w = (2.0 * self.scale).round().max(1.0);
+                    let tick_h = (thick * 2.4).round().max(thick + 2.0).min(track.3);
+                    let tick_x = (track.0 + hover_w - tick_w * 0.5)
+                        .clamp(track.0, track.0 + (track.2 - tick_w).max(0.0));
+                    q_out.push(rect(
+                        tick_x,
+                        track.1 + ((track.3 - tick_h) / 2.0).round(),
+                        tick_w,
+                        tick_h,
+                        palette.label,
+                        0.85,
+                    ));
+                }
+                q_out.push(rect(track.0, top, played, thick, palette.emphasis, 1.0));
                 let knob = (thick * 2.0).max(4.0);
                 let knob_height = (track.3 * 0.6).round().max(thick);
-                lane_q.push(rect(
+                q_out.push(rect(
                     media_lane::knob_left(track, played, knob),
                     track.1 + ((track.3 - knob_height) / 2.0).round(),
                     knob,
@@ -4890,10 +5163,15 @@ impl Renderer {
             // Source rows sit on the pane's background, as a terminal's do.
             if lane.mode == MediaLaneMode::Source && geometry.full {
                 let (sx, sy, sw, sh) = geometry.image_area;
-                lane_q.push(rect(sx, sy, sw, sh, theme.background, 1.0));
+                q_out.push(rect(sx, sy, sw, sh, theme.background, 1.0));
             }
             if let Some(text) = self.lane_texts.get(&lane.pane) {
-                lane_areas.extend(text.areas(
+                let sender_color = if lane.sender.unverified {
+                    palette.warning
+                } else {
+                    palette.description
+                };
+                areas_out.extend(text.areas(
                     &geometry,
                     lane.collapsed || !geometry.full,
                     lane.mode,
@@ -4901,14 +5179,37 @@ impl Renderer {
                     lane.page,
                     lane.play,
                     lane.sound,
-                    (
-                        gc(palette.label),
-                        gc(palette.description),
-                        gc(palette.emphasis),
-                    ),
+                    lane.view.is_fit(),
+                    hovered,
+                    media_lane::LaneTextColors {
+                        label: gc(palette.label),
+                        description: gc(palette.description),
+                        sender: gc(sender_color),
+                        chip_emphasis: gc(palette.chip_emphasis),
+                        chip_muted: gc(palette.chip_muted),
+                        chip_hover_emphasis: gc(palette.chip_hover_emphasis),
+                        chip_hover_muted: gc(palette.chip_hover_muted),
+                    },
                     self.overlay_text_cell_width(),
                     self.metrics.line_height,
                 ));
+            }
+            if is_centered_viewer && !is_fullscreen_viewer {
+                let reveal = overlay.motion.media_viewer;
+                reveal_surfaces(
+                    &mut viewer_bg_surfaces[viewer_bg_start..viewer_bg_backdrop_end],
+                    reveal,
+                    true,
+                );
+                reveal_surfaces(
+                    &mut viewer_bg_surfaces[viewer_bg_backdrop_end..],
+                    reveal,
+                    false,
+                );
+                reveal_quads(&mut q_out[q_start..], reveal);
+                reveal_images(&mut items_out[items_start..], reveal);
+                reveal_surfaces(&mut surfaces_out[transport_start..], reveal, false);
+                reveal_text(&mut areas_out[areas_start..], reveal);
             }
         }
         if let Some(completion) = &overlay.completion
@@ -6129,6 +6430,18 @@ impl Renderer {
                     0.0,
                 );
             }
+            for surface in settings::settings_cursor_preview_surfaces(
+                set, &layout, &palette, theme, focus, self.scale,
+            ) {
+                shape(
+                    surface.rect,
+                    surface.fill,
+                    1.0,
+                    surface.stroke,
+                    surface.width / self.scale,
+                    surface.radius / self.scale,
+                );
+            }
             if let Some(thumb) = settings::settings_scrollbar_thumb(&layout, set.rows.len()) {
                 let thumb_color = if set.hover == Some(SettingsHover::Scrollbar) {
                     self.chrome_colors.icon(theme.foreground, theme.background)
@@ -6553,7 +6866,9 @@ impl Renderer {
         for (index, label) in self.card_scene.labels.iter().enumerate() {
             let [_, _, width, height] = label.rect;
             let scale = label.scale;
-            let columns = (width / (cw * scale).max(1.0)).floor().max(1.0) as usize;
+            // Guard against IEEE-754 rounding (e.g., 5.9999995 -> 6) so exact
+            // 6-column gutter labels like "Kettle" never truncate to "Kett…".
+            let columns = (width / (cw * scale).max(1.0) + 1e-3).floor().max(1.0) as usize;
             let text = fit_single_line_label(&label.text(), columns);
             let buffer = &mut self.card_label_buffers[index];
             buffer.set_metrics(metrics);
@@ -6570,44 +6885,65 @@ impl Renderer {
             }
             buffer.shape_until_scroll(&mut self.font_system, false);
         }
-        let card_foreground = resolved_cell_foreground_cached(
-            theme.foreground,
-            theme.background,
-            CellHighlight::None,
-            (false, false),
-            cfg,
-            theme,
-            &mut self.minimum_contrast_cache,
-        );
-        let card_areas: Vec<TextArea> = self
-            .card_scene
-            .labels
-            .iter()
-            .enumerate()
-            .map(|(index, label)| {
-                let [x, y, width, height] = label.rect;
-                let ink_width =
-                    display_width(&self.card_label_texts[index]) as f32 * cw * label.scale;
-                TextArea {
-                    buffer: &self.card_label_buffers[index],
-                    left: x + ((width - ink_width) * 0.5).max(0.0),
-                    top: y + (height - metrics.line_height * label.scale).max(0.0) * 0.5,
-                    scale: label.scale,
-                    bounds: TextBounds {
-                        left: x.ceil() as i32,
-                        top: y.ceil() as i32,
-                        right: (x + width).floor() as i32,
-                        bottom: (y + height).floor() as i32,
-                    },
-                    default_color: GColor::rgb(
-                        card_foreground.r,
-                        card_foreground.g,
-                        card_foreground.b,
-                    ),
-                    custom_glyphs: &[],
-                }
-            })
-            .collect();
+        let card_areas: Vec<TextArea> = if self.card_scene.labels.is_empty() {
+            Vec::new()
+        } else {
+            let card_palette = self
+                .chrome_colors
+                .completion(theme, self.ui_accent(cfg, theme));
+            let card_primary = resolved_cell_foreground_cached(
+                card_palette.label,
+                card_palette.panel_bg,
+                CellHighlight::None,
+                (false, false),
+                cfg,
+                theme,
+                &mut self.minimum_contrast_cache,
+            );
+            let card_muted_base = if theme.foreground == theme.background {
+                theme.foreground
+            } else {
+                self.chrome_colors.muted(theme.foreground, theme.background)
+            };
+            let card_muted = resolved_cell_foreground_cached(
+                card_muted_base,
+                theme.background,
+                CellHighlight::None,
+                (false, false),
+                cfg,
+                theme,
+                &mut self.minimum_contrast_cache,
+            );
+            self.card_scene
+                .labels
+                .iter()
+                .enumerate()
+                .map(|(index, label)| {
+                    let [x, y, width, height] = label.rect;
+                    let ink_width =
+                        display_width(&self.card_label_texts[index]) as f32 * cw * label.scale;
+                    let ink = match label.color {
+                        card_scene::CardLabelColor::Primary => card_primary,
+                        card_scene::CardLabelColor::Muted => card_muted,
+                        card_scene::CardLabelColor::OnDarkScrim => Rgb::new(255, 255, 255),
+                    };
+                    TextArea {
+                        buffer: &self.card_label_buffers[index],
+                        left: x + ((width - ink_width) * 0.5).max(0.0),
+                        top: y + (height - metrics.line_height * label.scale).max(0.0) * 0.5,
+                        scale: label.scale,
+                        bounds: TextBounds {
+                            left: x.ceil() as i32,
+                            top: y.ceil() as i32,
+                            right: (x + width).floor() as i32,
+                            bottom: (y + height).floor() as i32,
+                        },
+                        default_color: GColor::rgb(ink.r, ink.g, ink.b),
+                        custom_glyphs: &[],
+                    }
+                })
+                .collect()
+        };
 
         // Skip the whole-viewport glyphon `prepare` when nothing that feeds the
         // text renderers changed this frame. `prepare` re-encodes EVERY visible
@@ -6695,6 +7031,7 @@ impl Renderer {
             self.media_receipt_title_text.hash(&mut h);
             self.media_receipt_detail_text.hash(&mut h);
             prepared_text_areas_damage_key(&lane_areas).hash(&mut h);
+            prepared_text_areas_damage_key(&viewer_areas).hash(&mut h);
             // Retained like the receipt's: a buffer keeps its address when
             // the viewer moves to another item, so hash what it shows.
             for lane in &overlay.media_lanes {
@@ -6932,6 +7269,20 @@ impl Renderer {
                 )?;
                 self.lane_labels_prepared = has_labels;
             }
+            if !viewer_areas.is_empty() || self.viewer_labels_prepared {
+                self.chrome_prepares += 1;
+                self.text_prepares += 1;
+                let has_labels = !viewer_areas.is_empty();
+                self.viewer_text_renderer.prepare(
+                    self.device.handle(),
+                    &mut self.font_system,
+                    &mut self.atlas,
+                    &self.viewport,
+                    viewer_areas,
+                    &mut self.swash,
+                )?;
+                self.viewer_labels_prepared = has_labels;
+            }
             if !confirmation_areas.is_empty() || self.confirmation_labels_prepared {
                 self.chrome_prepares += 1;
                 self.text_prepares += 1;
@@ -7119,10 +7470,10 @@ impl Renderer {
         self.card_decoration
             .upload(self.device.handle(), [sw, sh], &self.card_scene.decoration);
         self.bg_imgs
-            .prepare_frame(self.device.handle(), &bg_img_items);
+            .prepare_frame(self.device.handle(), wallpaper.as_slice());
         self.imgs.prepare_frame(self.device.handle(), &img_items);
         self.media_receipt_img
-            .prepare_frame(self.device.handle(), &media_receipt_items);
+            .prepare_frame(self.device.handle(), media_receipt_item.as_slice());
         if self.lane_img.is_none() && !lane_items.is_empty() {
             // Preview pressure cannot prevent a frame: without room a lane
             // paints its frame and text, and tries again next frame.
@@ -7135,9 +7486,19 @@ impl Renderer {
         if let Some(lanes) = &mut self.lane_img {
             lanes.prepare_frame(self.device.handle(), &lane_items);
         }
+        if self.viewer_img.is_none() && !viewer_items.is_empty() {
+            self.viewer_img = self.card_image_shared.layer_with_instance_limit(
+                self.device.handle(),
+                kettle_core::GraphicsBudget::previews(),
+                2,
+            );
+        }
+        if let Some(viewer) = &mut self.viewer_img {
+            viewer.prepare_frame(self.device.handle(), &viewer_items);
+        }
         let wallpaper_upload_complete =
             self.bg_imgs
-                .upload_retained(self.device.handle(), [sw, sh], &bg_img_items);
+                .upload_retained(self.device.handle(), [sw, sh], wallpaper.as_slice());
         opaque_wallpaper_covers_surface &= wallpaper_upload_complete;
         // Refresh the procedural starfield's per-frame uniform (just
         // resolution + the continuous `time` clock; the look is baked into the
@@ -7154,24 +7515,50 @@ impl Renderer {
             );
         }
         self.imgs.upload(self.device.handle(), [sw, sh], &img_items);
-        self.media_receipt_img
-            .upload(self.device.handle(), [sw, sh], &media_receipt_items);
+        self.media_receipt_img.upload(
+            self.device.handle(),
+            [sw, sh],
+            media_receipt_item.as_slice(),
+        );
         if let Some(lanes) = &mut self.lane_img {
             lanes.upload(self.device.handle(), [sw, sh], &lane_items);
         }
         self.lane_quads
             .upload(self.device.handle(), [sw, sh], &lane_q);
+        if let Some(viewer) = &mut self.viewer_img {
+            viewer.upload(self.device.handle(), [sw, sh], &viewer_items);
+        }
+        self.animation_slots = animation_slots;
+        self.viewer_quads
+            .upload(self.device.handle(), [sw, sh], &viewer_q);
         if let Some(viewer) = overlay.media_viewer_rect {
             quad::exclude_rect(&mut over, viewer);
         }
         self.overlay_quads
             .upload(self.device.handle(), [sw, sh], &over);
+        let mut all_rounded = Vec::with_capacity(
+            self.card_scene.surfaces.len()
+                + transport_surfaces.len()
+                + viewer_bg_surfaces.len()
+                + viewer_transport_surfaces.len()
+                + receipt_surfaces.len()
+                + settings_surfaces.len()
+                + confirmation_surfaces.len(),
+        );
+        self.card_surface_count = self.card_scene.surfaces.len() as u32;
+        all_rounded.extend_from_slice(&self.card_scene.surfaces);
         self.transport_surface_count = transport_surfaces.len() as u32;
-        transport_surfaces.extend_from_slice(&settings_surfaces);
-        self.settings_surface_count = settings_surfaces.len() as u32;
-        transport_surfaces.extend_from_slice(&confirmation_surfaces);
+        all_rounded.extend_from_slice(&transport_surfaces);
+        self.viewer_bg_surface_count = viewer_bg_surfaces.len() as u32;
+        all_rounded.extend_from_slice(&viewer_bg_surfaces);
+        self.viewer_transport_surface_count = viewer_transport_surfaces.len() as u32;
+        all_rounded.extend_from_slice(&viewer_transport_surfaces);
+        self.settings_surface_count = (receipt_surfaces.len() + settings_surfaces.len()) as u32;
+        all_rounded.extend_from_slice(&receipt_surfaces);
+        all_rounded.extend_from_slice(&settings_surfaces);
+        all_rounded.extend_from_slice(&confirmation_surfaces);
         self.rounded_surfaces
-            .upload(self.device.handle(), [sw, sh], &transport_surfaces);
+            .upload(self.device.handle(), [sw, sh], &all_rounded);
         self.toast_surfaces
             .upload(self.device.handle(), [sw, sh], &toast_surfaces);
         self.menu_surfaces

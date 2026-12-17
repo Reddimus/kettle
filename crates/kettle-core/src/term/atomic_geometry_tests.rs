@@ -7,8 +7,9 @@ use alacritty_terminal::term::Config as TermConfig;
 use alacritty_terminal::vte::ansi::Processor;
 
 use super::{
-    EventProxy, PtyGeometry, SharedTerm, TermSize, VersionedPtyGeometry, commit_local_geometry,
-    commit_local_geometry_inner, local_geometry_snapshot, stable_grid_line_id,
+    EventProxy, PromptMarks, PtyGeometry, SharedTerm, TermSize, VersionedPtyGeometry,
+    commit_local_geometry, commit_local_geometry_inner, local_geometry_snapshot,
+    stable_grid_line_id,
 };
 
 #[test]
@@ -34,7 +35,10 @@ fn widening_discards_a_prompt_partially_merged_into_the_preceding_row() {
         geometry: first,
         generation: 0,
     }));
-    let prompts = Mutex::new(VecDeque::from([prompt]));
+    let prompts = Mutex::new(PromptMarks {
+        ring: VecDeque::from([prompt]),
+        jump: None,
+    });
     commit_local_geometry_inner(
         &term,
         &geometry,
@@ -46,7 +50,7 @@ fn widening_discards_a_prompt_partially_merged_into_the_preceding_row() {
         usize::MAX,
     );
     assert!(
-        prompts.lock().unwrap().is_empty(),
+        prompts.lock().unwrap().ring.is_empty(),
         "partial row merging must not replace the prompt start with the cursor row"
     );
 }
@@ -80,7 +84,10 @@ fn transient_resize_round_trip_keeps_the_current_single_row_prompt() {
         geometry: first,
         generation: 0,
     }));
-    let prompts = Mutex::new(VecDeque::from([old_cursor]));
+    let prompts = Mutex::new(PromptMarks {
+        ring: VecDeque::from([old_cursor]),
+        jump: None,
+    });
 
     commit_local_geometry_inner(
         &term,
@@ -113,7 +120,13 @@ fn transient_resize_round_trip_keeps_the_current_single_row_prompt() {
         )
     };
     assert_eq!(
-        prompts.lock().unwrap().iter().copied().collect::<Vec<_>>(),
+        prompts
+            .lock()
+            .unwrap()
+            .ring
+            .iter()
+            .copied()
+            .collect::<Vec<_>>(),
         vec![new_cursor]
     );
 }

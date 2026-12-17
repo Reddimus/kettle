@@ -17,18 +17,16 @@ import tempfile
 SCHEMA = 1
 MAX_ARTIFACT_BYTES = 256 * 1024 * 1024
 MAX_MANIFEST_BYTES = 128 * 1024
+WINDOWS_TARGET = "x86_64-pc-windows-msvc"
 # Keys are Rust target triples except for macOS, which ships one `lipo`-merged
 # universal2 archive covering both architectures. Naming the two Apple triples
 # separately would point them at the same file, and this map requires one
 # filename per target.
-#
-# Windows was removed in 4.0.0 when the platform was retired. A client built
-# before that still asks for `x86_64-pc-windows-msvc`; the updater announces
-# the release page but offers no in-place download.
 EXPECTED_NAMES = {
     "x86_64-unknown-linux-gnu": "kettle-linux-x86_64.tar.gz",
     "aarch64-unknown-linux-gnu": "kettle-linux-aarch64.tar.gz",
     "universal-apple-darwin": "kettle-macos-universal.zip",
+    WINDOWS_TARGET: "kettle-windows-x86_64.zip",
 }
 
 
@@ -99,8 +97,12 @@ def build_manifest(
     match = re.fullmatch(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", tag)
     if not match:
         raise ValueError(f"stable tag must be vMAJOR.MINOR.PATCH, got {tag!r}")
-    if int(match.group(1)) < 4:
-        raise ValueError("the three-target manifest is valid only for v4.0.0 and later")
+    version = tuple(map(int, match.groups()))
+    if version < (4, 0, 0):
+        raise ValueError("this manifest generator supports v4.0.0 and later")
+    targets = set(EXPECTED_NAMES)
+    if version < (6, 2, 0):
+        targets.remove(WINDOWS_TARGET)
     if not re.fullmatch(
         r"[0-9]{4}-[0-9]{2}-[0-9]{2}T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]"
         r"(?:\.[0-9]{1,9})?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])", published_at
@@ -113,7 +115,7 @@ def build_manifest(
     except ValueError as error:
         raise ValueError("published-at must be an RFC 3339 timestamp within client bounds") from error
     by_target = dict(assets)
-    if len(by_target) != len(assets) or set(by_target) != set(EXPECTED_NAMES):
+    if len(by_target) != len(assets) or set(by_target) != targets:
         raise ValueError("exactly one artifact for every supported target is required")
 
     output_assets = []

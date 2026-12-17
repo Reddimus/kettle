@@ -168,6 +168,7 @@ wayland-protocols = { version = "0.32", features = ["client", "staging", "unstab
 windows = { version = "0.62", features = [
     "Win32_Storage_FileSystem",
     "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
     "Win32_UI_WindowsAndMessaging",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_System_Com",
@@ -209,8 +210,9 @@ objc2-06 = { package = "objc2", version = "0.6" }
 # titlebar background with Kettle's palette. The application icon is compiled
 # into the bundle by Xcode's asset pipeline, so runtime AppKit icon mutation is
 # deliberately not enabled here.
-objc2-app-kit = { version = "0.2", features = ["libc", "block2", "NSAccessibility", "NSApplication", "NSAppearance", "NSCell", "NSColor", "NSEvent", "NSGraphics", "NSGraphicsContext", "NSMenu", "NSMenuItem", "NSResponder", "NSRunningApplication", "NSScreen", "NSTextInputContext", "NSView", "NSWindow", "NSWorkspace"] }
-objc2-foundation = { version = "0.2", features = ["block2", "NSDictionary", "NSDistributedNotificationCenter", "NSNotification", "NSOperation", "NSString", "NSThread", "NSUserDefaults", "NSValue"] }
+objc2-app-kit = { version = "0.2", features = ["libc", "block2", "NSAccessibility", "NSApplication", "NSAppearance", "NSCell", "NSColor", "NSEvent", "NSGraphics", "NSGraphicsContext", "NSMenu", "NSMenuItem", "NSOpenPanel", "NSPanel", "NSResponder", "NSRunningApplication", "NSSavePanel", "NSScreen", "NSTextInputContext", "NSView", "NSWindow", "NSWorkspace"] }
+objc2-foundation = { version = "0.2", features = ["block2", "NSArray", "NSDictionary", "NSDistributedNotificationCenter", "NSNotification", "NSOperation", "NSString", "NSThread", "NSURL", "NSUserDefaults", "NSValue"] }
+objc2-uniform-type-identifiers = { version = "0.2", default-features = false, features = ["std", "UTType"] }
 objc2-core-foundation-03 = { package = "objc2-core-foundation", version = "0.3.2" }
 objc2-core-graphics-03 = { package = "objc2-core-graphics", version = "0.3.2" }
 objc2-foundation-03 = { package = "objc2-foundation", version = "0.3.2" }

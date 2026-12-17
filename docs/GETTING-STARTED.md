@@ -15,6 +15,9 @@ Set up Kettle, learn everyday shortcuts, and customize its appearance.
 - **macOS:** Download `kettle-macos-universal.zip`, extract it, and drag
   `kettle.app` into `~/Applications` (or `/Applications` if writable). Official
   releases are Developer ID signed and notarized.
+- **Windows 11 x64** returns in 6.2.0. Follow the
+  [PowerShell installation steps](INSTALL.md#windows-11-x64), then open
+  Kettle from the Start menu.
 
 See [INSTALL.md](INSTALL.md) for Nix packages, SHA-256 verification, and
 source builds.
@@ -37,9 +40,9 @@ and GNOME/Wayland window controls.
 
 *A window on GNOME with three tabs open.*
 
-Hold `Cmd` (macOS) or `Alt` (Linux) to show `1–9` tab badges. By default,
-closing asks for confirmation only when a foreground command is running. Use
-**Don't ask again** to disable the prompt.
+Hold `Cmd` (macOS) or `Alt` (Linux or Windows) to show `1–9` tab badges.
+By default, closing asks for confirmation only when a foreground command
+is running. Use **Don't ask again** to disable the prompt.
 
 If your shell or `-e` command exits with a non-zero code, the pane stays open
 with **"Process exited with code N"**. Press `Enter` or click **Restart** to
@@ -58,8 +61,8 @@ palette (`Ctrl+Shift+K`) for workspace tools:
   directory; drop a `NAME.config` file there and reopen the menu.
 - **Layouts (`Save Layout…` / `Open Layout…` / `--layout NAME`):** Saves open
   windows, tabs, splits, and working directories, excluding quick terminals.
-  Reopening a layout starts fresh shells in those directories without prior
-  scrollback or live processes.
+  Reopening a layout starts fresh shells in those directories. Kettle can also
+  restore [recent output](SESSION-RESTORE.md#recent-output) from the last session.
 - **SSH launcher (`Ctrl+Shift+S`):** Search configured `ssh-host` entries and
   `Host` aliases from `~/.ssh/config`, or type a target such as
   `me@db.example.com` and press `Enter` to connect. Select **Save "…" as a
@@ -108,13 +111,14 @@ font options.
 | Split top / bottom | `Ctrl+Shift+O`, or `Shift+Cmd+D` (macOS) |
 | New tab | `Ctrl+Shift+T`, or `Cmd+T` (macOS) |
 | Close pane | `Ctrl+Shift+W` |
-| Close tab | `Cmd+W` (macOS); on Linux, the tab's close button (×) or [bind close_tab](CONFIG.md#keybind-grammar) |
-| Focus pane in direction (Linux) | `Alt+Arrow` |
+| Close tab | `Cmd+W` (macOS). On Linux and Windows, use the tab's close button (×) or [bind close_tab](CONFIG.md#keybind-grammar) |
+| Focus pane in direction (Linux) | `Alt+Arrow` (also on Windows) |
 | Focus pane in direction (macOS) | `Cmd+Opt+Arrow` or `Ctrl+Cmd+Arrow` |
 | Cycle panes | `Ctrl+Shift+N` / `Ctrl+Shift+P` |
 | Resize focused split | `Shift+Arrow` (yielded to interactive TUIs when running) |
 | Next / previous tab | `Ctrl+PageDown` / `Ctrl+PageUp`, or `Shift+Cmd+]` / `Shift+Cmd+[` (macOS) |
 | Search screen + scrollback | `Ctrl+Shift+F`, or `Cmd+F` (macOS) |
+| Find Across Panes & Tabs | `Ctrl+Alt+Shift+F`, or `Cmd+Shift+F` (macOS) |
 | Settings | `Ctrl+,`, or `Cmd+,` (macOS) |
 | Command palette | `Ctrl+Shift+K`, or `Shift+Cmd+P` (macOS) |
 
@@ -130,8 +134,8 @@ characters.
 Kettle fits the initial window size to your screen. See [Configuration](CONFIG.md#keys)
 to set a different size, or press `Ctrl+Shift+X` to zoom a split temporarily.
 
-- **Focus edge pass-through:** On Linux, `Alt+Arrow` focuses the neighbor pane
-  only when one exists in that direction; otherwise the keystroke passes straight
+- On Linux and Windows, `Alt+Arrow` focuses a pane
+  in that direction if one exists. Otherwise the keystroke passes straight
   to the terminal program (such as Codex word navigation). When a pane is zoomed
   or alone, `Alt+Arrow` always reaches the app. On macOS, `Option+Arrow` stays
   free for the terminal while pane focus uses `Cmd+Opt+Arrow` or
@@ -151,14 +155,16 @@ to set a different size, or press `Ctrl+Shift+X` to zoom a split temporarily.
 
 ## 5. Search screen and scrollback
 
-Press `Ctrl+Shift+F` to open the search bar below the active pane. See
+Press `Ctrl+Shift+F` to search the active pane. Extend the search to recent
+output across this window with `Ctrl+Alt+Shift+F` (`Cmd+Shift+F` on macOS).
+Choose a result and press `Enter` to jump to it. See
 [Scrollback search](CONFIG.md#scrollback-search) for regex behavior and limits.
 
 ![The search bar under a pane of test results, with FAILED found 4 of 4 times, the current match in orange and the others in blue](images/search-bar.png)
 
 - `Enter` / `Shift+Enter` steps in the current / reverse direction; `F3` /
-  `Shift+F3` and `Cmd+G` / `Shift+Cmd+G` (`Ctrl+G` / `Ctrl+Shift+G` on Linux)
-  always step next / previous.
+  `Shift+F3` and `Cmd+G` / `Shift+Cmd+G` (`Ctrl+G` / `Ctrl+Shift+G` on Linux
+  and Windows) always step next / previous.
 - **Regex** (`Alt+R`, `Cmd+Alt+R` on macOS) switches regex vs. literal mode,
   **Case** cycles Smart / Match / Ignore, **Wrap** toggles boundary wrapping,
   **Invert** reverses default direction, and `Esc` closes the bar while keeping
@@ -187,7 +193,9 @@ kept history**, and shows a **↓ N lines** button at the bottom right
   destination for the SSH launcher.
 - **Prompt jumps or command marks are missing:** Check
   [shell integration](SHELL-INTEGRATION.md#automatic-integration). The macOS
-  system Bash 3.2 needs the [manual hook](SHELL-INTEGRATION.md#enabling-it-manually-in-your-shell).
+  system Bash 3.2 and WSL shells need the
+  [manual hook](SHELL-INTEGRATION.md#enabling-it-manually-in-your-shell).
+  For PowerShell, see [Windows integration](SHELL-INTEGRATION.md#windows-installer).
 
 - **Change text size:** Use **Settings → Appearance → Font size**, or press
   `Ctrl++` / `Ctrl+-` (`Cmd++` / `Cmd+-` on macOS).
@@ -197,4 +205,5 @@ kept history**, and shows a **↓ N lines** button at the bottom right
   `$XDG_STATE_HOME/kettle/crash/` (`~/.local/state/kettle/crash/`) or GPU
   diagnostics from `$XDG_CACHE_HOME/kettle/diagnostics/`
   (`~/.cache/kettle/diagnostics/`, which contains adapter metadata only, with no
-  terminal output).
+  terminal output). On Windows, look under `%LOCALAPPDATA%\kettle\crash\`
+  and `%LOCALAPPDATA%\kettle\diagnostics\`.

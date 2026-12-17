@@ -10,11 +10,12 @@ pub(super) struct MediaPasteReceiptPlacement {
     pub completion: Option<kettle_render::CompletionOverlay>,
     pub cell: (f32, f32),
     pub text_cell: (f32, f32),
+    pub scale: f32,
 }
 
 impl MediaPasteReceiptPlacement {
     pub(super) fn geometry(&self) -> Option<kettle_render::MediaPasteReceiptGeometry> {
-        kettle_render::notification_geometry_with_notices(
+        kettle_render::notification_geometry_with_notices_scaled(
             self.toast,
             &self.notices,
             Some(&self.receipt),
@@ -22,6 +23,7 @@ impl MediaPasteReceiptPlacement {
             self.cell,
             self.text_cell.0,
             self.text_cell.1,
+            self.scale,
         )
         .receipt
     }
@@ -57,6 +59,10 @@ impl App {
                 self.overlay_text_cell_width(ws),
                 self.overlay_text_line_height(ws),
             ),
+            scale: ws
+                .window
+                .as_ref()
+                .map_or(1.0, |window| window.scale_factor() as f32),
         }
     }
 
@@ -1403,6 +1409,9 @@ impl App {
         let now = std::time::Instant::now();
         let handled = if let Some(preview) = image_preview.filter(|_| self.cfg.paste_image_preview)
         {
+            if let Some(media) = &self.startup.media {
+                media.availability();
+            }
             ws.media_paste_receipt = Some(crate::window_state::MediaPasteReceiptState::new_image(
                 pane_id,
                 paths[0].clone(),
@@ -1474,7 +1483,10 @@ impl App {
                     original_width: *original_width,
                     original_height: *original_height,
                 },
-                true,
+                self.startup
+                    .media
+                    .as_deref()
+                    .is_some_and(kettle_media::client::WorkerClient::can_request_preview),
             ),
             crate::window_state::MediaPasteReceiptKind::Video {
                 candidate,

@@ -156,6 +156,8 @@ pub struct CardSpec {
     /// A video's length: the card shows a play glyph and the duration on
     /// its poster. `None` for anything else.
     pub duration_ms: Option<u64>,
+    /// Backdrop painted behind transparent pixels inside the poster frame.
+    pub canvas: crate::MediaCanvas,
 }
 
 /// Why a card was not registered.
@@ -177,6 +179,7 @@ struct RegisteredCard {
     poster: Option<CardPoster>,
     pending: bool,
     duration_ms: Option<u64>,
+    canvas: crate::MediaCanvas,
 }
 
 /// Owned by Pane: the cards the UI registered for it, as the renderer paints
@@ -231,6 +234,7 @@ impl InlineCards {
                 poster: spec.poster,
                 pending,
                 duration_ms: spec.duration_ms,
+                canvas: spec.canvas,
             },
         );
         Ok(())
@@ -239,6 +243,24 @@ impl InlineCards {
     /// The video length of the card under `nonce`, if it shows a video.
     pub(crate) fn duration(&self, nonce: InlineNonce) -> Option<u64> {
         self.entries.get(&nonce)?.duration_ms
+    }
+
+    /// The backdrop behind transparent pixels on the card under `nonce`.
+    pub(crate) fn canvas(&self, nonce: InlineNonce) -> crate::MediaCanvas {
+        self.entries
+            .get(&nonce)
+            .map_or(crate::MediaCanvas::Theme, |entry| entry.canvas)
+    }
+
+    /// Update the backdrop painted behind transparent poster pixels for `nonce`.
+    pub fn set_canvas(&mut self, nonce: InlineNonce, canvas: crate::MediaCanvas) -> bool {
+        match self.entries.get_mut(&nonce) {
+            Some(card) => {
+                card.canvas = canvas;
+                true
+            }
+            None => false,
+        }
     }
 
     /// Show `image` on the card under `nonce`, as its item's pixels rendered
@@ -291,6 +313,7 @@ impl InlineCards {
                 poster: None,
                 pending: true,
                 duration_ms: None,
+                canvas: crate::MediaCanvas::Theme,
             },
         );
     }
@@ -495,6 +518,7 @@ pub(crate) enum CardCell {
     Accepted,
     Neutral,
     Unknown,
+    Inactive { first: bool },
 }
 
 impl CardCell {
@@ -507,9 +531,8 @@ impl CardCell {
                     raw
                 }
             }
-            Self::Accepted => ' ',
-            Self::Neutral => ' ',
-            Self::Unknown => '\u{2b1a}',
+            Self::Accepted | Self::Neutral | Self::Inactive { first: false } => ' ',
+            Self::Unknown | Self::Inactive { first: true } => '\u{2b1a}',
         }
     }
 }
@@ -534,7 +557,26 @@ impl CardFrame {
         } else if self.known_cells.binary_search(&index).is_ok() {
             CardCell::Neutral
         } else {
-            CardCell::Unknown
+            // Group adjacent placeholders visually only. No expired registration,
+            // image or hit target survives the frame.
+            let cell = &snap.cells[index];
+            let neighbor = |i: usize| {
+                snap.cells.get(i).is_some_and(|next| {
+                    next.is_card_placeholder() && self.known_cells.binary_search(&i).is_err()
+                })
+            };
+            if cell.col > 0 && index > 0 && neighbor(index - 1) {
+                CardCell::Inactive { first: false }
+            } else if cell.col + 1 < snap.columns && neighbor(index + 1) {
+                let continues = index.checked_sub(snap.columns).is_some_and(|above| {
+                    neighbor(above)
+                        && neighbor(above + 1)
+                        && (cell.col == 0 || above == 0 || !neighbor(above - 1))
+                });
+                CardCell::Inactive { first: !continues }
+            } else {
+                CardCell::Unknown
+            }
         }
     }
 
@@ -780,6 +822,7 @@ pub(crate) mod tests {
             caption: "plot.png - raster 64x48".into(),
             poster,
             duration_ms: None,
+            canvas: crate::MediaCanvas::Theme,
         }
     }
 
@@ -1043,10 +1086,24 @@ pub(crate) mod tests {
 
     #[test]
     fn unknown_registration_leaves_all_placeholder_cells_unsuppressed() {
-        let (_, snap, _) = fixture();
-        let frame = InlineCards::default().recognize(&snap);
-        assert!(frame.blocks.is_empty());
-        assert!((0..snap.cells.len()).all(|index| !frame.suppress_cell(index)));
+        let (mut cards, term, nonce) = fixture_term(0);
+        cards.remove(nonce);
+        let mut snap = PaneSnapshot::default();
+        for collect in [true, false] {
+            snap.capture_with_card_marks(&term, collect);
+            let frame = cards.recognize(&snap);
+            assert!(frame.blocks.is_empty());
+            assert!((0..snap.cells.len()).all(|index| !frame.suppress_cell(index)));
+            let marks: Vec<_> = snap
+                .cells
+                .iter()
+                .enumerate()
+                .filter(|(_, cell)| cell.is_card_placeholder())
+                .filter(|(i, cell)| frame.cell(&snap, *i).glyph(cell.c, false) != ' ')
+                .map(|(_, cell)| (cell.line, cell.col))
+                .collect();
+            assert_eq!(marks, [(1, 5)], "one inactive marker per block");
+        }
     }
 
     #[test]
@@ -1145,7 +1202,10 @@ pub(crate) mod tests {
         assert_eq!(frame.cell(&snap, neighbor), CardCell::Neutral);
         assert!(!frame.suppress_point(&snap, 2, 9));
         let unknown = InlineCards::default().recognize(&snap);
-        assert_eq!(unknown.cell(&snap, neighbor), CardCell::Unknown);
+        assert_eq!(
+            unknown.cell(&snap, neighbor).glyph('\u{10eeee}', false),
+            '\u{2b1a}'
+        );
     }
 
     /// A card shows once in its pane: when its text is printed again, only

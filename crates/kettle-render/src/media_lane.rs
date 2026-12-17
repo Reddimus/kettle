@@ -17,34 +17,6 @@ use glyphon::{
 
 use crate::Rect4;
 
-/// Cover the window outside its viewer, after terminal and lane images.
-pub(crate) fn viewer_backdrop(viewer: Rect4, surface: (f32, f32)) -> Option<[Rect4; 4]> {
-    let (x, y, width, height) = viewer;
-    let (sw, sh) = surface;
-    let right = x + width;
-    let bottom = y + height;
-    if ![x, y, width, height, sw, sh, right, bottom]
-        .into_iter()
-        .all(f32::is_finite)
-        || x < 0.0
-        || y < 0.0
-        || width <= 0.0
-        || height <= 0.0
-        || sw <= 0.0
-        || sh <= 0.0
-        || right > sw
-        || bottom > sh
-    {
-        return None;
-    }
-    Some([
-        (0.0, 0.0, sw, y),
-        (0.0, y, x, height),
-        (right, y, sw - right, height),
-        (0.0, bottom, sw, sh - bottom),
-    ])
-}
-
 /// What shows behind the image's transparent pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MediaCanvas {
@@ -52,9 +24,13 @@ pub enum MediaCanvas {
     Theme,
     /// White, as SVG documents expect.
     White,
+    /// A dark matte for light strokes.
+    Dark,
     /// A checkerboard, so a raster's transparency shows as such.
     Checker,
 }
+
+pub(crate) const DARK_MATTE: kettle_config::Rgb = kettle_config::Rgb::new(24, 28, 36);
 
 /// What a lane's content area shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -94,14 +70,20 @@ pub struct MediaLaneTile {
     pub coverage: (f64, f64, f64, f64),
 }
 
-/// The play button a video's lane offers: play while the poster or a paused
-/// frame shows, pause while the video plays, and stop while a silent
-/// preview is made or plays.
+/// The available action for video playback, silent previews or animated images.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MediaLanePlay {
     Play,
     Pause,
     Stop,
+    PlayAnimation,
+    PauseAnimation,
+}
+
+impl MediaLanePlay {
+    pub fn is_animation(self) -> bool {
+        matches!(self, Self::PlayAnimation | Self::PauseAnimation)
+    }
 }
 
 /// The sound button a video's lane offers once its sound can play: the
@@ -159,6 +141,8 @@ impl std::fmt::Debug for MediaLaneTile {
 pub struct MediaLanePanel {
     /// A centered viewer's header action, localized; lanes use collapse.
     pub pin_label: Option<String>,
+    /// Whether this pinned lane currently holds keyboard focus.
+    pub focused: bool,
     pub focused_control: Option<Rect4>,
     /// The pane the lane belongs to, which keys its retained text.
     pub pane: u64,
@@ -191,6 +175,9 @@ pub struct MediaLanePanel {
     /// Whether the header offers to open the item in the image viewer or
     /// video player this platform permits.
     pub open_outside: bool,
+    /// Explicit localized action label shown inside the fallback viewer body
+    /// when `open_outside` is enabled and no pixels are drawn.
+    pub open_outside_label: Option<String>,
     /// Rendered or source.
     pub mode: MediaLaneMode,
     /// The item's source rows in view, when it is text the lane still holds:
@@ -223,6 +210,15 @@ pub struct MediaLanePanel {
     pub scrubber: Option<MediaLaneScrubber>,
 }
 
+impl MediaLanePanel {
+    pub(crate) fn shows_status(&self) -> bool {
+        self.mode == MediaLaneMode::Rendered
+            && self.image.is_none()
+            && self.frame.is_none()
+            && !self.status.is_empty()
+    }
+}
+
 /// Who sent an item, in the UI language, with where the sending program's
 /// path and its signer sit in that line: the path is what gets shortened, and
 /// the signer is kept whole.
@@ -233,6 +229,8 @@ pub struct MediaLaneSender {
     pub program: Option<std::ops::Range<usize>>,
     /// The byte range of who signed the program, when it names them.
     pub signer: Option<std::ops::Range<usize>>,
+    /// True when provenance is unverified and should render with warning contrast.
+    pub unverified: bool,
 }
 
 impl MediaLaneSender {
@@ -305,6 +303,8 @@ pub struct MediaLaneGeometry {
     /// buttons' taller pointer targets. The detail line's is empty without
     /// page buttons.
     pub chip_lines: [(f32, f32); 2],
+    /// Display scale recorded for visual chip inset computation.
+    pub(crate) scale: f32,
     pub pinning: bool,
     /// The lane.
     pub rect: Rect4,
@@ -379,6 +379,8 @@ pub struct MediaLaneGeometry {
     pub tile: Option<Rect4>,
     /// How many source rows fit the content area, in source mode.
     pub source_rows: usize,
+    /// Centered file action when the viewer has no pixels to show.
+    pub open_outside_cta: Option<Rect4>,
 }
 
 /// What a pointer press at a point in a lane means.
@@ -498,7 +500,11 @@ impl MediaLaneGeometry {
             Some(MediaLaneHit::ZoomIn)
         } else if self.zoom_out.is_some_and(|rect| contains(rect, x, y)) {
             Some(MediaLaneHit::ZoomOut)
-        } else if self.open_outside.is_some_and(|rect| contains(rect, x, y)) {
+        } else if self.open_outside.is_some_and(|rect| contains(rect, x, y))
+            || self
+                .open_outside_cta
+                .is_some_and(|rect| contains(rect, x, y))
+        {
             Some(MediaLaneHit::OpenOutside)
         } else if self.previous.is_some_and(|rect| contains(rect, x, y)) {
             Some(MediaLaneHit::Previous)
@@ -548,10 +554,16 @@ impl MediaLaneGeometry {
 }
 
 impl MediaLaneGeometry {
-    /// The chip drawn behind `button`'s glyph: the line its row's text is
-    /// drawn on (the one through the button's middle), across the button,
-    /// which as a pointer target may reach above and below it.
+    /// The visual chip drawn behind `button`'s glyph: the line its row's text
+    /// is drawn on, inset horizontally so adjacent chips stay visually distinct
+    /// while their hit targets remain contiguous.
     pub(crate) fn chip(&self, button: Rect4) -> Rect4 {
+        let inset = if button.2 >= 10.0 * self.scale {
+            (2.0 * self.scale).round().max(1.0)
+        } else {
+            0.0
+        };
+        let (x, w) = (button.0 + inset, (button.2 - 2.0 * inset).max(0.0));
         self.chip_lines
             .into_iter()
             .find(|&(top, height)| {
@@ -561,14 +573,9 @@ impl MediaLaneGeometry {
             .map_or_else(
                 || {
                     let height = self.chip_lines[0].1.min(button.3).max(0.0);
-                    (
-                        button.0,
-                        button.1 + (button.3 - height) / 2.0,
-                        button.2,
-                        height,
-                    )
+                    (x, button.1 + (button.3 - height) / 2.0, w, height)
                 },
-                |(top, height)| (button.0, top, button.2, height),
+                |(top, height)| (x, top, w, height),
             )
     }
 }
@@ -591,6 +598,10 @@ fn grow_row(spare: &mut f32, line: f32, target: f32) -> f32 {
 /// The padding inside a lane's edge, from the overlay text's column width.
 fn lane_pad(text_column: f32) -> f32 {
     (text_column * 0.75).round().max(4.0)
+}
+
+fn status_gap(line_height: f32, scale: f32) -> f32 {
+    (line_height * 0.75).max(8.0 * scale)
 }
 
 /// Whether `hit` does anything on `lane` now: browsing past either end of
@@ -658,7 +669,7 @@ pub fn media_lane_geometry_scaled(
         return None;
     }
     let rect = lane.rect;
-    let pad = lane_pad(tw);
+    let base_pad = lane_pad(tw);
     let min_target = MIN_CONTROL_TARGET * scale;
     // A lane needs the room it always has: buttons three columns wide and
     // rows a line of text high. Where it has more, its buttons become full
@@ -668,30 +679,63 @@ pub fn media_lane_geometry_scaled(
         (crate::display_width(label).min(16) as f32 + 2.0).max(3.0) * tw
     });
     let header_width =
-        |button: f32, toggle: f32| button + toggle + MIN_TITLE_COLUMNS * tw + 2.0 * pad;
-    if rect.2 < header_width(3.0 * tw, narrow_toggle) || rect.3 < lh {
+        |button: f32, toggle: f32, p: f32| button + toggle + MIN_TITLE_COLUMNS * tw + 2.0 * p;
+    if rect.2 < header_width(3.0 * tw, narrow_toggle, base_pad) || rect.3 < lh {
         return None;
     }
     let (button, toggle_width) = {
         let wide = ((3.0 * tw).max(min_target), narrow_toggle.max(min_target));
-        if rect.2 >= header_width(wide.0, wide.1) {
+        if rect.2 >= header_width(wide.0, wide.1, base_pad) {
             wide
         } else {
             (3.0 * tw, narrow_toggle)
         }
     };
+    let page = lane.page.filter(|&(_, count)| count > 1);
+    let page_counter_width =
+        page.map(|page| (media_lane_counter(page).chars().count() as f32 + 1.0) * tw);
+    let seekable = lane.scrubber.as_ref().is_some_and(|bar| bar.seekable);
+    let clock_width = lane.scrubber.as_ref().map_or(12.0, |bar| {
+        // Reserve both timestamps at their longest so seeking cannot move the track.
+        let digits = crate::duration_label(bar.duration_ms).len();
+        (crate::display_width(&bar.label).max(2 * digits + 3) + 1) as f32
+    }) * tw;
+    // Extra padding must leave room for the page controls and pinned timeline.
+    let viewer_pad = (tw * 1.25).round().max(10.0 * scale);
+    let mut wide = header_width(button, toggle_width, viewer_pad);
+    let mut tall = 5.0 * lh + 4.0 * viewer_pad;
+    if let Some(counter) = page_counter_width {
+        wide = wide.max(2.0 * button + counter + MIN_TITLE_COLUMNS * tw + 3.0 * viewer_pad);
+    }
+    if seekable && lane.pin_label.is_none() {
+        wide = wide.max(clock_width + MIN_SCRUBBER_COLUMNS * tw + 3.0 * viewer_pad);
+        tall += min_target.max(lh) + viewer_pad;
+    }
+    let pad = if !lane.collapsed && rect.3 >= tall && rect.2 >= wide {
+        viewer_pad
+    } else {
+        base_pad
+    };
     // Header, detail, sender, a line of image and the hint, with padding
     // above, between the header block and the image, and below.
     let least = 5.0 * lh + 4.0 * pad;
     let full = !lane.collapsed && rect.3 >= least;
-    let left = rect.0 + pad;
+    // A side-pinned lane's seam and resize grip live along its left edge;
+    // give its text a small extra inset when room permits so labels stay clear.
+    let left_extra = if full
+        && lane.edge == Some(MediaLaneEdge::Left)
+        && pad == viewer_pad
+        && rect.2 >= wide + (4.0 * scale).round()
+    {
+        (4.0 * scale).round()
+    } else {
+        0.0
+    };
+    let left = rect.0 + pad + left_extra;
     let right = rect.0 + rect.2 - pad;
     // Height past the least goes to the header's row, then to a gallery's
     // detail line, up to a full target each.
     let mut spare = if full { rect.3 - least } else { 0.0 };
-    let page = lane.page.filter(|&(_, count)| count > 1);
-    let page_counter_width =
-        page.map(|page| (media_lane_counter(page).chars().count() as f32 + 1.0) * tw);
     // A gallery's page before, its counter and the page after end the detail
     // line, when the detail keeps its few columns beside them.
     let page_start = page_counter_width
@@ -743,13 +787,55 @@ pub fn media_lane_geometry_scaled(
         };
         (x, header_y - up, width, row + up + down)
     };
+    let video = lane.play.is_some_and(|action| !action.is_animation())
+        && lane.mode == MediaLaneMode::Rendered;
+    let detail_y = header_y + row;
+    let detail_row = if full && page_start.is_some() {
+        grow_row(&mut spare, lh, min_target)
+    } else {
+        lh
+    };
+    let sender = (left, detail_y + detail_row, right - left, lh);
+    let hint = (left, rect.1 + rect.3 - pad - lh, right - left, lh);
+    let area_top = sender.1 + lh + pad;
+    let mut area_bottom = hint.1 - pad;
+    let target = (44.0 * scale).max(2.0 * lh);
+    let seek_height = (24.0 * scale).max(lh);
+    let time_scale = (14.0 * scale / (lh / 1.25)).max(1.0);
+    let label_width = clock_width * time_scale;
+    let label_height = lh * time_scale;
+    let separate_time = right - left < 4.0 * target + label_width + 2.0 * pad;
+    let time_row_height = if separate_time {
+        label_height + pad
+    } else {
+        0.0
+    };
+    let transport_height = time_row_height + seek_height + target;
+    let transport_buttons = 3.0 * target;
+    let content_width = ((right).floor() - left.ceil()).max(0.0);
+    let transport = full
+        && video
+        && lane.pin_label.is_some()
+        && area_bottom - transport_height - pad >= area_top + lh
+        && right - left >= transport_buttons;
+    let transport_hosts_controls = transport
+        && content_width >= transport_buttons
+        && (lane.frame.is_some() || lane.image.is_some());
     // Controls take the header from the right, close first; each one past
     // collapse appears only while the title keeps its few columns, in order
     // of need: a video's play, its sound, reload, the mode, the canvas, browsing,
-    // copy, fit, zoom in, zoom out, open outside, then the counter. One that
-    // does not fit leaves the rest to try.
-    let title_floor = left + MIN_TITLE_COLUMNS * tw + pad;
-    let mut edge = right;
+    // copy, fit, zoom in, zoom out, open outside, then the counter. When the
+    // bottom video transport bar owns playback buttons, keep them out of the
+    // header so no invisible gap sits beside Pin.
+    // A pinned lane can widen its body padding without losing header buttons.
+    // Give the title the same inset only while its minimum width still fits.
+    let header_pad = if lane.pin_label.is_some() {
+        pad
+    } else {
+        base_pad
+    };
+    let title_floor = rect.0 + MIN_TITLE_COLUMNS * tw + 2.0 * header_pad;
+    let mut edge = rect.0 + rect.2 - header_pad;
     let mut take = |width: f32, always: bool| {
         (always || edge - width >= title_floor).then(|| {
             edge -= width;
@@ -758,27 +844,27 @@ pub fn media_lane_geometry_scaled(
     };
     let close = take(button, true).unwrap_or_default();
     let toggle = take(toggle_width, true).unwrap_or_default();
-    let play = if lane.play.is_some() {
+    let play = if lane.play.is_some() && !transport_hosts_controls {
         take(button, false)
     } else {
         None
     };
-    let video = lane.play.is_some() && lane.mode == MediaLaneMode::Rendered;
-    let fullscreen = if video && lane.pin_label.is_some() {
+    let fullscreen = if video && lane.pin_label.is_some() && !transport_hosts_controls {
         take(button, false)
     } else {
         None
     };
-    let theater = if video && lane.pin_label.is_some() {
+    let theater = if video && lane.pin_label.is_some() && !transport_hosts_controls {
         take(button, false)
     } else {
         None
     };
-    let sound = if lane.sound.is_some() {
-        take(button, false)
-    } else {
-        None
-    };
+    let sound =
+        if lane.sound.is_some() && !(transport_hosts_controls && content_width >= 4.0 * target) {
+            take(button, false)
+        } else {
+            None
+        };
     let reload = if lane.reload {
         take(button, false)
     } else {
@@ -807,12 +893,7 @@ pub fn media_lane_geometry_scaled(
         (None, None)
     };
     let copy = if lane.copy { take(button, false) } else { None };
-    // Zooming is for a rendered image the lane shows, not a preview's frame.
-    let zooms = full
-        && lane.mode == MediaLaneMode::Rendered
-        && lane.image.is_some()
-        && lane.frame.is_none()
-        && !video;
+    let zooms = full && lane.mode == MediaLaneMode::Rendered && lane.image.is_some() && !video;
     let mut zoom_control = || if zooms { take(button, false) } else { None };
     let zoom_fit = zoom_control();
     let zoom_in = zoom_control();
@@ -822,15 +903,28 @@ pub fn media_lane_geometry_scaled(
     } else {
         None
     };
-    let counter_width = (media_lane_counter(lane.position).chars().count() as f32 + 1.0) * tw;
-    let counter = take(counter_width, false).map_or((edge, text_y, 0.0, lh), |(x, _, width, _)| {
-        (x, text_y, width, lh)
+    let counter = if lane.position.1 > 1 {
+        let counter_width = (media_lane_counter(lane.position).chars().count() as f32 + 1.0) * tw;
+        take(counter_width, false).map_or((edge, text_y, 0.0, lh), |(x, _, width, _)| {
+            (x, text_y, width, lh)
+        })
+    } else {
+        (edge, text_y, 0.0, lh)
+    };
+    let title_end = edge - header_pad;
+    let title_left = (title_end - MIN_TITLE_COLUMNS * tw)
+        .max(rect.0 + header_pad)
+        .min(left);
+    let title = (title_left, text_y, (title_end - title_left).max(0.0), lh);
+    let resize = lane.edge.map(|edge| match edge {
+        MediaLaneEdge::Top => (rect.0, rect.1, rect.2, pad),
+        MediaLaneEdge::Left => (rect.0, rect.1, pad.min(title_left - rect.0), rect.3),
     });
-    let title = (left, text_y, (edge - pad - left).max(0.0), lh);
     let empty = (left, header_y, 0.0, 0.0);
     if !full {
         return Some(MediaLaneGeometry {
             chip_lines: [(text_y, lh), (0.0, 0.0)],
+            scale,
             pinning: lane.pin_label.is_some(),
             rect,
             title,
@@ -856,12 +950,7 @@ pub fn media_lane_geometry_scaled(
             zoom_out,
             zoom_in,
             zoom_fit,
-            // An expanded lane too short for its rows still resizes by its
-            // edge, which its centered header leaves clear.
-            resize: lane.edge.map(|edge| match edge {
-                MediaLaneEdge::Top => (rect.0, rect.1, rect.2, pad),
-                MediaLaneEdge::Left => (rect.0, rect.1, pad, rect.3),
-            }),
+            resize,
             toggle,
             close,
             full,
@@ -877,14 +966,12 @@ pub fn media_lane_geometry_scaled(
             image: None,
             tile: None,
             source_rows: 0,
+            open_outside_cta: None,
         });
     }
-    let detail_y = header_y + row;
     let mut detail = (left, detail_y, right - left, lh);
-    let mut detail_row = lh;
     let (mut page_previous, mut page_counter, mut page_next) = (None, None, None);
     if let (Some(start), Some(counter)) = (page_start, page_counter_width) {
-        detail_row = grow_row(&mut spare, lh, min_target);
         detail.1 = detail_y + (detail_row - lh) / 2.0;
         // The page buttons start below what the header reached into and
         // reach down into the sender line, which holds only text, to a full
@@ -899,46 +986,16 @@ pub fn media_lane_geometry_scaled(
         page_next = Some((start + button + counter, top, button, tall));
         detail.2 = start - pad - left;
     }
-    let sender = (left, detail_y + detail_row, right - left, lh);
-    let hint = (left, rect.1 + rect.3 - pad - lh, right - left, lh);
-    let area_top = sender.1 + lh + pad;
     // A playing video's bar takes a line above the hint, its time at the
     // end, when the picture keeps a line of its own above it and the bar
     // keeps a few columns beside its time.
     let (mut scrubber, mut scrub_label) = (None, None);
-    let mut area_bottom = hint.1 - pad;
-    let target = (44.0 * scale).max(2.0 * lh);
-    let seek_height = (24.0 * scale).max(lh);
-    let time_scale = (14.0 * scale / (lh / 1.25)).max(1.0);
-    let label_width = lane.scrubber.as_ref().map_or(12.0, |bar| {
-        let elapsed = crate::duration_label(bar.position_ms.min(bar.duration_ms));
-        let duration = crate::duration_label(bar.duration_ms);
-        (crate::display_width(&bar.label) + duration.len().saturating_sub(elapsed.len()) + 1) as f32
-    }) * tw
-        * time_scale;
-    let label_height = lh * time_scale;
-    let separate_time = right - left < 4.0 * target + label_width + 2.0 * pad;
-    let time_row_height = if separate_time {
-        label_height + pad
-    } else {
-        0.0
-    };
-    let transport_height = time_row_height + seek_height + target;
-    let transport_buttons = 3.0 * target;
-    let transport = video
-        && lane.pin_label.is_some()
-        && area_bottom - transport_height - pad >= area_top + lh
-        && right - left >= transport_buttons;
     if transport {
         area_bottom -= transport_height + pad;
     }
-    if lane.scrubber.as_ref().is_some_and(|bar| bar.seekable)
-        && !transport
-        && area_bottom - lh - pad >= area_top + lh
-    {
+    if seekable && !transport && area_bottom - lh - pad >= area_top + lh {
         let row = hint.1 - pad - lh;
-        let label = label_width / time_scale;
-        let label_left = right - label;
+        let label_left = right - clock_width;
         if label_left - pad - left >= MIN_SCRUBBER_COLUMNS * tw {
             scrub_label = Some((label_left, row, right - label_left, lh));
             scrubber = Some((left, row, label_left - pad - left, lh));
@@ -952,7 +1009,7 @@ pub fn media_lane_geometry_scaled(
         (area_bottom - area_top).max(0.0),
     );
     let content = whole_pixels(image_area);
-    // A preview's frame takes the place the item's pixels would, unzoomed.
+    // Use the poster's size even when an animation sheet holds smaller frames.
     let (fit, source_rows) = match (lane.mode, &lane.frame) {
         (MediaLaneMode::Rendered, Some(frame)) => (fit_size(frame.size, content, video), 0),
         (MediaLaneMode::Rendered, None) => (
@@ -963,9 +1020,10 @@ pub fn media_lane_geometry_scaled(
         ),
         (MediaLaneMode::Source, _) => (None, (image_area.3 / lh).floor() as usize),
     };
-    let image = match (&lane.frame, video) {
-        (Some(_), _) | (_, true) => fit,
-        (None, false) => fit.and_then(|fit| lane.view.place(fit, content)),
+    let image = if video {
+        fit
+    } else {
+        fit.and_then(|fit| lane.view.place(fit, content))
     };
     let mut geometry = MediaLaneGeometry {
         chip_lines: [
@@ -976,6 +1034,7 @@ pub fn media_lane_geometry_scaled(
                 (0.0, 0.0)
             },
         ],
+        scale,
         pinning: lane.pin_label.is_some(),
         rect,
         title,
@@ -1001,12 +1060,7 @@ pub fn media_lane_geometry_scaled(
         zoom_out,
         zoom_in,
         zoom_fit,
-        // The padding along the edge that borders the terminal: nothing
-        // else in the lane reaches into it.
-        resize: lane.edge.map(|edge| match edge {
-            MediaLaneEdge::Top => (rect.0, rect.1, rect.2, pad),
-            MediaLaneEdge::Left => (rect.0, rect.1, pad, rect.3),
-        }),
+        resize,
         toggle,
         close,
         full,
@@ -1022,6 +1076,29 @@ pub fn media_lane_geometry_scaled(
         image,
         tile: None,
         source_rows,
+        open_outside_cta: if lane.shows_status()
+            && lane.open_outside
+            && image_area.3 >= 4.0 * lh + 2.0 * pad
+            && let Some(label) = lane
+                .open_outside_label
+                .as_deref()
+                .filter(|label| !label.is_empty())
+        {
+            let cta_w = ((crate::display_width(label) + 5) as f32 * tw)
+                .min((image_area.2 - 2.0 * pad).max(0.0))
+                .max(min_target.min(image_area.2));
+            let cta_h = min_target.max((lh + 10.0 * scale).round());
+            let cta_x = image_area.0 + ((image_area.2 - cta_w) / 2.0).max(0.0).round();
+            let columns = (image_area.2 / tw).floor() as usize;
+            let rows = crate::confirm::wrap(&lane.status, columns).len();
+            let above = rows as f32 * lh + status_gap(lh, scale);
+            let spare = image_area.3 - above - cta_h;
+            let cta_y = (image_area.1 + above + spare * 0.5).ceil();
+            (cta_w >= min_target && spare >= 0.0 && cta_y + cta_h <= image_area.1 + image_area.3)
+                .then_some((cta_x, cta_y, cta_w, cta_h))
+        } else {
+            None
+        },
     };
     if transport && let Some(picture) = geometry.image {
         // Use the player's width, including a portrait picture's letterboxing.
@@ -1185,11 +1262,12 @@ pub(crate) struct LaneText {
     page_counter: TextBuffer,
     scrub_label: TextBuffer,
     /// Previous, next, open outside, collapse, expand, close, show source,
-    /// show rendered, canvas, copy, reload, zoom out, zoom in, fit, a
-    /// gallery's page before and after, and a video's play, stop, pause and
-    /// sound.
-    controls: [TextBuffer; 22],
+    /// show rendered, canvas, reload, zoom out, zoom in, fit, a gallery's page
+    /// before and after, play, stop, pause, sound, theater and fullscreen.
+    controls: [TextBuffer; 21],
     pin_label: Option<String>,
+    open_outside_cta: TextBuffer,
+    open_outside_cta_label: Option<String>,
     /// What each line buffer was last shaped with; `None` until it is, or
     /// once a font change means it must be again.
     shaped: [Option<String>; 8],
@@ -1235,10 +1313,9 @@ impl LaneText {
                 control(font_system, "▾"),
                 control(font_system, "▴"),
                 control(font_system, "×"),
-                control(font_system, "≡"),
-                control(font_system, "▣"),
-                control(font_system, "●"),
-                control(font_system, "⧉"),
+                control(font_system, "{}"),
+                control(font_system, "◧"),
+                control(font_system, "◐"),
                 control(font_system, "↻"),
                 control(font_system, "−"),
                 control(font_system, "+"),
@@ -1253,6 +1330,8 @@ impl LaneText {
                 control(font_system, "F"),
             ],
             pin_label: None,
+            open_outside_cta: line(font_system),
+            open_outside_cta_label: None,
             shaped: Default::default(),
             rows: Vec::new(),
             rows_shaped: Vec::new(),
@@ -1262,8 +1341,13 @@ impl LaneText {
     /// What each line and source row was last shaped with, for the
     /// renderer's text damage key: buffers keep their addresses when the
     /// lane changes item.
-    pub(crate) fn shaped(&self) -> (&[Option<String>; 8], &[String], Option<&str>) {
-        (&self.shaped, &self.rows_shaped, self.pin_label.as_deref())
+    pub(crate) fn shaped(&self) -> ShapedLaneKey<'_> {
+        (
+            &self.shaped,
+            &self.rows_shaped,
+            self.pin_label.as_deref(),
+            self.open_outside_cta_label.as_deref(),
+        )
     }
 
     /// Reshape every line on the next fill, after the font family or the
@@ -1271,13 +1355,13 @@ impl LaneText {
     pub(crate) fn invalidate(&mut self) {
         self.shaped = Default::default();
         self.pin_label = None;
+        self.open_outside_cta_label = None;
         self.rows.clear();
         self.rows_shaped.clear();
     }
 
     /// Shape what `lane` shows into its rectangles; `glyph_width` is the
-    /// overlay text's column width, which fits the sender line. A lane
-    /// showing only its header leaves the other lines empty.
+    /// overlay text's column width. A header alone leaves the other lines empty.
     pub(crate) fn shape(
         &mut self,
         font_system: &mut FontSystem,
@@ -1287,27 +1371,36 @@ impl LaneText {
         geometry: &MediaLaneGeometry,
         glyph_width: f32,
     ) {
-        let counter = media_lane_counter(lane.position);
+        let counter = if lane.position.1 > 1 {
+            media_lane_counter(lane.position)
+        } else {
+            String::new()
+        };
         let page_counter = match (lane.page, geometry.page_counter) {
             (Some(page), Some(_)) => media_lane_counter(page),
             _ => String::new(),
         };
-        let full = |text: &'_ str| {
-            if geometry.full {
-                text.to_owned()
-            } else {
-                String::new()
-            }
-        };
-        let status = if lane.image.is_some() || lane.frame.is_some() {
-            String::new()
+        let columns = |rect: Rect4| (rect.2 / glyph_width.max(1.0)).floor() as usize;
+        let title = crate::middle_ellipsis(&lane.title, columns(geometry.title));
+        let sender = lane.sender.fitted(columns(geometry.sender));
+        let status = if geometry.full && lane.shows_status() {
+            lane.status.as_str()
         } else {
-            full(&lane.status)
+            ""
         };
-        let columns = (geometry.sender.2 / glyph_width.max(1.0)).floor() as usize;
-        let sender = full(&lane.sender.fitted(columns));
-        let detail = full(&lane.detail);
-        let hint = full(lane.notice.as_deref().unwrap_or(&lane.hint));
+        // Never leave half a dimension or duration beside the page buttons.
+        let room = columns(geometry.detail);
+        let mut detail = lane.detail.as_str();
+        while let Some((shorter, _)) = detail.rsplit_once(" · ")
+            && crate::display_width(detail) > room
+        {
+            detail = shorter;
+        }
+        let detail = crate::fit_single_line_label(detail, room);
+        let hint = crate::fit_single_line_label(
+            lane.notice.as_deref().unwrap_or(&lane.hint),
+            columns(geometry.hint),
+        );
         // The source rows in view, in source mode; none otherwise.
         let rows: &[String] = match (&lane.source, lane.mode, geometry.full) {
             (Some(source), MediaLaneMode::Source, true) => {
@@ -1349,11 +1442,11 @@ impl LaneText {
         };
         let scrub_rect = geometry.scrub_label.unwrap_or_default();
         let lines: [(&mut TextBuffer, &str, Rect4, bool); 8] = [
-            (&mut self.title, &lane.title, geometry.title, true),
+            (&mut self.title, &title, geometry.title, true),
             (&mut self.detail, &detail, geometry.detail, false),
             (&mut self.counter, &counter, geometry.counter, false),
             (&mut self.hint, &hint, geometry.hint, false),
-            (&mut self.status, &status, geometry.image_area, false),
+            (&mut self.status, status, geometry.image_area, false),
             (&mut self.sender, &sender, geometry.sender, false),
             (&mut self.page_counter, &page_counter, page_rect, false),
             (&mut self.scrub_label, &scrub_label, scrub_rect, false),
@@ -1391,12 +1484,44 @@ impl LaneText {
             buffer.set_metrics(metrics);
             buffer.shape_until_scroll(font_system, false);
         }
+        let cta_text = geometry
+            .open_outside_cta
+            .and(lane.open_outside_label.as_deref())
+            .filter(|label| !label.is_empty())
+            .map(|label| format!("↗ {label}"))
+            .unwrap_or_default();
+        let cta_rect = geometry.open_outside_cta.unwrap_or_default();
+        self.open_outside_cta.set_metrics(metrics);
+        self.open_outside_cta
+            .set_size(Some(cta_rect.2), Some(cta_rect.3));
+        if self.open_outside_cta_label.as_deref() != Some(cta_text.as_str()) {
+            self.open_outside_cta.set_text(
+                &cta_text,
+                &Attrs::new()
+                    .family(Family::Name(family))
+                    .weight(Weight::BOLD),
+                Shaping::Advanced,
+                None,
+            );
+            self.open_outside_cta_label = Some(cta_text);
+        }
+        self.open_outside_cta.shape_until_scroll(font_system, false);
     }
 
-    /// The text areas to paint, in `label`, `description` and `emphasis`
-    /// colors. Control glyphs are centered in their cells by `glyph_width`;
-    /// disabled shelf and page controls at the first or last item, and the
-    /// sound button while muted, are in the description color.
+    pub(crate) fn status_rect(&self, geometry: &MediaLaneGeometry, line_height: f32) -> Rect4 {
+        let (x, y, w, h) = geometry.image_area;
+        let height = self.status.layout_runs().count() as f32 * line_height;
+        if let Some(cta) = geometry.open_outside_cta {
+            let bottom = (cta.1 - status_gap(line_height, geometry.scale)).max(y);
+            let top = (bottom - height).max(y);
+            (x, top, w, bottom - top)
+        } else {
+            (x, y + ((h - height) / 2.0).max(0.0), w, height.min(h))
+        }
+    }
+
+    /// The text areas to paint, using WCAG-checked colors for panel text,
+    /// sender provenance, and toolbar button chips.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn areas<'a>(
         &'a self,
@@ -1407,11 +1532,21 @@ impl LaneText {
         page: Option<(usize, usize)>,
         play: Option<MediaLanePlay>,
         sound: Option<MediaLaneSound>,
-        colors: (GColor, GColor, GColor),
+        is_fit: bool,
+        hovered: Option<MediaLaneHit>,
+        colors: LaneTextColors,
         glyph_width: f32,
         line_height: f32,
     ) -> Vec<TextArea<'a>> {
-        let (label, description, emphasis) = colors;
+        let LaneTextColors {
+            label,
+            description,
+            sender,
+            chip_emphasis,
+            chip_muted,
+            chip_hover_emphasis,
+            chip_hover_muted,
+        } = colors;
         let area = |buffer: &'a TextBuffer, rect: Rect4, color: GColor| TextArea {
             buffer,
             left: rect.0,
@@ -1428,7 +1563,7 @@ impl LaneText {
         if geometry.full {
             areas.extend([
                 area(&self.detail, geometry.detail, description),
-                area(&self.sender, geometry.sender, description),
+                area(&self.sender, geometry.sender, sender),
                 area(&self.hint, geometry.hint, description),
             ]);
         }
@@ -1452,17 +1587,38 @@ impl LaneText {
             .as_deref()
             .is_some_and(|status| !status.is_empty())
         {
-            let (x, y, w, h) = geometry.image_area;
+            let rect = self.status_rect(geometry, line_height);
             let text_width = self
                 .status
                 .layout_runs()
                 .map(|run| run.line_w)
                 .fold(0.0, f32::max);
-            let text_height = self.status.layout_runs().count() as f32 * line_height;
-            let mut status = area(&self.status, geometry.image_area, description);
-            status.left = x + ((w - text_width) / 2.0).max(0.0);
-            status.top = y + ((h - text_height) / 2.0).max(0.0);
+            let mut status = area(&self.status, rect, label);
+            status.left += ((rect.2 - text_width) / 2.0).max(0.0);
             areas.push(status);
+        }
+        if let Some(cta) = geometry.open_outside_cta
+            && self
+                .open_outside_cta_label
+                .as_deref()
+                .is_some_and(|text| !text.is_empty())
+        {
+            let text_width = self
+                .open_outside_cta
+                .layout_runs()
+                .map(|run| run.line_w)
+                .fold(0.0, f32::max);
+            let ink = if hovered == Some(MediaLaneHit::OpenOutside) {
+                chip_hover_emphasis
+            } else {
+                chip_emphasis
+            };
+            let mut cta_area = area(&self.open_outside_cta, cta, ink);
+            cta_area.scale =
+                ((cta.2 - 8.0 * geometry.scale).max(1.0) / text_width.max(1.0)).min(1.0);
+            cta_area.left += (cta.2 - text_width * cta_area.scale) / 2.0;
+            cta_area.top += ((cta.3 - line_height * cta_area.scale) / 2.0).max(0.0);
+            areas.push(cta_area);
         }
         let (x, y, _, _) = geometry.image_area;
         for (row, buffer) in self.rows.iter().enumerate() {
@@ -1486,51 +1642,131 @@ impl LaneText {
             geometry.mode.filter(|_| !source),
             geometry.mode.filter(|_| source),
             geometry.canvas,
-            geometry.copy,
             geometry.reload,
             geometry.zoom_out,
             geometry.zoom_in,
             geometry.zoom_fit,
             geometry.page_previous,
             geometry.page_next,
-            geometry.play.filter(|_| play == Some(MediaLanePlay::Play)),
+            geometry.play.filter(|_| {
+                matches!(
+                    play,
+                    Some(MediaLanePlay::Play | MediaLanePlay::PlayAnimation)
+                )
+            }),
             geometry.play.filter(|_| play == Some(MediaLanePlay::Stop)),
-            geometry.play.filter(|_| play == Some(MediaLanePlay::Pause)),
+            geometry.play.filter(|_| {
+                matches!(
+                    play,
+                    Some(MediaLanePlay::Pause | MediaLanePlay::PauseAnimation)
+                )
+            }),
             geometry.sound,
             geometry.theater,
             geometry.fullscreen,
         ];
+        let hits = [
+            MediaLaneHit::Previous,
+            MediaLaneHit::Next,
+            MediaLaneHit::OpenOutside,
+            if geometry.pinning {
+                MediaLaneHit::Pin
+            } else {
+                MediaLaneHit::Toggle
+            },
+            MediaLaneHit::Toggle,
+            MediaLaneHit::Close,
+            MediaLaneHit::Mode,
+            MediaLaneHit::Mode,
+            MediaLaneHit::Canvas,
+            MediaLaneHit::Reload,
+            MediaLaneHit::ZoomOut,
+            MediaLaneHit::ZoomIn,
+            MediaLaneHit::Fit,
+            MediaLaneHit::PreviousPage,
+            MediaLaneHit::NextPage,
+            MediaLaneHit::Play,
+            MediaLaneHit::Play,
+            MediaLaneHit::Play,
+            MediaLaneHit::Sound,
+            MediaLaneHit::Theater,
+            MediaLaneHit::Fullscreen,
+        ];
         let (shelf_first, shelf_last) = (position.0 <= 1, position.0 >= position.1);
         let (first, last) =
             page.map_or((true, true), |(shown, count)| (shown <= 1, shown >= count));
-        for (at, (buffer, rect)) in self.controls.iter().zip(buttons).enumerate() {
+        for ((buffer, rect), hit) in self.controls.iter().zip(buttons).zip(hits) {
             if let Some(rect) = rect {
-                let idle = (at == 0 && shelf_first)
-                    || (at == 1 && shelf_last)
-                    || (at == 14 && first)
-                    || (at == 15 && last)
-                    || (at == 19 && sound == Some(MediaLaneSound::Muted));
-                let mut glyph = area(buffer, rect, if idle { description } else { emphasis });
-                if geometry.transport.is_some()
-                    && (16..=21).contains(&at)
-                    && rect.1 >= geometry.transport.unwrap().1
-                {
-                    // Player icons are vector shapes; retain semantic controls and
-                    // their larger pointer targets without terminal-font glyphs.
+                if geometry.transport.is_some_and(|bar| rect.1 >= bar.1) {
+                    // The player draws its own vector controls.
                     continue;
                 }
-                let control_width = if at == 3 && geometry.pinning {
+                let idle = match hit {
+                    MediaLaneHit::Previous => shelf_first,
+                    MediaLaneHit::Next => shelf_last,
+                    MediaLaneHit::Fit => is_fit,
+                    MediaLaneHit::PreviousPage => first,
+                    MediaLaneHit::NextPage => last,
+                    MediaLaneHit::Sound => sound == Some(MediaLaneSound::Muted),
+                    _ => false,
+                };
+                let is_hovered = hovered == Some(hit);
+                let ink = match (idle, is_hovered) {
+                    (true, true) => chip_hover_muted,
+                    (true, false) => chip_muted,
+                    (false, true) => chip_hover_emphasis,
+                    (false, false) => chip_emphasis,
+                };
+                let chip = geometry.chip(rect);
+                let frame = if chip.2 > 0.0 && chip.3 > 0.0 {
+                    chip
+                } else {
+                    rect
+                };
+                let mut glyph = area(buffer, frame, ink);
+                let fallback_width = if hit == MediaLaneHit::Pin {
                     self.pin_label.as_deref().map_or(1, crate::display_width) as f32 * glyph_width
+                } else if hit == MediaLaneHit::Mode && !source {
+                    2.0 * glyph_width
                 } else {
                     glyph_width
                 };
-                glyph.left = rect.0 + ((rect.2 - control_width * glyph.scale) / 2.0).max(0.0);
-                glyph.top = rect.1 + ((rect.3 - line_height * glyph.scale) / 2.0).max(0.0);
+                let shaped_width = buffer
+                    .layout_runs()
+                    .map(|run| run.line_w)
+                    .fold(0.0_f32, f32::max);
+                let control_width = if shaped_width > 0.0 {
+                    shaped_width
+                } else {
+                    fallback_width
+                };
+                glyph.left = frame.0 + ((frame.2 - control_width) / 2.0).max(0.0);
+                glyph.top = frame.1 + ((frame.3 - line_height) / 2.0).max(0.0);
                 areas.push(glyph);
             }
         }
         areas
     }
+}
+
+/// Borrowed snapshot of shaped lane text used as a damage key.
+pub(crate) type ShapedLaneKey<'a> = (
+    &'a [Option<String>; 8],
+    &'a [String],
+    Option<&'a str>,
+    Option<&'a str>,
+);
+
+/// Colors supplied to [`LaneText::areas`], separated into panel text and chip ink.
+#[derive(Clone, Copy)]
+pub(crate) struct LaneTextColors {
+    pub label: GColor,
+    pub description: GColor,
+    pub sender: GColor,
+    pub chip_emphasis: GColor,
+    pub chip_muted: GColor,
+    pub chip_hover_emphasis: GColor,
+    pub chip_hover_muted: GColor,
 }
 
 /// Most squares a checkerboard is drawn with; larger images get larger
@@ -1598,6 +1834,32 @@ mod tests {
                 .2,
             160.0
         );
+    }
+
+    #[test]
+    fn animation_keeps_the_poster_view_and_image_gestures() {
+        let mut lane = viewer((1, 1), Some((160, 90)));
+        let geometry =
+            |lane: &MediaLanePanel| media_lane_geometry(lane, (8.0, 16.0), (8.0, 16.0)).unwrap();
+        let poster = geometry(&lane);
+        lane.view = lane.view.zoomed(2.0, poster.fit.unwrap(), poster.content);
+        let zoomed = geometry(&lane).image.unwrap();
+        lane.frame = Some(MediaLaneFrame {
+            sheet: lane.image.clone().unwrap(),
+            source: (0, 0, 80, 45),
+            size: (160, 90),
+        });
+        for button in [MediaLanePlay::PlayAnimation, MediaLanePlay::PauseAnimation] {
+            lane.play = Some(button);
+            let shown = geometry(&lane);
+            assert_eq!(shown.image, Some(zoomed));
+            assert!(shown.play.is_some() && shown.zoom_in.is_some());
+            assert!(!shown.video && shown.theater.is_none() && shown.fullscreen.is_none());
+            assert_ne!(
+                shown.hit_test(zoomed.0 + 5.0, zoomed.1 + 5.0),
+                Some(MediaLaneHit::Play)
+            );
+        }
     }
 
     #[test]
@@ -1715,11 +1977,41 @@ mod tests {
     }
 
     #[test]
+    fn widening_a_pinned_video_keeps_the_sound_button() {
+        let mut lane = viewer((1, 1), Some((160, 90)));
+        lane.edge = Some(MediaLaneEdge::Left);
+        lane.play = Some(MediaLanePlay::Pause);
+        lane.sound = Some(MediaLaneSound::Heard);
+        lane.scrubber = Some(MediaLaneScrubber {
+            seekable: true,
+            position_ms: 3000,
+            duration_ms: 9000,
+            label: "0:03 / 0:09".into(),
+        });
+        for width in 140..=164 {
+            lane.rect = (0.0, 0.0, width as f32, 400.0);
+            let geometry = media_lane_geometry(&lane, (7.0, 16.0), (7.0, 16.0)).unwrap();
+            assert!(geometry.sound.is_some(), "lost sound at width {width}");
+            assert!(geometry.scrubber.is_some(), "lost seek at width {width}");
+            let strip = geometry.resize.unwrap();
+            assert!(
+                strip.0 + strip.2 <= geometry.title.0,
+                "resize overlaps the title at width {width}"
+            );
+        }
+    }
+
+    #[test]
     fn compact_scrubber_stays_fixed_across_timestamp_digit_boundaries() {
-        let mut scrubbed = false;
-        for width in [160.0, 168.0, 176.0] {
+        for (edge, width, height) in [
+            (MediaLaneEdge::Left, 160.0, 400.0),
+            (MediaLaneEdge::Left, 168.0, 400.0),
+            (MediaLaneEdge::Left, 176.0, 400.0),
+            (MediaLaneEdge::Top, 320.0, 140.0),
+        ] {
             let mut lane = viewer((1, 1), Some((160, 90)));
-            lane.rect = (0.0, 0.0, width, 400.0);
+            lane.edge = Some(edge);
+            lane.rect = (0.0, 0.0, width, height);
             lane.play = Some(MediaLanePlay::Pause);
             lane.scrubber = Some(MediaLaneScrubber {
                 seekable: true,
@@ -1728,9 +2020,11 @@ mod tests {
                 label: "9:59 / 12:34".into(),
             });
             let before = media_lane_geometry(&lane, (8.0, 16.0), (8.0, 16.0)).unwrap();
-            let bar = lane.scrubber.as_mut().unwrap();
-            bar.position_ms = 600_000;
-            bar.label = "10:00 / 12:34".into();
+            lane.scrubber.as_mut().unwrap().label = "10:00 / 12:34".into();
+            let hovered = media_lane_geometry(&lane, (8.0, 16.0), (8.0, 16.0)).unwrap();
+            assert_eq!(before.scrubber, hovered.scrubber, "hover at width {width}");
+            assert_eq!(before.scrub_label, hovered.scrub_label);
+            lane.scrubber.as_mut().unwrap().position_ms = 600_000;
             let after = media_lane_geometry(&lane, (8.0, 16.0), (8.0, 16.0)).unwrap();
             assert_eq!(
                 before.scrubber, after.scrubber,
@@ -1738,12 +2032,12 @@ mod tests {
             );
             assert_eq!(before.scrub_label, after.scrub_label);
             assert_eq!(before.image, after.image);
-            if let Some(track) = before.scrubber {
+            if width >= 168.0 {
+                let track = before.scrubber.expect("room for the compact track");
+                assert!(before.scrub_label.is_some());
                 assert_eq!(after.scrub_at(track.0 + track.2 * 0.5), Some(0.5));
-                scrubbed = true;
             }
         }
-        assert!(scrubbed, "the narrow lanes must include a usable scrubber");
     }
 
     #[test]
@@ -1926,6 +2220,7 @@ mod tests {
 
     fn viewer(position: (usize, usize), image: Option<(u32, u32)>) -> MediaLanePanel {
         MediaLanePanel {
+            focused: false,
             focused_control: None,
             pin_label: None,
             play: None,
@@ -1942,6 +2237,7 @@ mod tests {
                 text: "from this pane".into(),
                 program: None,
                 signer: None,
+                unverified: false,
             },
             hint: "Esc closes".into(),
             position,
@@ -1953,6 +2249,7 @@ mod tests {
             status: String::new(),
             canvas: MediaCanvas::Theme,
             open_outside: false,
+            open_outside_label: None,
             mode: MediaLaneMode::Rendered,
             source: None,
             copy: false,
@@ -1966,23 +2263,33 @@ mod tests {
         }
     }
 
+    fn lane_colors(label: GColor, description: GColor, emphasis: GColor) -> LaneTextColors {
+        LaneTextColors {
+            label,
+            description,
+            sender: description,
+            chip_emphasis: emphasis,
+            chip_muted: description,
+            chip_hover_emphasis: emphasis,
+            chip_hover_muted: description,
+        }
+    }
+
     #[test]
-    fn viewer_backdrop_covers_the_window_without_dimming_the_viewer() {
-        let shade = viewer_backdrop((10.0, 20.0, 60.0, 40.0), (100.0, 80.0)).unwrap();
-        assert_eq!(
-            shade,
-            [
-                (0.0, 0.0, 100.0, 20.0),
-                (0.0, 20.0, 10.0, 40.0),
-                (70.0, 20.0, 30.0, 40.0),
-                (0.0, 60.0, 100.0, 20.0)
-            ]
-        );
-        assert_eq!(
-            shade.iter().map(|r| r.2 * r.3).sum::<f32>(),
-            100.0 * 80.0 - 60.0 * 40.0
-        );
-        assert!(viewer_backdrop((f32::NAN, 0.0, 1.0, 1.0), (100.0, 80.0)).is_none());
+    fn narrow_document_header_keeps_the_extension_and_whole_fields() {
+        let mut lane = viewer((1, 1), Some((733, 820)));
+        lane.page = Some((1, 2));
+        lane.title = "map-of-operations.md".into();
+        lane.detail = "Markdown document · 733×820".into();
+        let mut fonts = FontSystem::new();
+        let metrics = Metrics::new(14.0, 18.0);
+        let mut text = LaneText::new(&mut fonts, metrics);
+        let mut geometry = media_lane_geometry(&lane, CELL, CELL).unwrap();
+        geometry.title.2 = 7.0 * CELL.0;
+        geometry.detail.2 = 23.0 * CELL.0;
+        text.shape(&mut fonts, metrics, "monospace", &lane, &geometry, CELL.0);
+        assert_eq!(text.shaped().0[0].as_deref(), Some("map….md"));
+        assert_eq!(text.shaped().0[1].as_deref(), Some("Markdown document"));
     }
 
     #[test]
@@ -2005,7 +2312,9 @@ mod tests {
             None,
             None,
             None,
-            (color, color, color),
+            true,
+            None,
+            lane_colors(color, color, color),
             8.0,
             18.0,
         );
@@ -2281,6 +2590,7 @@ mod tests {
             program: at(path),
             signer: at(signer),
             text: text.clone(),
+            unverified: true,
         };
         assert_eq!(sender.fitted(200), text, "a line that fits is whole");
         let fitted = sender.fitted(85);
@@ -2306,6 +2616,7 @@ mod tests {
             program: Some(19..21),
             signer: Some(short.len() - 5..short.len()),
             text: short.into(),
+            unverified: true,
         };
         for columns in [5, 20, 40, 45] {
             let fitted = short_sender.fitted(columns);
@@ -2316,12 +2627,14 @@ mod tests {
             text: "abcdef XYZ".into(),
             program: Some(0..6),
             signer: Some(0..10),
+            unverified: true,
         };
         assert!(crate::display_width(&overlapping.fitted(4)) <= 4);
         let inside = MediaLaneSender {
             text: "abcdef XYZ".into(),
             program: Some(0..6),
             signer: Some(1..4),
+            unverified: true,
         };
         assert_eq!(
             inside.fitted(3),
@@ -2333,6 +2646,7 @@ mod tests {
             text: "x".repeat(50),
             program: None,
             signer: None,
+            unverified: false,
         };
         assert_eq!(crate::display_width(&plain.fitted(10)), 10);
     }
@@ -2443,6 +2757,8 @@ mod tests {
         let mut text = LaneText::new(&mut fonts, metrics);
         let mut lane = viewer((1, 1), None);
         lane.rect = (0.0, 0.0, 300.0, 500.0);
+        lane.open_outside = true;
+        lane.open_outside_label = Some("Show in Folder".into());
         lane.status = kettle_i18n::Translator::default()
             .text(kettle_i18n::Text::MediaViewerFileNoDecoder)
             .into();
@@ -2466,7 +2782,9 @@ mod tests {
             None,
             None,
             None,
-            (color, color, color),
+            true,
+            None,
+            lane_colors(color, color, color),
             8.0,
             18.0,
         );
@@ -2475,10 +2793,16 @@ mod tests {
             .find(|area| std::ptr::eq(area.buffer, &text.status))
             .unwrap();
         assert!(area.top >= geometry.image_area.1);
+        assert!(area.bounds.bottom as f32 <= geometry.open_outside_cta.unwrap().1);
         assert!(
             area.top + rows as f32 * 18.0 <= (area.bounds.bottom as f32) + 1.0,
             "remediation extends below the status paint bounds"
         );
+        lane.rect = (0.0, 0.0, 426.0, 256.0);
+        let cell = (10.0, 20.0);
+        let short = media_lane_geometry(&lane, cell, cell).unwrap();
+        assert!(short.open_outside_cta.is_none(), "{:?}", short.image_area);
+        assert!(short.open_outside.is_some());
     }
 
     #[test]
@@ -2539,9 +2863,9 @@ mod tests {
             GColor::rgb(3, 3, 3),
         );
         for (play, glyph) in [
-            (MediaLanePlay::Play, 16),
-            (MediaLanePlay::Stop, 17),
-            (MediaLanePlay::Pause, 18),
+            (MediaLanePlay::Play, 15),
+            (MediaLanePlay::Stop, 16),
+            (MediaLanePlay::Pause, 17),
         ] {
             lane.play = Some(play);
             lane.sound = None;
@@ -2555,11 +2879,13 @@ mod tests {
                 None,
                 Some(play),
                 None,
-                colors,
+                true,
+                None,
+                lane_colors(colors.0, colors.1, colors.2),
                 8.0,
                 18.0,
             );
-            let shown: Vec<usize> = (16..20)
+            let shown: Vec<usize> = (15..19)
                 .filter(|&at| {
                     areas
                         .iter()
@@ -2592,13 +2918,15 @@ mod tests {
                 None,
                 lane.play,
                 Some(sound),
-                colors,
+                true,
+                None,
+                lane_colors(colors.0, colors.1, colors.2),
                 8.0,
                 18.0,
             );
             let glyph: Vec<_> = areas
                 .iter()
-                .filter(|area| std::ptr::eq(area.buffer, &text.controls[19]))
+                .filter(|area| std::ptr::eq(area.buffer, &text.controls[18]))
                 .map(|area| area.default_color)
                 .collect();
             assert_eq!(glyph, [color], "{sound:?}");
@@ -3196,7 +3524,7 @@ mod tests {
         }
         let src: String = crate::production_source().split_whitespace().collect();
         assert!(src.contains(
-            "lethovered=overlay.media_pointer.and_then(|(px,py)|geometry.hit_test(px,py)).filter(|hit|media_lane::media_lane_control_enabled(lane,*hit));"
+            "letraw_hovered=overlay.media_pointer.and_then(|(px,py)|geometry.hit_test(px,py));lethovered=raw_hovered.filter(|hit|media_lane::media_lane_control_enabled(lane,*hit));"
         ));
         assert!(src.contains(
             "letfill=ifhovered==Some(hit){media_transport::hover_fill(palette.divider,palette.label)}else{palette.divider};"
@@ -3410,7 +3738,9 @@ mod tests {
             None,
             None,
             None,
-            (active, muted, emphasis),
+            true,
+            None,
+            lane_colors(active, muted, emphasis),
             8.0,
             18.0,
         );
@@ -3443,7 +3773,9 @@ mod tests {
             None,
             None,
             None,
-            (active, muted, emphasis),
+            true,
+            None,
+            lane_colors(active, muted, emphasis),
             8.0,
             18.0,
         );
@@ -3457,5 +3789,41 @@ mod tests {
             .expect("next button");
         assert_eq!(prev_last.default_color, emphasis, "prev active at 3/3");
         assert_eq!(next_last.default_color, muted, "next dimmed at 3/3");
+    }
+
+    #[test]
+    fn centered_video_omits_header_gap_before_pin_and_fallback_cta_hits_open_outside() {
+        let mut vid = viewer((1, 1), Some((320, 180)));
+        vid.pin_label = Some("Pin".into());
+        vid.open_outside = true;
+        vid.play = Some(MediaLanePlay::Play);
+        vid.sound = Some(MediaLaneSound::Heard);
+        vid.scrubber = Some(MediaLaneScrubber {
+            position_ms: 0,
+            duration_ms: 5_000,
+            seekable: true,
+            label: "0:00 / 0:05".into(),
+        });
+        let vgeom = media_lane_geometry(&vid, CELL, CELL).unwrap();
+        assert!(vgeom.transport.is_some());
+        let pin = vgeom.toggle;
+        let canvas = vgeom.canvas.expect("canvas button");
+        // No phantom reserved play/theater/fullscreen/sound slot before Pin.
+        let gap = pin.0 - (canvas.0 + canvas.2);
+        assert!(gap <= 1.0, "unexpected header gap before Pin: {gap}");
+
+        let mut fallback = viewer((1, 1), None);
+        fallback.open_outside = true;
+        fallback.open_outside_label = Some("Show in Folder".into());
+        fallback.status = "Format not rendered inline".into();
+        let fgeom = media_lane_geometry(&fallback, CELL, CELL).unwrap();
+        let cta = fgeom.open_outside_cta.expect("fallback CTA button");
+        let cx = cta.0 + cta.2 * 0.5;
+        let cy = cta.1 + cta.3 * 0.5;
+        assert_eq!(
+            fgeom.hit_test(cx, cy),
+            Some(MediaLaneHit::OpenOutside),
+            "CTA pill hits OpenOutside"
+        );
     }
 }

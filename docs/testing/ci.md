@@ -75,17 +75,18 @@ macOS adds these checks inside `build`:
 - Hidden zsh job-control fixtures and negative controls.
 - Offscreen GPU-info, menu, and PNG checks on the runner's Metal adapter.
 
-Windows retains these additional checks inside `build`:
+The Windows `build` job also runs the following checks.
 
 - Native Python and Cargo metadata execution for both advisory scope guards.
 - Native ConPTY vendor coverage and PowerShell shell integration.
 - Package-manifest extraction fixtures under Windows filesystem semantics.
-- A retained multi-resolution ICO resource check.
-- A release-profile build and piped version output through PowerShell.
+- A multi-resolution ICO resource check.
+- A release build and piped version output through PowerShell.
+- [Isolated Windows installer tests](supply-chain.md#windows-installer) with
+  `scripts/check-windows-installer.ps1`.
 
 All three hosts run CLI introspection and error-path checks.
 The shared CLI helper rebuilds and compares the exact Git/dirty identity.
-Windows CI does not install, update, uninstall, package, or publish Kettle.
 Cross-compilation does not establish native ARM runtime behavior.
 
 The MSRV and nightly jobs need software Vulkan because workspace tests include
@@ -225,6 +226,8 @@ See [Fuzzing](fuzzing.md#fuzzing) for targets, durations, limits, and reproducti
 
 Linux CI package setup rewrites Azure HTTP entries in direct sources and mirror
 lists to the Ubuntu HTTPS archive, bounds network waits and omits recommendations.
+When the runner has an `ubuntu.sources` file, both the update and installation
+use only that file so an unrelated package feed cannot block the build.
 Required Xauthority, fonts and cross-linker headers remain explicit dependencies.
 
 ## Native Linux audio: `linux-audio.yml`
@@ -318,8 +321,8 @@ The jobs execute in this order:
    On a release tag, it requires a GitHub-verified annotated tag at current
    `origin/main`, with matching Cargo, Nix, and changelog versions.
 2. `package` waits for pretest. Its required matrix builds Linux x86_64,
-   Linux aarch64, and a universal macOS package, including the separate worker.
-   Native legs also run the vendor suites.
+   Linux aarch64, macOS universal and Windows x86_64 from `v6.2.0`. The Unix
+   packages include the separate worker. Native legs also run the vendor suites.
 3. `finalize` waits for all packages. The protected signer verifies the complete
    platform set and extracted packages, signs the canonical update feed with
    the production trust root, and renders package-manager metadata.
@@ -341,8 +344,12 @@ After extracting the ZIP, it checks both architectures of the terminal and
 worker against the app's minimum macOS version and verifies that the worker
 links the system CoreMedia framework.
 
-The finalized set contains twelve files: three archives and their sidecars,
-the signed manifest and signature with their sidecars, and Homebrew/AUR metadata.
+The Windows job builds the MSVC [ZIP](../RELEASING.md#windows-packages) and
+tests the package on Windows.
+
+From `v6.2.0` the finalized set contains 14 files. The four archives, update
+manifest and detached signature each have a SHA-256 sidecar. The Homebrew
+formula and Arch `PKGBUILD` complete the set.
 Every platform package is required before publication.
 An upgrade failure happens after publication and needs follow-up; it cannot
 retroactively block the release that has already become public.
@@ -362,7 +369,8 @@ from another workflow and supports manual dispatch with `to` and optional
 Linux requires `to` to be the newest published stable release.
 When `from` is empty, it selects the previous stable tag.
 These jobs need published assets and network access.
-They prove the deployed feed/package route, unlike fixture-only updater tests.
+They exercise the deployed Linux and macOS packages. Windows installer tests
+run separately and do not exercise a published Windows update.
 
 ## Review and repository maintenance
 

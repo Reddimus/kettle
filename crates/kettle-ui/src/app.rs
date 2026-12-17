@@ -255,6 +255,19 @@ pub enum UserEvent {
     CardsTipClaimed(bool),
     /// The paste encoder finished a clipboard image's PNG.
     PastedImageEncoded,
+    /// Native OS file picker returned a background image/GIF selection,
+    /// cancellation, or unavailability notice for `window_seq`.
+    BackgroundImagePicked {
+        window_seq: u64,
+        generation: u64,
+        result: crate::file_dialog::FilePickerResult,
+    },
+    BackgroundImageChecked {
+        window_seq: u64,
+        generation: u64,
+        stored: Option<String>,
+        from_drop: bool,
+    },
     #[cfg(target_os = "linux")]
     Wayland,
     #[cfg(target_os = "linux")]
@@ -307,6 +320,7 @@ pub enum UserEvent {
     /// The media lane finished a `show` render; publish it and start the
     /// next.
     MediaRendered,
+    PreviewAvailabilityChanged,
     /// A lane's video playback has something new: a frame, or a change of
     /// state. Coalesced by the session until the lane looks.
     LanePlayback,
@@ -386,7 +400,7 @@ pub struct App {
     #[cfg(target_os = "linux")]
     wayland_tab_drag: Option<WaylandTabDrag>,
     #[cfg(target_os = "linux")]
-    wayland_file_drops: std::collections::BTreeMap<u64, (u64, WaylandDropTarget)>,
+    wayland_file_drops: std::collections::BTreeMap<u64, (u64, WaylandDropKind)>,
     cfg: Config,
     /// The file this launch's session was read from, if any.
     ///
@@ -624,6 +638,8 @@ pub struct App {
     /// The most-recent auto-theme "schedule decision" (true=dark)
     /// we've applied, so a boundary-crossing fires the swap exactly once.
     last_schedule_decision: Option<bool>,
+    manual_theme_dark: Option<bool>,
+    background_edit: BackgroundEdit,
     os_theme_dark: Option<bool>,
     system_appearance: std::sync::OnceLock<crate::appearance::SystemAppearance>,
     /// Resolved non-default config file (explicit path or named profile).
@@ -886,6 +902,28 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             UserEvent::PastedImageEncoded => self.drain_queued_pastes(el),
+            UserEvent::BackgroundImagePicked {
+                window_seq,
+                generation,
+                result,
+            } => {
+                let Some(mut ws) = self.windows.remove(&window_seq) else {
+                    return;
+                };
+                self.finish_background_file_picker(&mut ws, generation, result);
+                self.finish_window_dispatch(el, window_seq, ws);
+            }
+            UserEvent::BackgroundImageChecked {
+                window_seq,
+                generation,
+                stored,
+                from_drop,
+            } => {
+                if let Some(mut ws) = self.windows.remove(&window_seq) {
+                    self.finish_background_image_check(&mut ws, generation, stored, from_drop);
+                    self.finish_window_dispatch(el, window_seq, ws);
+                }
+            }
             // A watcher event starts a short non-blocking settle window. The
             // pending latch stays closed until about_to_wait clears it just
             // before the single process-level read.
@@ -907,6 +945,21 @@ impl ApplicationHandler<UserEvent> for App {
                     };
                     self.poll_lane_playbacks(&mut ws);
                     self.finish_window_dispatch(el, seq, ws);
+                }
+            }
+            UserEvent::PreviewAvailabilityChanged => {
+                for ws in self.windows.values_mut() {
+                    if ws.media_paste_receipt.as_ref().is_some_and(|receipt| {
+                        matches!(
+                            receipt.kind,
+                            crate::window_state::MediaPasteReceiptKind::Image { .. }
+                        )
+                    }) {
+                        ws.accessibility_pending = true;
+                        if let Some(window) = &ws.window {
+                            window.request_redraw();
+                        }
+                    }
                 }
             }
             UserEvent::MediaRendered => {

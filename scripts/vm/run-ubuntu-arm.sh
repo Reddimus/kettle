@@ -1,9 +1,5 @@
 #!/usr/bin/env bash
-# Launch the Linux ARM test guest under QEMU with HVF.
-#
-# The disk is the former Parallels `Ubuntu 26.04` guest's filesystem converted
-# to qcow2, not a fresh install, so it keeps that guest's toolchain, desktop
-# session, and configuration.
+# Launch an Ubuntu ARM test guest under QEMU with Apple HVF.
 #
 #   run-ubuntu-arm.sh            headless; SSH on localhost:2222
 #   run-ubuntu-arm.sh gui        virtio framebuffer + Cocoa window for live UI
@@ -26,8 +22,7 @@ MEM_MB="${KETTLE_VM_MEM_MB:-16384}"
 for f in "$DISK" "$EFI_CODE"; do
   [ -r "$f" ] || { echo "missing: $f" >&2; exit 1; }
 done
-# The disk contains the migrated user's home directory and credentials. Keep
-# the default storage directory and mutable VM files private on every launch.
+# Keep the VM storage directory and mutable guest files private on every launch.
 chmod 700 "$VM_DIR"
 chmod 600 "$DISK"
 # The firmware needs writable variable storage; seed it once from the template.

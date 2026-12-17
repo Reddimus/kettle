@@ -1,13 +1,13 @@
 # Terminal Client Compatibility
 
-Kettle supports Linux and macOS. Windows and WSL paragraphs on this page
-record the final Windows-supported 3.3.0 behavior and retained compatibility
-logic; they do not describe a current package or support commitment.
+The [Windows 11 x64 build](INSTALL.md#windows-11-x64) returns in 6.2.0.
+It uses native ConPTY even when it launches `wsl.exe`. A Linux build inside
+WSL uses Unix PTYs.
 
 Kettle transports terminal input and output; Codex CLI and Claude Code own image
 decoding and attachment. Kettle does not add a proprietary image protocol.
 
-On Unix and WSL, piped stdin EOF does not close Kettle's bidirectional PTY
+On Unix, piped stdin EOF does not close Kettle's bidirectional PTY
 master: doing so would also discard DA, DSR, Kitty-keyboard, and other replies
 that interactive clients issue after startup. Kettle signals canonical EOF
 with the live PTY's configured VEOF character. A client already in raw mode
@@ -145,6 +145,9 @@ region, images wholly contained by the page margins move with text and crop
 their destination/source range at an edge; images already crossing a margin
 stay fixed, matching the Kitty graphics protocol.
 
+Sixel reserves whole rows for the following text and draws the raster at
+its pixel size, including partial cells at the right and bottom edges.
+
 For iTerm2 `OSC 1337;File=` with `inline=1`, `width` and `height` accept
 positive 32-bit unsigned integers in cells (`8`), pixels (`65px`), or percent of that
 pane axis (`50%`, capped at 100%). An omitted axis or `auto` follows the
@@ -158,6 +161,7 @@ column on the row below the reserved box. The renderer draws fractional cells
 from the original image pixels. Invalid or zero dimensions discard the placement.
 [iTerm2 inline image protocol](https://iterm2.com/documentation-images.html)
 
+Direct Kitty graphics uploads accept Base64 with or without final padding.
 Kitty transmission (`a=t`, `a=T`) and placement (`a=p`) commands with a
 nonzero image id (`i`) or image number (`I`) receive one completion reply.
 Transmit-only success means the image was stored; display success follows actual
@@ -249,8 +253,9 @@ For Kettle's stable, client-independent path, focus the agent pane and press
 shell-quoted path. The running agent can read that path without needing native
 clipboard-bitmap support. A short-lived thumbnail confirms the image dimensions
 and says the path is on the command line without claiming the client attached
-or opened it. Hover expands the receipt, clicking its body opens the retained
-PNG, and `×` dismisses it. A two-minute hard limit removes even a hovered
+or opened it. Hover expands the receipt. Click to open the retained PNG
+with the macOS or Linux media worker, or to dismiss the receipt without it.
+`×` always dismisses it. A two-minute hard limit removes even a hovered
 receipt. A newer media paste replaces it, and the next keyboard, paste, or
 control input dismisses it because the command line may have changed. Set
 `paste-image-preview = off` to avoid creating or retaining preview pixels
@@ -294,7 +299,8 @@ previews go the other way: an agent sends media to the user through
 show`, and Kettle renders it for the user alone. The model never receives the
 pixels, and every result says so: showing is not seeing.
 
-Delivery depends on the harness and how it was started:
+Agent previews need the macOS or Linux media worker. On those platforms,
+delivery depends on the harness and how it was started.
 
 | Harness | How it gets `kettle_show` | What the user sees |
 |---|---|---|
@@ -331,11 +337,8 @@ action.
 
 ## File paste (paths)
 
-Kettle's path-paste channel also works for a video, PDF, or arbitrary binary:
-the agent reads the **file path pasted as text** (`Read`, or for a video
-Kettle's `kettle_video_frames` MCP tool or `kettle video-frames` command,
-which return a labeled contact sheet) rather than receiving bytes over an
-escape sequence.
+Kettle pastes a **file path as text**. The agent can use that path to read
+a video, PDF or other file.
 
 Kettle supports this three ways, all of which paste a shell-quoted path (never
 raw bytes):
@@ -362,10 +365,11 @@ its `/mnt/c/…` (or in-distro `/home/…` for a `\\wsl.localhost\…` share) fo
 the Linux-side agent can open it. A name no quoting can carry exactly is not
 pasted, and a notice says so: one holding a control character (the terminal
 acts on it before the shell sees it), one that is not Unicode, or, for `cmd`,
-one holding `%` or `!`, which `cmd` expands inside double quotes. There is no
-video decoder in either client;
-the path lets the agent read the video's frames with `kettle_video_frames` (full
-MCP) or `kettle video-frames` (any shell).
+one holding `%` or `!`, which `cmd` expands inside double quotes.
+
+On macOS and Linux, Kettle's media worker can turn a video at that path
+into a labeled contact sheet with `kettle_video_frames` (full MCP) or
+`kettle video-frames` (shell). Native Windows builds omit the worker.
 
 An explicit copied or dropped video also gets a short-lived receipt when
 `paste-video-preview` is on. After bounded background validation it shows a

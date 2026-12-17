@@ -131,16 +131,6 @@ context = "crates/kettle-ui/src/app/pickers.rs ssh_remove_dialog: destructive co
 [messages.confirm_button_replace]
 context = "crates/kettle-ui/src/app/pickers.rs ssh_replace_dialog: confirmation button that saves a new target under an existing SSH host name. Cancel is the default."
 
-[messages.confirm_close_tab]
-context = "crates/kettle-ui/src/app.rs: confirmation before closing a tab. count is the number of panes in that tab."
-args = [{ name = "count", type = "u64" }]
-plural = "count"
-
-[messages.confirm_close_window]
-context = "crates/kettle-ui/src/app.rs: confirmation before closing a window. count is the number of panes in that window."
-args = [{ name = "count", type = "u64" }]
-plural = "count"
-
 [messages.confirm_rebind]
 context = "crates/kettle-ui/src/app.rs: confirmation before moving a key combination to another action. chord is a key combination such as Ctrl+Shift+T; taken and action are config action names such as split_right, all verbatim."
 args = [{ name = "chord", type = "str" }, { name = "taken", type = "str" }, { name = "action", type = "str" }]
@@ -350,7 +340,7 @@ context = "crates/kettle-ui/src/app.rs notify_preview_failure: body when Kettle 
 context = "crates/kettle-ui/src/app.rs notify_preview_failure: body when the file is over Kettle's preview size limit."
 
 [messages.notify_body_preview_unsupported]
-context = "crates/kettle-ui/src/app.rs notify_preview_failure: body when the file is not an image, SVG, Mermaid diagram, Markdown diagram gallery, PDF or video Kettle can render. 'Mermaid', 'SVG', 'Markdown' and 'PDF' are names."
+context = "crates/kettle-ui/src/app.rs notify_preview_failure: body when the file is not an image, SVG, Mermaid diagram, Markdown document, PDF or video Kettle can render. 'Mermaid', 'SVG', 'Markdown' and 'PDF' are names."
 
 [messages.notify_body_preview_unavailable]
 context = "crates/kettle-ui/src/app.rs notify_preview_failure: body when Kettle's media worker, which renders previews in a separate process, is not available."
@@ -1357,6 +1347,9 @@ context = "crates/kettle-render/src/lib.rs search_bar_segments: search bar contr
 context = "crates/kettle-ui/src/app.rs modal_accessibility_projection: screen-reader name of the Settings dialog. category is a translated category name."
 args = [{ name = "category", type = "str" }]
 
+[messages.settings_a11y_categories]
+context = "crates/kettle-ui/src/app/accessibility.rs modal_accessibility_projection: screen-reader name of the Settings categories tab list."
+
 [messages.settings_a11y_fields]
 context = "crates/kettle-ui/src/app.rs modal_accessibility_projection: screen-reader name of the list of Settings rows."
 
@@ -1788,10 +1781,16 @@ context = "crates/kettle-ui/src/settings.rs read(): Settings value. GPU preferen
 context = "crates/kettle-ui/src/settings.rs read(): Settings value. Search case mode: never match letter case."
 
 [messages.settings_value_image]
-context = "crates/kettle-ui/src/settings.rs read(): Settings value. Background type."
+context = "crates/kettle-ui/src/settings.rs read(): Settings value. Background type for still images and animated GIF/APNG/WebP files."
 
 [messages.settings_value_image_placeholder]
-context = "crates/kettle-ui/src/settings.rs read(): Settings value. Shown in place of an empty background image path."
+context = "crates/kettle-ui/src/settings.rs read(): Settings value. Shown in place of an empty background image or GIF path."
+
+[messages.settings_value_choosing]
+context = "crates/kettle-ui/src/app/modals.rs settings_overlay_projection: Shown in the Background file row while the native OS file picker is open."
+
+[messages.settings_value_none]
+context = "crates/kettle-ui/src/settings.rs default_display: Accessible default value for clearing a file setting (e.g., Reset Image or GIF file to None)."
 
 [messages.settings_value_infinite]
 context = "crates/kettle-ui/src/settings.rs read(): Settings value. Scrollback lines with no limit."
@@ -2069,7 +2068,10 @@ context = "crates/kettle-ui/src/app.rs video_detail: in a video's detail line af
 context = "crates/kettle-ui/src/app.rs video_detail: in a video's detail line after its size, codec and length, saying it has no sound track."
 
 [messages.media_viewer_kind_markdown]
-context = "crates/kettle-ui/src/app/preview.rs media_item_kind_and_sender: kind of a page of a Markdown file's Mermaid diagrams in the media viewer's detail line. 'Markdown' is a name."
+context = "crates/kettle-ui/src/app/preview.rs media_item_kind_and_sender: kind of a rendered CommonMark/GFM Markdown document page in the media viewer's detail line. 'Markdown' is a name."
+
+[messages.media_viewer_kind_markdown_gallery]
+context = "Viewer detail when only the Mermaid diagrams from a Markdown file are shown, without its surrounding prose."
 
 [messages.media_viewer_kind_pdf]
 context = "crates/kettle-ui/src/app/preview.rs media_item_kind_and_sender: kind of a PDF document's page shown in the media viewer's detail line, which lists kind, size and sender. 'PDF' is a format name."
@@ -2099,6 +2101,9 @@ context = "crates/kettle-ui/src/app.rs media_viewer_projection: shown in the med
 
 [messages.media_viewer_file_unsupported]
 context = "crates/kettle-ui/src/app/preview.rs preview_lane_panel: shown in the preview lane in place of a picture for a file Kettle shows as itself because it draws no file of that kind (a document, an archive, audio). The lane's detail line gives its size."
+
+[messages.media_viewer_pdf_password_required]
+context = "The viewer, preview lane and notification explain how to read a password-protected PDF. Kettle never asks for the password."
 
 [messages.media_viewer_file_no_decoder]
 context = "crates/kettle-ui/src/app/preview.rs preview_lane_panel: shown in the preview lane in place of a picture for a file of a kind Kettle draws (a video, a HEIC or AVIF image) when this system lacks the decoder for it. 'ffmpeg' is a program's name, lowercase; 'brew install ffmpeg' is a command and stays as it is."
@@ -2212,6 +2217,21 @@ context = "crates/kettle-ui/src/app.rs lane_notice_text: no decoder Kettle may u
 [messages.media_lane_notice_preview_needs_sandbox]
 context = "crates/kettle-ui/src/app.rs lane_notice_text: Kettle decodes some kinds of file (videos and PDFs, for example) only in its sandbox, and this system cannot provide one, so there is no preview of this one."
 
+[messages.media_lane_a11y_play_animation]
+context = "Action to start or resume an animated image in the media viewer."
+
+[messages.media_lane_a11y_pause_animation]
+context = "Action to pause an animated image on its current frame."
+
+[messages.media_lane_notice_animation_loading]
+context = "An animated image is being decoded after the user pressed Play."
+
+[messages.media_lane_notice_animation_failed]
+context = "The animation failed to load or exceeded the playback limits. The still image remains available."
+
+[messages.media_lane_notice_animation_busy]
+context = "Two animated images are already playing."
+
 [messages.media_lane_a11y_play_video]
 context = "crates/kettle-ui/src/app.rs: screen-reader name and tooltip of a preview lane's button that plays the video the lane shows, in the lane, from where it stands, with its sound unless muted."
 
@@ -2277,6 +2297,9 @@ context = "crates/kettle-ui/src/app.rs lane_notice_text: shown in a preview lane
 [messages.media_lane_notice_render_failed]
 context = "crates/kettle-ui/src/app.rs lane_notice_text: shown in a preview lane's footer when rendering the item again (for another background) failed; the old picture stays."
 
+[messages.media_lane_notice_page_input]
+context = "crates/kettle-ui/src/app/preview.rs page_preview shows this hint when changing pages requires the user to act directly in the viewer or preview lane."
+
 [messages.media_lane_notice_changed]
 context = "crates/kettle-ui/src/app.rs lane_notice_text: shown in a preview lane's footer when the file the item came from changed since it was shown, so it was not rendered again from the new contents."
 
@@ -2312,6 +2335,9 @@ context = "Empty destination chooser when there are no other windows in this Ket
 
 [messages.notify_body_drop_unreadable]
 context = "Desktop notification when a Wayland file drop cannot be read or exceeds local-file limits."
+
+[messages.media_viewer_animation_hint]
+context = "Keyboard and mouse hints for animated images in the viewer. Keep the key names K, Esc and P."
 
 [messages.media_viewer_video_hint]
 context = "Video viewer keyboard hint. K or click toggles play; T toggles theater size; F toggles fullscreen; Esc exits fullscreen before closing; P pins."
@@ -2634,6 +2660,30 @@ context = "crates/kettle-ui/src/macos_menu.rs: macOS menu bar select all title o
 
 [messages.macos_menu_find]
 context = "crates/kettle-ui/src/macos_menu.rs: macOS menu bar find title or command. Kettle is the product name; Shell names the shell menu."
+
+[messages.macos_menu_find_all]
+context = "crates/kettle-ui/src/macos_menu.rs: macOS menu bar item opening window-wide search across splits and tabs."
+
+[messages.palette_find_across_panes]
+context = "crates/kettle-config/src/palette.rs: command palette entry opening window-wide search across all splits and tabs."
+
+[messages.picker_a11y_find_all]
+context = "crates/kettle-ui/src/app/accessibility.rs: accessible name for the window-wide split/tab search picker."
+
+[messages.picker_find_prompt]
+context = "crates/kettle-render/src/overlays.rs: short prompt prefix shown in the window-wide split/tab search picker."
+
+[messages.picker_find_type_prompt]
+context = "crates/kettle-ui/src/app/pickers.rs: empty-query helper row shown in the window-wide split/tab search picker."
+
+[messages.picker_hint_jump]
+context = "crates/kettle-ui/src/app/modals.rs: short action hint for Enter in the window-wide split/tab search picker."
+
+[messages.picker_no_matching_lines]
+context = "crates/kettle-ui/src/app/pickers.rs: empty-results row shown when window-wide split/tab search finds no match."
+
+[messages.picker_placeholder_find_all]
+context = "crates/kettle-ui/src/app/pickers.rs: placeholder text inside the window-wide split/tab search input."
 
 [messages.macos_menu_clear]
 context = "crates/kettle-ui/src/macos_menu.rs: macOS menu bar clear title or command. Kettle is the product name; Shell names the shell menu."
@@ -2969,6 +3019,14 @@ args = [{ name = "name", type = "str" }]
 [messages.ssh_status_not_removed]
 context = "crates/kettle-ui/src/app/pickers.rs: SSH launcher status line after a confirmed Remove was refused or failed, painted in place of the key hint and announced politely to screen readers. The launcher reopens on the host's name. name is the host's name, verbatim. Keep the straight quotes."
 args = [{ name = "name", type = "str" }]
+
+[messages.ssh_status_config_permissions]
+context = "crates/kettle-ui/src/app/pickers.rs: SSH launcher status line when the user's OpenSSH config was skipped because it or a parent directory is writable by other users. path is the fixed display path (~/.ssh/config)."
+args = [{ name = "path", type = "str" }]
+
+[messages.ssh_status_config_unreadable]
+context = "crates/kettle-ui/src/app/pickers.rs: SSH launcher status line when the user's OpenSSH config could not be read. path is the fixed display path (~/.ssh/config)."
+args = [{ name = "path", type = "str" }]
 
 [messages.settings_field_cursor_unfocused_style]
 context = "crates/kettle-ui/src/settings.rs: Settings row: cursor appearance in inactive windows and split panes."
@@ -3704,3 +3762,30 @@ context = "Settings section heading; not a focusable field or search term."
 
 [messages.settings_group_text_size]
 context = "Settings section heading; not a focusable field or search term."
+
+[messages.settings_note_background_image_not_found]
+context = "crates/kettle-ui/src/app/settings_text.rs settings_footer_note: Shown in Settings > Background when the configured background image file cannot be found."
+
+[messages.settings_note_background_image_unsupported]
+context = "crates/kettle-ui/src/app/settings_text.rs settings_footer_note: Shown in Settings > Background when the configured file is not a supported still or animated image format."
+
+[messages.settings_note_background_image_too_large]
+context = "crates/kettle-ui/src/app/settings_text.rs settings_footer_note: Shown in Settings > Background when the configured image exceeds pixel or frame memory limits."
+
+[messages.settings_note_background_image_failed]
+context = "crates/kettle-ui/src/app/settings_text.rs settings_footer_note: Shown in Settings > Background when decoding the configured background image fails."
+
+[messages.file_dialog_background_title]
+context = "crates/kettle-ui/src/file_dialog.rs: Native OS file picker window title when choosing a background image or GIF."
+
+[messages.file_dialog_background_filter_images]
+context = "crates/kettle-ui/src/file_dialog.rs: Native OS file picker filter label for supported still and animated image formats (PNG, JPEG, WebP, BMP, GIF, APNG)."
+
+[messages.file_dialog_background_filter_all]
+context = "crates/kettle-ui/src/file_dialog.rs: Native OS file picker fallback filter label matching any file."
+
+[messages.notify_title_background_image_rejected]
+context = "crates/kettle-ui/src/app/modals.rs: Desktop notification title when a chosen or dropped background file cannot be used."
+
+[messages.notify_body_background_image_invalid]
+context = "crates/kettle-ui/src/app/modals.rs: Desktop notification body explaining which still and animated image formats are accepted for a background."

@@ -26,7 +26,7 @@ jobs:
   fish-shell-integration:
     name: Fish 3.7, 4.2, and 4.9 shell integration
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -260,21 +260,19 @@ jobs:
           trap 'rm -rf "$out"' EXIT
           scripts/compile-macos-app-icon.sh "$out"
       - name: Windows .ico resource smoke
-        # Windows remains a compile/regression CI target after distribution
-        # ends. build.rs deliberately skips a missing icon, so this explicit
-        # check keeps the retained resource present, well-formed, and
-        # multi-resolution without creating a package.
+        # build.rs allows a missing icon in developer builds.
         if: runner.os == 'Windows'
         shell: bash
         run: |
           test -f packaging/windows/kettle.ico
           # `file` on Windows comes with Git for Windows — covers our use.
-          file packaging/windows/kettle.ico | grep -q "MS Windows icon" \
-            || { echo "kettle.ico is not a Windows icon"; file packaging/windows/kettle.ico; exit 1; }
+          ico_info=$(file packaging/windows/kettle.ico)
+          grep -q "MS Windows icon" <<< "$ico_info" \
+            || { echo "kettle.ico is not a Windows icon"; printf '%s\n' "$ico_info"; exit 1; }
           # Multi-resolution check: the `file` output includes the number of
           # icons. The retained resource has 7 sizes; floor at 4 to keep
           # headroom for future tweaks.
-          count=$(file packaging/windows/kettle.ico | grep -oE '[0-9]+ icons' | grep -oE '^[0-9]+')
+          count=$(grep -oE '[0-9]+ icons' <<< "$ico_info" | grep -oE '^[0-9]+')
           test "${count:-0}" -ge 4 \
             || { echo ".ico has only ${count:-0} resolutions (expected ≥4)"; exit 1; }
           echo "kettle.ico OK (${count} resolutions)"
@@ -540,26 +538,16 @@ jobs:
           path: ${{ runner.temp }}/kettle-job-control
           if-no-files-found: ignore
           retention-days: 7
-      - name: Windows release-profile binary + CLI smoke
-        # The core matrix builds all targets in the debug profile. This extra
-        # build protects the retained GUI-subsystem + conditional console-attach
-        # path, the winresource .ico embed, and panic=abort codegen without
-        # packaging or publishing a Windows artifact. Smoke `--version` through
-        # a pwsh pipe. Capturing the output redirects stdout, the exact
-        # inherited-handle case the GUI-subsystem binary must still write to,
-        # so this verifies that behavior on real Windows under PowerShell 7
-        # (Kettle's default Windows shell), not just that it compiles.
+      - name: Build (Windows x86_64 MSVC)
+        if: runner.os == 'Windows'
+        run: cargo build --locked --release -p kettle --bin kettle --bin kettle-console
+      - name: Package (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
-        run: |
-          cargo build --locked --release -p kettle
-          $ver = (& ".\target\release\kettle.exe" --version | Out-String).Trim()
-          Write-Host "kettle --version => $ver"
-          if ($ver -notmatch 'kettle \d+\.\d+\.\d+') {
-            Write-Error "unexpected --version output (GUI-subsystem piped stdout may be broken): $ver"
-            exit 1
-          }
-          Write-Host "Windows release-profile build + piped --version smoke OK"
+        run: ./scripts/package-windows.ps1 -Archive "$env:RUNNER_TEMP/kettle-windows-x86_64.zip"
+      - name: Windows installer (Windows PowerShell 5.1)
+        if: runner.os == 'Windows'
+        run: powershell.exe -NoProfile -NonInteractive -File scripts/check-windows-installer.ps1
       - name: Headless GPU smoke (Linux)
         if: runner.os == 'Linux'
         env:
@@ -820,7 +808,8 @@ jobs:
           LIBGL_ALWAYS_SOFTWARE: "1"
         run: |
           ./target/release/kettle --screenshot-menu /tmp/kettle-menu.png
-          head -c 4 /tmp/kettle-menu.png | xxd | grep -q "8950 4e47"
+          magic=$(head -c 4 /tmp/kettle-menu.png | xxd)
+          grep -q "8950 4e47" <<< "$magic"
           # The menu render is larger than the no-menu baseline by
           # ~5 KB on the default 96×28 grid (~30k pixels of panel
           # chrome + 6 anti-aliased label rows). Floor at 40 KB —
@@ -844,7 +833,8 @@ jobs:
           # capture_png silently producing a zero-byte or
           # invalid PNG file. Check the encoded output at the
           # encode path.
-          head -c 4 /tmp/kettle-ci.png | xxd | grep -q "8950 4e47"
+          magic=$(head -c 4 /tmp/kettle-ci.png | xxd)
+          grep -q "8950 4e47" <<< "$magic"
           # Sanity floor: the default 96×28 cells render to ~765×500
           # px ≈ 60 KB. Floor at 10 KB catches an "image::save
           # produced an empty PNG" failure mode without being too

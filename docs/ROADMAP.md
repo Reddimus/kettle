@@ -71,11 +71,8 @@ unrelated fixes.
   release cycle.
 * Keep installer, updater, signature, and rollback checks fail-closed.
 
-## Retired platform work
-
-The signed Windows MSI and its code-signing certificate are off the roadmap
-because Windows distribution ended with 3.3.0. Since 4.0.0, Windows is only a
-compile and regression CI leg; releases ship no Windows archive or installer.
+Windows 11 x64 support returns with a [ZIP and PowerShell installer](INSTALL.md#windows-11-x64)
+in 6.2.0. A signed MSI remains outside the roadmap.
 
 ## Quality bar
 

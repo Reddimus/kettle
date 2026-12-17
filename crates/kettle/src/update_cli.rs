@@ -13,8 +13,8 @@ fn prepare_failure_message(error: &UpdateError, notice: Option<&str>) -> Option<
         // Only these mean the executable belongs to something else.
         UpdateError::UnmanagedInstall(_) | UpdateError::UnsupportedPlatform => format!(
             "kettle update: {error}\nUse the package manager or installer that owns this \
-             executable. Self-update covers installs made by kettle's official Linux installer \
-             and the macOS kettle.app from the release page."
+             executable. Self-update covers installs made by kettle's official Windows 11 x64 \
+             or Linux installer and the macOS kettle.app from the release page."
         ),
         // An official install that needs a permission fix, or an interrupted
         // update it is still recovering.

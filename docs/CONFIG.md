@@ -87,10 +87,10 @@ configs were written against them: `green` is `#008000` and `gray`/`grey` is
 | `scrollback` | int / `infinite` | `10000` | Line-count history cap; `0`, `infinite` or `unlimited` = effectively unbounded before the byte cap is applied. Once older lines have been dropped, the top of the history is labelled **Start of kept history** with the number of lines the pane holds |
 | `scrollback-bytes` (`scrollback-byte-limit`, `scrollback-memory`) | bytes with optional `K`/`M`/`G`, `KiB`/`MiB`/`GiB`, or `0` | `64000000` | Per-pane scrollback memory budget (64 MB by default; the 10,000-line cap still applies). Includes the active screen, protects visible rows, and trims oldest history by reducing the effective line cap. `0` disables the byte cap and uses `scrollback` only. The budget is an **estimate over the inline grid**: it does not walk each cell's optional heap storage (combining marks, underline color, hyperlink), because that would mean touching every cell on the PTY reader's path. Those are separately bounded — combining marks are capped per cell, and OSC 8 link addresses (at most 4,096 bytes each) get an allowance of their own as large as this budget, after which new links show as plain text that does not open until older ones leave the history — so actual usage exceeds the configured value by a bounded factor rather than an unbounded one. The estimate counts every history line at the pane's full width, while hot history rows store only their cells up to a blank end and older rows move into compressed cold blocks (see [Scrollback row storage](architecture/terminal-core.md#scrollback-row-storage)), so a pane keeps the same number of lines in much less resident memory |
 | `window-padding-x` / `window-padding-y` | float | `12` | Inner padding (px), `0` or more |
-| `window-width` / `window-height` | int cells | unset | Initial fresh-window terminal grid size. Width is clamped `[20, 400]`, height `[8, 200]`. Unset, a fresh window opens at a `160x45` baseline (about 164 columns at the default font and padding) fitted to 90 % × 85 % of the monitor. On a 1366 px wide laptop that fit leaves about 154 columns at macOS's 13 px font, past the 144 Claude Code's fullscreen diff panel needs to auto-open (see [TERMINAL-CLIENT-COMPATIBILITY.md](TERMINAL-CLIENT-COMPATIBILITY.md#claude-code-diff-panel)); at the 14 px default elsewhere it leaves 143, and the panel opens once the window is maximized (159 columns). A 1280×720 or 1280×800 logical display gets 134 columns fresh and 149 maximized. If only one dimension is set, the other comes from that same `160x45` baseline, and an explicit value is honoured as typed rather than fitted. The font is measured before the window opens, so a set dimension opens at exactly that many cells. An unset dimension keeps the `160x45` baseline's pixel size, converted in logical pixels with an 8×16 px cell at macOS's 13 px font, scaled to about 8.6×17.2 px for the 14 px default elsewhere, so a HiDPI display gets the same grid and the default window (1304×744 px on macOS and 1403×800 px elsewhere, plus any titlebar band) holds about 164x44 cells at the default font and padding. Applied only as the startup seed; restored session geometry and explicit new-window geometry take precedence. For an ~800×600 px window, set `window-width = 98` / `window-height = 35` on macOS, or `92` / `33` at the 14 px default elsewhere (798×602 px before any titlebar band) |
+| `window-width` / `window-height` | int cells | unset | Initial fresh-window terminal grid size. Normal windows request a minimum of 320 × 200 logical pixels, wider for a vertical tab bar. Width is clamped `[20, 400]`, height `[8, 200]`. Unset, a fresh window opens at a `160x45` baseline (about 164 columns at the default font and padding) fitted to 90 % × 85 % of the monitor. On a 1366 px wide laptop that fit leaves about 154 columns at macOS's 13 px font, past the 144 Claude Code's fullscreen diff panel needs to auto-open (see [TERMINAL-CLIENT-COMPATIBILITY.md](TERMINAL-CLIENT-COMPATIBILITY.md#claude-code-diff-panel)); at the 14 px default elsewhere it leaves 143, and the panel opens once the window is maximized (159 columns). A 1280×720 or 1280×800 logical display gets 134 columns fresh and 149 maximized. If only one dimension is set, the other comes from that same `160x45` baseline, and an explicit value is honoured as typed rather than fitted. The font is measured before the window opens, so a set dimension opens at exactly that many cells. An unset dimension keeps the `160x45` baseline's pixel size, converted in logical pixels with an 8×16 px cell at macOS's 13 px font, scaled to about 8.6×17.2 px for the 14 px default elsewhere, so a HiDPI display gets the same grid and the default window (1304×744 px on macOS and 1403×800 px elsewhere, plus any titlebar band) holds about 164x44 cells at the default font and padding. Applied only as the startup seed; restored session geometry and explicit new-window geometry take precedence. For an ~800×600 px window, set `window-width = 98` / `window-height = 35` on macOS, or `92` / `33` at the 14 px default elsewhere (798×602 px before any titlebar band) |
 | `window-position-x` / `window-position-y` | int px | unset | Initial fresh-window position in physical pixels. Negative coordinates are valid for monitors left/above the primary display. Applied only as the startup seed; restored sessions and explicit new-window placement take precedence |
 | `background-opacity` | float | `0.86` macOS/Windows; `0.99` elsewhere | 0..1. Solid backgrounds request an alpha surface below `1.0`; transparent backgrounds use `background-opacity × background-darkness`; image backgrounds always allow decoded image alpha; starfield stays opaque because its shader covers the surface. macOS and Windows default to visible native material; other targets stay at 99% whether compositor blur is available or not. A lower value applies with or without blur, so GNOME and X11 show the transparency you set. Set this to `1.0` and `window-blur = false` for a fully opaque window. On macOS, the titlebar tab strip is opaque theme chrome; `macos-titlebar-style = native` keeps AppKit's opaque caption following the selected light or dark appearance |
-| `window-blur` | bool | `true` | Ask the window system to blur content behind Kettle. macOS keeps material behind the content and an opaque theme-matched titlebar band, follows the selected light or dark appearance, and becomes opaque when Reduce Transparency is enabled. Windows requests the system backdrop and palette-matches its DWM caption; without that backdrop (Windows 10, for one) the window keeps the configured opacity without blur. Other targets default to 99% opacity. Linux enables blur only when the active Wayland compositor advertises KWin's blur protocol; X11 (KDE Plasma's included) and other Wayland sessions, GNOME's included, keep the configured opacity without blur. Wherever blur is unavailable, Settings says so under the switch. A newly opened window is required when changing from an opaque startup surface |
+| `window-blur` | bool | `true` | Ask the window system to blur content behind Kettle. macOS keeps material behind the content and an opaque theme-matched titlebar band, follows the selected light or dark appearance, and becomes opaque when Reduce Transparency is enabled. Windows requests the system backdrop and palette-matches its DWM caption. Without that backdrop the window keeps the configured opacity without blur. Other targets default to 99% opacity. Linux enables blur only when the active Wayland compositor advertises KWin's blur protocol. X11 (including KDE Plasma) and other Wayland sessions (including GNOME) keep the configured opacity without blur. Wherever blur is unavailable, Settings says so under the switch. A newly opened window is required when changing from an opaque startup surface |
 | `cursor-style` | `block`\|`underline`\|`bar` (`beam`) | `block` | `beam` is an alias for `bar` |
 | `cursor-unfocused-style` | `hollow`\|`hidden`\|`unchanged` | `hollow` | Steady cursor in unfocused windows and split panes: hollow block, hidden, or the terminal-selected shape. Respects DEC cursor hiding and cursor colour. Applies live |
 | `cursor-style-blink` (`cursor-blink`, `cursor_blink`) | bool | `true` | Cursor blinks while the window is focused. After anything that restarts the blink (typing, a click in the terminal, focus; see `cursor-blink-timeout`) the cursor stays visible for one whole blink period, twice `cursor-blink-interval`, before it first goes dark, so it never disappears half a second after you touch the terminal. The short alias `cursor-blink` is the spelling the right-click Preferences submenu writes back |
@@ -102,7 +102,7 @@ configs were written against them: `green` is `#008000` and `gray`/`grey` is
 | `modify-other-keys` (`modify_other_keys`) | `auto`\|`always`\|`off` | `auto` | Controls only Kettle's modified-Enter fallback before an application queries or sets a keyboard protocol. `auto` recognizes Codex, Claude Code, Gemini, and OpenCode. On Unix/macOS it requires noncanonical input and a fresh foreground process-group match to either the direct launch identity or the background process snapshot. On Windows it requires a running command with one unambiguous shell-child branch containing a recognized composer, or a direct composer launch; helper forks below that composer are supported. Nested shells, readline/libedit programs, SSH/WSL transports, wrappers, and snapshots without a recognized composer receive plain Enter, preventing the literal `;2;13~` suffix an unsolicited xterm sequence can leave behind. Use `always` for an unrecognized or unobservable client, including one inside SSH/WSL; legacy `enter` is its alias. `off` removes the fallback. All modes still honor application-selected xterm levels and Kitty CSI-u, which take precedence. Reloads live, and GUI, control-plane `send_keys`, and broadcast input evaluate the policy separately for each target pane |
 | `keybind-yield` (`keybind_yield`) | `auto`\|`off` | `auto` | Which default chords a program in the pane gets while it owns the keyboard: its screen is the alternate screen or has mouse reporting on, or it negotiated the kitty keyboard protocol or xterm `modifyOtherKeys` while shell integration does not show the shell at its prompt (a fish prompt's own kitty flags do not count). `auto` gives such a program `Shift+Arrow` (split resize) always, so Codex's `Shift+Left` (answer a queued question) and Neovim's `Shift+Arrow` motions work. It also gives it jump to prompt (`Ctrl+Up/Down`, `Cmd+Up/Down` on macOS), scrolling (`Shift+PageUp/PageDown`, `Ctrl+Shift+Up/Down`, `Ctrl+Home/End`), `Shift+Home/End`, tab switching (`Ctrl+PageUp/PageDown`, `Ctrl+Shift+PageUp/PageDown`, `Alt+1`-`9`, and `Cmd+1`-`9` and `Shift+Cmd+]/[` on macOS), but only when Kettle's action would do nothing (no prompt to jump to, nothing to scroll, one tab, no selection to extend) and the view is not scrolled into history. Pane focus (`Ctrl+Shift+N/P`, and `Cmd+Opt+Arrow`/`Ctrl+Cmd+Arrow` on macOS) goes to it the same way when focus has nowhere to go (a zoomed split, one pane, or no pane on that side) and its keyboard protocol sends the chord as itself. Copy, every other chord (among them `Shift+Cmd+W` and `Cmd+A` on macOS), and every chord while broadcast input is on stay Kettle's, as does a chord you bind yourself, even to its default action. `off` keeps every default chord Kettle's, as in 4.8. See [Keys a program shares with Kettle](TERMINAL-CLIENT-COMPATIBILITY.md#keys-a-program-shares-with-kettle) |
 | `paste-images` (`paste-image`) | bool | `on` | Turn a clipboard bitmap into an owner-only temporary PNG and paste its quoted path. A bitmap is pasted only when the clipboard offers no file list and no text: text wins on every platform. Kettle keeps at most 64 files and 256 MiB of final PNG data per process, rejects source buffers above 256 MiB, removes partial writes, and deletes successful files at exit. On Linux, on native Wayland and X11 alike, a copied PNG is read up to 64 MiB within two seconds, decoded with limits set before any pixel is allocated (16,384 px a side, 256 MiB) and re-encoded; one that cannot be read or stored pastes nothing and shows a notice. `off` disables bitmap materialization without changing ordinary file paste. See [Clipboard and paste](architecture/clipboard.md#private-clipboard-images-and-video-receipts) for the descriptor, identity, and crash-cleanup model |
-| `paste-image-preview` (`paste_image_preview`) | bool | `on` | After the initiating pane accepts its own Kettle-created bitmap path, show a pane-local thumbnail receipt. It expands for four seconds, then contracts until its 30-second lifetime ends. Hover pauses that timer, but a two-minute hard limit always removes the receipt. The newest media paste replaces the previous receipt, and later keyboard, paste, or control input dismisses it because the command line may have changed. The card reports the image dimensions and never claims the client attached or opened it. Click the body to preview the retained PNG in Kettle or `×` to dismiss it. The preview follows `media-open-mode` and leaves the pasted command line unchanged. Remote panes warn that the path is local. `off` avoids creating or retaining preview pixels without disabling bitmap-to-path paste. Arbitrary paths are never previewed |
+| `paste-image-preview` (`paste_image_preview`) | bool | `on` | After the initiating pane accepts its own Kettle-created bitmap path, show a pane-local thumbnail receipt. It expands for four seconds, then contracts until its 30-second lifetime ends. Hover pauses that timer, but a two-minute hard limit always removes the receipt. The newest media paste replaces the previous receipt, and later keyboard, paste, or control input dismisses it because the command line may have changed. The card reports the image dimensions and never claims the client attached or opened it. With the macOS or Linux media worker, click to preview the PNG using `media-open-mode`. Otherwise a click dismisses the receipt. `×` always dismisses it. Both actions leave the command line unchanged. Remote panes warn that the path is local. `off` avoids creating or retaining preview pixels without disabling bitmap-to-path paste. Arbitrary paths are never previewed |
 | `paste-files` | bool | `on` | Paste copied files as shell-quoted local paths. WSL panes receive translated `/mnt/…` paths. `off` also suppresses the plain-text copy of the paths that file managers may provide. Drag and drop remains available. Linux limits and text fallback are described in [Clipboard and paste](CLIPBOARD-AND-PASTE.md#linux-and-wayland-limits) |
 | `paste-video-preview` (`paste_video_preview`) | bool | `on` | Show the same pane-local receipt for an explicitly copied or dropped video path after that pane accepts the paste. The first video gets a bounded poster; a batch reports its count. On macOS and Linux the poster comes from the sandboxed media worker, through the decoders a shown video uses (AVFoundation on macOS, then your ffmpeg); on Linux, a video no decoder can read falls back to its integrity-checked Freedesktop thumbnail-cache entry, which the worker reads. Windows uses the Shell thumbnail API. Without a poster the receipt keeps its generic one. Kettle itself never decodes video, scans terminal text, or opens a video from the card; clicking its body or `×` only dismisses the receipt. Two background threads feed an eight-job queue. A hidden check validates the file with a two-second deadline and one fresh-child retry after a deadline failure (on macOS and Linux it decodes nothing; on Windows it also asks the Shell for the poster); if a child cannot be reaped, that queue thread retires. One 20-second deadline from the paste bounds the checks and the poster, and pending receipt state expires two seconds after it. Preview eligibility requires a trusted non-link regular file and parent chain. Sources that fail the platform trust checks keep normal path paste but get no receipt; on Unix this includes files writable by another user or a shared group, and hard-linked files. The check holds the source open and revalidates it before it answers (on Windows, around the Shell call); on macOS and Linux a poster is kept only when a second check finds the same file with the same sampled contents. A video is decoded only inside the worker's sandbox; a cached thumbnail is an image, so like any image it renders in the bounded worker even where the sandbox cannot be applied. `off` leaves path paste unchanged and skips poster work |
 | `record` | `off`\|`on` | `off` | Arm the session recorder at launch, writing an asciicast trace of the window session. **Off by default.** Recording captures on-screen output verbatim — review a trace before sharing it. `--record PATH` / `--record-dir DIR` / `KETTLE_RECORD*` override this for a single launch. The window title carries `[REC]` while active. See [RECORDING.md](RECORDING.md) |
@@ -136,9 +136,9 @@ configs were written against them: `green` is `#008000` and `gray`/`grey` is
 | `cursor-blink-interval` | int ms | `530` | Cursor blink half-period: how long the cursor stays on, and then off, while it blinks. A restart of the blink first holds the cursor visible for two half-periods (1060 ms by default), then the on and off phases alternate. Clamped to `50`-`5000` |
 | `cursor-blink-timeout` | int s | `10` | Stop blinking after this many seconds without typing, leaving the cursor visible. Typing, pasting, clicking in the terminal, refocusing, or changing a setting restarts the blink, each time holding the cursor visible for one whole blink period first (see `cursor-blink-interval`), and the cursor stays solid while you drag a selection; output, moving the pointer and scrolling do not, as in kitty and Alacritty. `0` blinks for as long as the window is focused. Clamped to `0`-`3600`. The default matches GTK's cursor blink timeout, which Terminator follows. An idle window that stops drawing lets macOS release the GPU memory it holds while drawing. On macOS an idle window stops drawing its blink sooner, at an on-to-off edge after one quiet half-period (see `macos-cursor-blink-layer`), and the timeout still stops the blink on its visible phase |
 | `macos-cursor-blink-layer` | bool | `true` | macOS only. Once a focused window has drawn nothing but its cursor blink for one half-period, the window server blinks the cursor in a Core Animation layer: Kettle presents no frame and does not wake until something else changes, such as typing, output, focus, a resize or a setting, which returns the blink to Kettle. macOS then releases the GPU driver memory a drawing window holds. Each blink looks the same either way. An inverted glyph that overhangs a block cursor in a translucent window, and any failure to set up the layer, keep the redrawn blink. `false` redraws the window at every blink. Applies on live reload. The key is parsed but reported inert on other platforms, so one shared config works everywhere |
-| `tab-silence-threshold-ms` (`tab-silence-threshold`) | int ms | `10000` | An inactive tab whose unseen output went quiet for this long transitions from the filled `Output` dot to the `Silent` ring (on a top or bottom tab bar; vertical tabs show a dim dot until 6.1). Clamped `[1000, 600_000]` |
+| `tab-silence-threshold-ms` (`tab-silence-threshold`) | int ms | `10000` | An inactive tab whose unseen output went quiet for this long transitions from the filled `Output` dot to the `Silent` ring on a top or bottom tab bar (vertical tabs show a dim dot). Clamped `[1000, 600_000]` |
 | `command-notify-threshold-ms` (`command-notify-threshold`) | int ms | `5000` | Minimum command duration before Kettle fires a desktop notification when an OSC 133 D (CommandEnd) event arrives **while the window is unfocused**. `0` disables. Requires shell integration because the shell emits the event. Clamped `[0, 86_400_000]` |
-| `copy-on-select` | bool | `true` | Auto-copy the selection to the clipboard on release |
+| `copy-on-select` | bool | `true` | Copy on mouse release, `Shift+Home`, `Shift+End` or Select All |
 | `copy-trim-whitespace` | bool | `true` | Drop trailing whitespace at the end of each copied line, whether the program printed it or it is cell padding. Spaces inside a line are kept. `false` copies the selection exactly as displayed, including rectangular block widths. Applies to manual copy, copy on selection and vi-mode yank; live in Settings |
 | `update-policy` | `off`\|`notify`\|`auto` | `auto` | Stable-channel behavior after the first-launch privacy skip: no automatic request, a brief top-center update toast, or an authenticated background install used on the next launch. **`auto` is the default** (kettle keeps itself current, oh-my-zsh style); set `off` to opt out. Official installer ownership is required for installation. See [UPDATES.md](UPDATES.md) |
 | `update-check-interval-hours` | int hours | `24` | How often the background check may contact the release feed. Default 24 (daily); floored at 1. `update-policy = off` disables checking regardless |
@@ -147,14 +147,14 @@ configs were written against them: `green` is `#008000` and `gray`/`grey` is
 | `restore-scrollback-lines` (`restore_scrollback_lines`) | int 0–10000 | `1000` | Recent primary-screen and scrollback rows saved per pane in restore mode, bounded to 8 MiB across the session. `0` disables output persistence and removes the old content file. Each row is capped at 16 KiB of UTF-8 text and SGR. Oversized numeric values clamp to 10000 and produce a config diagnostic. See [SESSION-RESTORE.md](SESSION-RESTORE.md) |
 | `restore-scrollback-remote` (`restore_scrollback_remote`) | bool | `false` | Include detected remote/SSH/container panes in saved output. Off by default because server output may contain sensitive data that should not be copied to local disk without opting in. A pane stays excluded after `ssh` exits until the remote session's rows have left its scrollback. Layout and working-directory restore are unchanged |
 | `agent-server` | `off`\|`read-only`\|`full` | `off` | The agent control server mode. **Off by default.** When enabled, kettle starts a local-IPC control server that an AI agent / `kettle ctl` / `kettle mcp` can use to read the screen and drive panes (`read-only` reads / lists / subscribes; `full` also sends text + runs commands). Security: local-only — a Unix domain socket (mode `0600`) or a Windows named pipe (current-user DACL); no TCP. `--agent-server <mode>` is the per-launch override. `agent-server` applies at launch; a reload does not change it. See [docs/AGENT.md](AGENT.md) |
-| `agent-display` (alias `agent_display`) | bool | `false` | Agent previews: let agents show media in kettle without granting them screen reads or input. On its own it starts the control server for display requests only, which refuse every read (`display_only`) and mutation (`read_only`); `agent-server = full` already includes display. Agents show media with `show` (or `kettle show`), which lands on the media shelf of the pane they run in. Turning it on (here or in Settings → Agents) applies at once, also for open connections; turning it off applies at the next launch. `--agent-display on\|off` is the per-launch override; `--agent-server off` alone also turns display off, and a reload never overrides either flag. See [docs/AGENT.md](AGENT.md) |
+| `agent-display` (alias `agent_display`) | bool | `false` | On macOS and Linux agents can show media on the calling pane's shelf with `show` or `kettle show`. Windows has no media worker. On its own this setting starts the server for display only, refusing reads (`display_only`) and mutations (`read_only`). `agent-server = full` includes display. Enabling previews here or in Settings → Agents applies at once, even to open connections. Disabling takes effect on the next launch. `--agent-display on\|off` overrides this setting for one launch. `--agent-server off` alone also disables display. A reload never overrides either flag. See [AGENT.md](AGENT.md#showing-media) |
 | `agent-display-codex` (alias `agent_display_codex`) | bool | `false` | Codex previews: the zsh or fish a new pane starts defines `codex` as the function `kettle agent-setup --print` prints: zsh through a Kettle-owned, read-only `.zshenv` and a borrowed `ZDOTDIR` it puts back, fish through code run after your configuration (`fish -C`). Needs `agent-display`. Your own `codex` function (defined or autoloadable) still wins, and `kettle agent-setup --status` reports it. Aliases are not checked; fish abbreviations do not suppress Kettle's function. Other shells use the printed function; panes already open keep what they started with. See [Wrapping your own claude or codex function](AGENT.md#wrapping-your-own-claude-or-codex-function). |
 | `agent-display-agy` (alias `agent_display_agy`) | bool | `false` | agy previews: enables the explicitly installed native display plugin and its visual guidance. Install with `kettle agent-setup --agent agy --install`; start a new agy session afterwards. Explicit artifact fallback requires a signed macOS agy TUI with foreground terminal input. MCP display also supports Linux. Delivery uses the media shelf; native agy hooks cannot print Kettle inline cards. Needs `agent-display`. |
 | `add-kettle-to-path` (alias `add_kettle_to_path`) | `auto`\|`off` | `auto` | macOS and Linux: a new pane whose `PATH`, after the configured `env`, has no executable `kettle` gets the running Kettle's folder appended, after every entry, so `kettle show`, `kettle mcp` and `kettle agent-setup` work there; it is never put in front of your commands, and never a translocated copy's folder (run Kettle from `/Applications` first). Only absolute entries are looked in, and an empty `PATH` (which means the working directory) is left as it is. `off` leaves the `PATH` as configured. Panes already open keep theirs. |
 | `video-preview-hover` (alias `video_preview_hover`) | bool | `off` | Loop a video's silent preview while the pointer rests on its lane, for at most four seconds, from frames the lane already holds; it never starts decoding. Held back by `reduce-motion`. Applies live. |
 | `reduce-motion` (alias `reduce_motion`) | `auto`\|`on`\|`off` | `auto` | Whether Kettle avoids motion it would start on its own: the video hover preview, the visual-bell flash (the bell mark on the tab still shows), the toasts' fade, the quick terminal's slide in and out, the 140 ms open and 110 ms close of the command palette and other pickers, context menus, Settings, the find bar and confirmation dialogs, the 140 ms tab strip reflow when a tab opens or closes, the 140 ms Settings toggle and 120 ms scrollbar ease (all snapping immediately), the 450 ms prompt-jump arrival wash (shown as a static tint instead of fading), and an animated background (a starfield or animated image holds the frame it shows). `auto` follows macOS Reduce Motion, or on Linux the Settings portal's reduced-motion preference and, where the portal has none, GNOME's animations setting (`enable-animations`), read through the portal or, in a GNOME session it does not answer for, with `gsettings`; where the desktop says neither, motion is allowed. `on` always avoids it; `off` never. A preview the user starts plays either way. Applies live. |
 | `media-open-mode` (alias `media_open_mode`) | `overlay`\|`lane` | `overlay` | How manual previews open. `overlay` centers within 90% of the owning split without resizing its terminal. Esc or a backdrop click closes it; Pin moves the same preview into a lane. Applies to newly opened previews. |
-| `preview-lane-side` (alias `preview_lane_side`) | `bottom`\|`right` | `bottom` | Where a pane's preview lane opens: `bottom` keeps the terminal's columns, `right` keeps its rows. A lane takes about 40% of the pane and leaves the terminal at least 20 columns and 5 rows. Applies to lanes opened after it changes. See **Media** under keybind actions. |
+| `preview-lane-side` (alias `preview_lane_side`) | `bottom`\|`right` | `bottom` | Where new preview lanes open. `bottom` keeps the terminal's columns, `right` keeps its rows. See **Media** under keybind actions for sizing. |
 | `agent-display-claude-code` (alias `agent_display_claude_code`) | bool | `false` | Claude Code previews: Claude Code started in a new pane gets Kettle's own plugin (the display server and the hook that prints inline cards) through `CLAUDE_CODE_PLUGIN_DIRS`. Needs `agent-display`. Kettle writes the plugin into its own data directory, checks it before every new pane, and offers nothing while Claude Code's managed policy forbids plugins from the environment; it changes none of Claude Code's settings. On Linux, Kettle also offers a `claude` launch function for cards. Your own `claude` function (defined or autoloadable) still wins, and `kettle agent-setup --status` reports it. Aliases are not checked; fish abbreviations do not suppress Kettle's function. See [Wrapping your own claude or codex function](AGENT.md#wrapping-your-own-claude-or-codex-function). Panes already open keep what they started with. See [Kettle's Claude Code plugin](AGENT.md#kettles-claude-code-plugin) |
 | `agent-badge` | string | `"[agent] "` | The per-pane titlebar prefix shown while an agent connection has the pane attached. Set to any glyph you like (`agent-badge = 🤖 `); empty disables it |
 | `scroll-on-keystroke` (`scroll-on-input`) | bool | `true` | Jump back to the bottom when the user types while scrolled back |
@@ -162,7 +162,7 @@ configs were written against them: `green` is `#008000` and `gray`/`grey` is
 | `mouse-hide-while-typing` (`mouse-hide`) | bool | `true` | Hide the OS mouse cursor while typing and show it again on mouse movement |
 | `word-delimiters` (`selection-word-chars`, `semantic-escape-chars`) | string | engine default | Characters that delimit a word for double-click selection. Leave empty for the engine default. For example, `()[]{}` makes `/` part of a word so paths and URLs select as one unit |
 | `font-feature` | string | — | OpenType feature(s), repeatable / comma-list. Forms: `liga`, `+calt`, `-liga`, `liga off`, `ss01`, `cv01=2`, `zero 1`. Applied on top of the ligature toggle |
-| `command` / `shell` | string | `$SHELL` | Program to launch |
+| `command` / `shell` | string | `$SHELL` on Unix, PowerShell on Windows | Program to launch. Windows tries `pwsh.exe`, then `powershell.exe`, then `%ComSpec%` |
 | `ssh-host` | `name=user@host` | — | Repeatable; named target for the `Ctrl+Shift+S` SSH launcher, which can also add and remove these lines (see [SSH launcher](#ssh-launcher)). The name is a label of 1–128 bytes with no `=` and no control or bidi characters; interior spaces are fine. The target is at most 512 bytes, cannot start with `-` and cannot contain whitespace, control or bidi characters; Kettle passes it to `ssh` after `--`. Entries that break these rules are ignored and reported by `--check-config` |
 | `ssh-config-hosts` | bool | `true` | The SSH launcher also lists the `Host` aliases in `~/.ssh/config` (`%USERPROFILE%\.ssh\config` on Windows), read each time the launcher opens. See [SSH launcher](#ssh-launcher). `false` stops Kettle reading that file |
 | `keybind` | `trigger=action` | built in map | Repeatable |
@@ -185,7 +185,7 @@ configs were written against them: `green` is `#008000` and `gray`/`grey` is
 | `backspace-binding` | `ascii-del`\|`control-h`\|`escape-sequence`\|`auto` | `ascii-del` | Startup byte(s) the Backspace key sends; an application can override them with DEC mode 67 until terminal reset. `ascii-del` = `0x7f` (the modern default); `control-h` = `0x08` for hosts expecting the old binding |
 | `delete-binding` | `ascii-del`\|`control-h`\|`escape-sequence`\|`auto` | `escape-sequence` | Byte(s) the Delete key sends. `escape-sequence` = the standard `CSI 3~` |
 | `login-shell` | bool | `false` | Launch the shell a `command` names as a login shell (`-l`). On macOS and Linux your default shell already starts as a login shell, with `-` and its name as `argv[0]`, so it needs no flag; on Windows the default shells (pwsh, powershell, cmd) take no `-l`, so `login-shell` leaves them alone. Ignored for `wsl.exe` (where `-l` means "list distros" — see the WSL note below) |
-| `shell-integration` (alias `shell_integration`) | `auto`\|`off` | `auto` | New macOS/Linux panes automatically load integration for the default bash, zsh or fish, or a `command` naming just that shell. User startup runs once before Kettle's hooks; each bootstrap clears its borrowed environment when it runs. Bash uses `--posix`/`ENV` while preserving login state; macOS system Bash 3.2 is launched untouched and needs manual hooks. Zsh uses a private `ZDOTDIR`; fish removes its injected `XDG_DATA_DIRS` entry while preserving user edits. Bash startup-only flags also receive hooks. Scripts, other arguments, SSH, sudo and other wrappers are left alone. `off` disables automatic hooks; legacy `on`/`true` and `false` still work. Manual snippets still work. See [SHELL-INTEGRATION.md](SHELL-INTEGRATION.md). |
+| `shell-integration` (alias `shell_integration`) | `auto`\|`off` | `auto` | New panes load hooks for the default shell or a bare shell command (Bash, Zsh or Fish on macOS and Linux, [PowerShell on Windows](SHELL-INTEGRATION.md#windows-installer)). User startup runs once before the hooks. Each bootstrap clears its borrowed environment. Bash uses `--posix`/`ENV` and preserves login state. Bash startup-only flags also receive hooks. macOS system Bash 3.2 needs manual setup. Zsh uses a private `ZDOTDIR`. Fish removes its injected `XDG_DATA_DIRS` entry while preserving user edits. Scripts, other arguments, SSH, sudo and other wrappers are left alone. `off` disables automatic hooks. Legacy `on`/`true` and `false` still work. See [manual setup](SHELL-INTEGRATION.md#enabling-it-manually-in-your-shell). |
 | `completion-overlay` | `auto`\|`off` | `auto` | Present shell-owned candidates in a detached card aligned with the command's first editable column and never at the cursor. Kettle prefers the lane above the command and flips the card below its final wrapped row when that shows more results. The card stays inside the active pane's terminal grid and never covers the command, pane title, or tab bar. If neither lane fits or the pane is narrower than 20 columns, no card is drawn. Wrapped input falls back to the first grid column. `auto` replaces only stock Fish or PowerShell bindings, never custom bindings, and stays off inside tmux/screen. Bash and Zsh provide cooperative helpers. The shell still owns matching and edits. Changes apply to new shells so an existing wrapper never becomes invisible mid-session |
 | `term` | string | `xterm-256color` | The `TERM` value exported to the PTY |
 | `colorterm` | string | `truecolor` | The `COLORTERM` value exported to the PTY (advertises 24-bit color) |
@@ -254,17 +254,18 @@ path.
 **What is read.** Only when `ssh-config-hosts` is on (the default), and only
 when the launcher opens: `$HOME/.ssh/config`, or `%USERPROFILE%\.ssh\config`
 on Windows (a Git Bash `HOME` is ignored there). Kettle never writes that file.
-Only `Host` lines are parsed, and only literal aliases made of ASCII letters,
-digits and `. _ ~ + : -` that do not start with `-` are kept. Patterns (`*`,
+Kettle keeps literal `Host` aliases made of ASCII letters,
+digits and `. _ ~ + : -` that do not start with `-`. Patterns (`*`,
 `?`, `!`, `,`), quoted names with spaces, aliases containing `@`, and
-non-ASCII aliases are skipped. `Match` blocks contribute nothing, and `Include`
-is not followed, so hosts kept in `~/.ssh/config.d/*` do not appear (you can
-still type them). An alias equal to an `ssh-host` name or target, ignoring
+non-ASCII aliases are skipped. Kettle follows `Include` at file scope, under
+`Host *` or under `Match all`. It skips conditional includes. Relative paths
+start at the SSH config directory, and `~/` starts at your home directory. An alias equal to an `ssh-host` name or target, ignoring
 case, is shown once, as the `ssh-host` row; aliases that differ only in case
 are one alias.
 
-**Bounds and permissions.** At most 256 KiB of the file is read; a longer file
-is parsed up to its last complete line within that prefix. At most 256 aliases
+**Bounds and permissions.** The launcher follows up to 32 included files,
+four levels deep, and scans up to 2,048 directory entries for globs. Across
+all files it reads up to 256 KiB, stopping at a complete line. At most 256 aliases
 of at most 255 bytes each are kept. The file is opened the way Kettle opens its
 own config: a symlinked dotfile is followed only through trusted folders, and
 the file is skipped if anyone other than you, root or an administrator can
@@ -290,6 +291,15 @@ never reads `~/.ssh/config`.
 window. It shows the current match position and exact total beside the query (for example, `3/122`), **No matches** when empty, and **Counting…** while its bounded count scan is incomplete. Its controls are Editor, Previous, Next, Wrap, Case, Regex, Invert, and Close;
 `search-wrap`, `search-case-sensitive`, and `invert-search` are also available
 in **Settings → Search**. Changes made from either surface persist to the config.
+
+To search other panes, press `Ctrl+Alt+Shift+F` or `Cmd+Shift+F` on macOS
+(**Find Across Panes & Tabs**). It carries over the open search bar's text
+and looks for it literally in the current window, starting with this pane
+and tab. Choose a row and press `Enter` to jump there. If output changes
+or a resize makes the match ambiguous, choose again from the refreshed
+results. The picker checks recent output (about 2,000 rows per pane, less
+for long lines) and lists up to 16 results per pane and 64 overall.
+Use the search bar in one pane for older history or a regex.
 
 Patterns use Rust regex syntax through `regex-automata`'s meta engine and are
 limited to **4096 UTF-8 bytes**. A pattern that **fails to parse** is retried as
@@ -358,7 +368,7 @@ belongs to the OS window, which remembers the last query per pane.
 
 `Enter` follows the configured default direction and `Shift+Enter` reverses it;
 `F3` / `Shift+F3` are always Next / Previous, and so are `Cmd+G` / `Shift+Cmd+G`
-(`Ctrl+G` / `Ctrl+Shift+G` on Linux). The `start_search` shortcut pressed again
+(`Ctrl+G` / `Ctrl+Shift+G` on Linux and Windows). Repeating `start_search`
 returns to the query and selects it. Clicking a button runs it without taking
 focus from the query. A button acts when released over it, so moving off before
 releasing cancels, and Space or Enter on a focused toggle or Close acts once
@@ -370,8 +380,8 @@ AstroNvim, Codex CLI, Claude Code CLI, or any other program in the PTY.
 The query edits like a native text field: word movement and deletion with
 `Option` on macOS or `Ctrl` elsewhere, `Cmd+Left` / `Cmd+Right` and
 `Cmd+Backspace` / `Cmd+Delete` for the line ends on macOS, and undo with
-`Cmd+Z` / `Shift+Cmd+Z` (`Ctrl+Z` / `Ctrl+Shift+Z` on Linux). Typing, or a
-held Backspace, undoes in one step. On macOS, `Ctrl+A` / `E` / `B` / `F` /
+`Cmd+Z` / `Shift+Cmd+Z` (`Ctrl+Z` / `Ctrl+Shift+Z` on Linux and Windows).
+Typing or holding Backspace undoes in one step. On macOS, `Ctrl+A` / `E` / `B` / `F` /
 `D` / `H` work as in its text fields, and `Ctrl+K` deletes to the end when
 `vim-menu-nav` is off; with it on (the default), `Ctrl+J` / `K` / `N` / `P`
 step through matches. `Shift+Left` / `Shift+Right` and `Shift+Home` /
@@ -379,14 +389,13 @@ step through matches. `Shift+Left` / `Shift+Right` and `Shift+Home` /
 bottom bound to them work once the bar closes or a button has focus.
 
 Kettle's other shortcuts keep working while the bar is open: a new tab, font
-zoom, tab switching (with `Alt+1`…`9` on Linux too), split focus, vertical split
-resize, scrolling, and the rest. The bar follows focus to another pane.
+zoom, tab switching (`Alt+1`…`9` on Linux and Windows), split focus, vertical
+split resize, scrolling, and the rest. The bar follows focus to another pane.
 Shortcuts that type into the terminal do nothing while the bar is open: `text:`
 bindings, `send_newline`, `paste_primary`, and the pane-number inserts. Paste
 goes into the query, and Copy takes the query's selection if it has one,
-otherwise the text selected in the grid. On Linux, `Ctrl+Shift+A` and
-`Ctrl+Shift+X` keep their split and zoom meanings rather than selecting or
-cutting the query.
+otherwise the text selected in the grid. On Linux and Windows, `Ctrl+Shift+A`
+still splits the pane and `Ctrl+Shift+X` toggles zoom.
 
 ### Auto light/dark theme switching
 
@@ -432,7 +441,8 @@ dark-theme  = TokyoNight Night
 ```
 
 Add `theme-schedule` when you want kettle to ignore OS appearance changes and
-switch by time instead:
+switch by time. With a schedule, `ToggleLightDark` changes the current theme
+until the next scheduled switch and leaves the saved mode alone.
 
 ```ini
 theme-mode     = auto
@@ -492,7 +502,7 @@ and the keybind map, for example `keybind = ctrl+grave=toggle_quick_terminal`.
 |---|---|---|---|
 | `quick-terminal-position` | `top` \| `bottom` \| `left` \| `right` \| `center` | `top` | Screen edge, or centered; Wayland delegates placement to the desktop |
 | `quick-terminal-size` | integer percent, 1-100 | `40` | Top/bottom use this fraction of screen height and full width; left/right use this fraction of width and full height; center and Wayland use this fraction of both dimensions |
-| `quick-terminal-hotkey` | modified key chord, or `none` | unset | Examples: `ctrl+grave`, `cmd+escape`. Settings has a key-capture field; bare Delete/Backspace clears it and bare Esc cancels capture |
+| `quick-terminal-hotkey` | modified key chord, `none` or empty | unset | Use a chord such as `ctrl+grave` or `cmd+escape`. Set `none` or leave the value empty to clear it. In Settings, press Delete or Backspace to clear it or Esc to cancel capture |
 | `quick-terminal-animation` | bool | `true` | Slide into view on show and back out on hide, 150 ms each way, unless `reduce-motion` holds motion back (`on`, or the system's Reduce Motion under `auto`; `off` slides either way). A toggle mid-slide turns it around. `false` makes it instant. Kettle does not slide on Wayland |
 | `quick-terminal-autohide` | bool | `true` | Hide when another application gains focus. Switching to another Kettle window keeps it visible |
 
@@ -568,7 +578,7 @@ table. For example, `show-titlebar` and `show_titlebar` are equivalent.
 | `title-receive-bg-color` / `-fg-color` | color | window accent / theme `cursor-text` | Titlebar colors of a pane that receives broadcast input; unset values follow the active theme cascade |
 | `title-inactive-bg-color` / `-fg-color` | color | theme `palette[8]` / theme foreground | Idle-pane titlebar colors; unset values follow the active theme cascade |
 | `background-type` | enum | `solid` | `solid` \| `transparent` \| `image` \| `starfield` (a zero-config procedural GPU starfield that needs no `background-image`; a fixed built-in example whose look is not tunable). Surfaced in Settings → Background. See **[BACKGROUNDS.md](BACKGROUNDS.md)** |
-| `background-image` | path | — | Wallpaper image (for `background-type = image`). Supports PNG/JPEG/WebP/BMP/GIF, **animated GIF / APNG / animated WebP** (plays as a moving background — see `background-animation`). Tilde expansion supported. Editable inline in Settings → Background. Curated sources in **[BACKGROUNDS.md](BACKGROUNDS.md)** |
+| `background-image` | path | — | Wallpaper image (for `background-type = image`). Supports PNG/JPEG/WebP/BMP/GIF, **animated GIF / APNG / animated WebP** (plays as a moving background — see `background-animation`). Choose a file in Settings → Background or use Shift+Enter to edit the path (`~/` works). Curated sources in **[BACKGROUNDS.md](BACKGROUNDS.md)** |
 | `chrome-background` | enum | `theme` | When a wallpaper (`image` or `starfield`) is set, the opaque fill of the window chrome strips (tab bar, status bar) so the background never bleeds through them: `theme` (the theme's chrome color — default) \| `auto` (the background's average color, kept readable under the tab text; black over the starfield) \| `black` \| `white`. Without a wallpaper, strips use a slightly darker theme background instead of the ANSI bright-black colour, in every mode |
 | `background-animation` | enum | `always` | How an animated background (a `starfield` or an animated `background-image`) plays: `always` (`on`/`true`, the default; animate even when unfocused, but still freeze when the window is minimized/occluded) \| `when-focused` (`focused`, animate only while focused, zero idle otherwise — battery-friendly) \| `off` (`static`/`false`, freeze on first frame). While `reduce-motion` holds motion back, `always` and `when-focused` hold the frame showing when motion stopped and schedule no frames; `off` still shows the first frame. Surfaced in Settings → Background |
 | `background-image-mode` | enum | `stretch_and_fill` | `stretch_and_fill` \| `tile` \| `center` \| `scale` (aspect-preserving fit) |
@@ -998,7 +1008,8 @@ rows, from its OSC 133 C and D marks (see
 [SHELL-INTEGRATION.md](SHELL-INTEGRATION.md#selecting-a-commands-output));
 in the command palette and the right-click menu, bindable, no default chord.
 
-**Search + jump**: `start_search` (`search`), `toggle_search_regex`, `prev_prompt`
+**Search + jump**: `start_search` (`search`), `start_global_search` (`global_search`),
+`toggle_search_regex`, `prev_prompt`
 (`jump_to_prompt_prev`), `next_prompt` (`jump_to_prompt_next`).
 
 **Scrollback**: `scroll_line_up`, `scroll_line_down`, `scroll_page_up`,
@@ -1075,7 +1086,9 @@ inline rename overlay for the OS window / active tab / focused pane). None has
 a default key. `edit_tab_title` is also "Rename tab…" in the command palette
 and Rename Tab… in the macOS Window menu; all three are in the right-click
 menu as Set Window / Tab / Pane Title…, and a tab's own right-click menu has
-Rename Tab… for that tab. Double-clicking a tab renames it too.
+Rename Tab… for that tab. Double-clicking a tab renames it too. Edit a tab or pane title
+in place when it fits. If the title is hidden or too narrow, use the editor
+that opens across the top of the window.
 
 **Media**: `open_media_shelf` opens the focused pane's newest shelf item,
 or closes its open preview. Clicking an inline card opens that item. By
@@ -1087,43 +1100,58 @@ reaching the terminal. Video waits for Play.
 
 Choose **Pin** (or P) to keep the same item, zoom and playback in a lane.
 Only then does the terminal resize. `media-open-mode = lane` opens directly
-in that layout. A lane takes about 40% of the pane on `preview-lane-side`,
-leaving at least 20 terminal columns and 5 rows. With less room it becomes
-a strip along the bottom, tall enough for 24-point buttons where the terminal
-keeps its 5 rows with that and one row where it does not; a pane too small
-even for that gets a notice. A bottom lane's buttons never reach the edge it
-resizes by.
+in that layout. A new lane takes about 60% of the pane for Markdown and PDF
+pages, 40% for other items. It shrinks as needed to leave the terminal
+20 columns and 5 rows. If the lane and terminal no longer fit side by side
+or stacked, the lane becomes a bottom strip with 24-point buttons, or a
+single row if taller buttons would cost the terminal its
+5 rows. A pane too small for the strip gets a notice. A bottom lane's
+buttons stay clear of its resize handle.
 Keys still go to the terminal while a lane shows. Drag the lane's edge
 beside the terminal, marked by a short grip, to give it more or less of the
 pane: the terminal keeps its 20 columns and 5 rows and the lane its least,
 and the program in the pane sees its new size as you drag. The lane's header browses
 the shelf (`‹`/`›`), opens the item outside (`↗`), collapses or expands the
-lane (`▾`/`▴`) and closes it (`×`). For an SVG or a Mermaid diagram it also
-shows the source the item was rendered from (`≡`, and `▣` back to the
+lane (`▾`/`▴`) and closes it (`×`). For SVG, Mermaid and Markdown it also
+shows the source the item was rendered from (`{}`, and `◧` back to the
 picture), a row per line, with tabs expanded and characters that would
 reorder or hide text shown as `�`; the wheel scrolls the source, and a
 sideways swipe, or the wheel with Shift held, scrolls it sideways. The
 picture zooms with `−` and `+`, a pinch, or the wheel with Cmd held on
 macOS and Ctrl elsewhere, at the pointer, from an eighth of its fit to 32
-times it; the wheel or a drag pans it, and `⤢` shows it fitted again.
+times it. Drag or scroll to pan. Double-click a picture to zoom to 200% at the
+pointer or return to fit. `⤢` also fits the picture.
 Zoomed past the pixels the lane holds, the picture sharpens a moment after
 it stops moving: the part in view is drawn again at the size shown (a
 raster up to its own pixels), read from its file again only when you
 zoomed or panned it yourself, and not at all once the file changed.
-`◐` puts the picture on the next background: the pane's, white,
-then a checkerboard; a diagram is drawn again for it, as its colors follow
-the background, from the same source, and if the file changed since, the
-lane says so and keeps the picture as it was. `⧉` copies the picture, or the
+`◐` cycles through the pane background, white, dark (images and SVGs)
+and a checkerboard. Transparent SVG line art starts on a contrasting
+background. Diagrams redraw from the same source to match the background.
+If the file changed, the lane warns you and keeps the original picture. `⧉` copies the picture, or the
 source while the source shows, exactly as it was read. An item read from a
 file has `↻`, which reads the file again and shows what it holds now, in the
-same place on the shelf. A gallery (the Mermaid diagrams of a Markdown file,
-or several diagrams copied together) shows one diagram at a time, its place
-at the end of the detail line between `‹` and `›`, which show the one
-before or after; another diagram is drawn from the gallery as it was read,
-never the file again, on the background you chose, replaces the one shown
-only once it is ready (the place shows the one asked for meanwhile), starts
-fitted and its source from the top, and stays put if it cannot be drawn.
-`↻` reads a Markdown file's gallery again at the diagram shown. Where the header is too narrow, these give way,
+same place on the shelf.
+
+GIF, APNG and animated WebP start as still images. Use **Play animation**,
+`Space` or `K` in the focused viewer to play or pause. Hiding the viewer
+pauses playback until you resume. You can zoom and pan while it plays.
+Copy uses the original still. Up to two animations can play at once.
+Clips that exceed 120 frames, 67,108,864 decoded pixels or two seconds of
+preparation stay still. Longer clips may play at lower resolution.
+
+Markdown previews show text, tables, code and embedded Mermaid diagrams on
+up to 32 pages. A diagram with invalid syntax shows its source in place,
+ending in `…` if it doesn't fit. Switch to source to copy the full document.
+Files containing just headings and diagrams open as a gallery.
+If the [layout limits](MEDIA-PROTOCOL.md#rendering-a-job) are exceeded and the
+file has Mermaid diagrams, the viewer labels the gallery **diagrams only**.
+Use `‹` and `›` on the detail line to turn a page or step through a gallery,
+including diagrams copied together. Kettle draws each page from the same
+Markdown snapshot and keeps the previous image until the new one is ready.
+`↻` reloads the file at the page or diagram shown.
+
+Where the header is too narrow, these give way,
 open outside first, then zoom out, zoom in and fit, copy, browsing, the
 background and the source, and reload last. Each of these buttons takes a
 press anywhere in a target at least 24 by 24 points. Where the lane has the
@@ -1144,8 +1172,7 @@ The command palette lists it as "Open media shelf". On macOS its default
 chord is `Ctrl+Shift+Cmd+I`; elsewhere it has no default binding.
 `preview_link` (`preview-link`) is quick select for previews: it labels the
 image (PNG, JPEG, WebP, BMP, GIF, TIFF, HEIF, AVIF), SVG, Mermaid (`.mmd`,
-`.mermaid`), Markdown (`.md`, `.markdown`, whose Mermaid diagrams are a
-gallery), PDF and video files the focused pane names, by their extension, as a
+`.mermaid`), Markdown (`.md`, `.markdown`), PDF and video files the focused pane names, by their extension, as a
 whole path (not on Windows, where path hints are never resolved) or a local
 `file://` link.
 Type a label to render that file in the configured preview presentation,
@@ -1202,8 +1229,8 @@ copy whose path would not last, or a clipboard Kettle could not reach. `preview_
 `preview_previous` and `close_preview` browse and close the focused pane's
 lane as its `›`, `‹` and `×` do ("Next preview", "Previous preview" and
 "Close media preview" in the palette), `preview_next_page` and
-`preview_previous_page` show the next or previous page of a PDF or of a
-gallery (a Markdown file's Mermaid diagrams, or several copied together) as
+`preview_previous_page` show the next or previous page of a PDF, Markdown
+document or diagram gallery as
 the `›` and `‹` on its detail line, PageDown and PageUp do ("Next page in
 preview" and "Previous page in preview"; `preview_next_diagram` and
 `preview_previous_diagram`, their first names, still bind), and `preview_source`,
@@ -1218,12 +1245,12 @@ request or a Lua script's action. `video_play` ("Play or pause the video") works
 the lane's `▶` and `‖` do: the video plays in the lane, with its sound, from
 where it stands, and pauses; it too never starts while Kettle handles a
 control request or a Lua script's action. `video_mute` ("Mute or unmute the
-video") works as the lane's `♪` does, once the video's sound can play: it
-mutes the sound, and lets it be heard again, the video playing on; a control
-request or a Lua script's action may mute it, but never unmute it. `focus_preview` ("Focus preview") gives the focused pane's expanded
+video") works like the sound button, including before playback starts.
+A control client or Lua script may mute a video, but never unmute it. Hover
+over the timeline to see the time. Click or drag to seek on release. `focus_preview` ("Focus preview") gives the focused pane's expanded
 lane the keyboard, and its footer says "Keyboard: preview": the arrows move
 the picture (or scroll a source), Page Up and Page Down show the previous
-and next page of a PDF or gallery, Home and End (or `g` and `G` with
+and next page of a PDF, Markdown document or gallery, Home and End (or `g` and `G` with
 `vim-menu-nav`) its first and last, `+` and
 `-` zoom, `0` fits it (or shows a source
 from its start), `c` copies, Space or `k` plays or pauses a video (or stops its
@@ -1450,8 +1477,9 @@ and the launch flags described above.
   Yaru weights when reported by the XDG portal (`+ ⌄` split button at widths
   `>= 520 pt`, centered title, `Find`, `≡` main menu, and portal-ordered window
   controls) plus a full-width `36 px` tab strip when 2+ tabs are open or
-  `tab-bar = always`. Empty header space and lone titles drag, double-clicking
-  maximizes, right-clicking opens the compositor menu, and a `6 px` inner border
+  `tab-bar = always`. Drag the title or empty header space to move the window,
+  double-click to maximize or restore it, or right-click for the compositor
+  menu. A `6 px` inner border
   resizes when unmaximized. KDE, wlroots compositors, and X11 keep their own
   frames, and `native` selects winit's titleless Adwaita header. The quick
   terminal stays borderless with either titlebar style.

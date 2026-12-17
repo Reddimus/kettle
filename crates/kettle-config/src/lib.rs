@@ -734,7 +734,7 @@ pub enum QuickTerminalPosition {
 
 impl QuickTerminalPosition {
     pub fn parse(value: &str) -> Option<Self> {
-        Some(match value {
+        Some(match value.trim().to_ascii_lowercase().as_str() {
             "top" => Self::Top,
             "bottom" => Self::Bottom,
             "left" => Self::Left,
@@ -2583,17 +2583,45 @@ pub fn parse_trigger_with_command(value: &str) -> Option<(String, Vec<String>)> 
 /// atomically replaces the target and syncs its parent. The first write keeps
 /// an encoding-preserving `.bak`; the returned path identifies that backup.
 pub fn persist_config_toggle(path: &Path, key: &str, new_value: &str) -> std::io::Result<PathBuf> {
-    validate_single_line("config key", key)?;
-    validate_single_line("config value", new_value)?;
-    let candidate_line = format!("{key} = {new_value}\n");
-    if !Config::detect_malformed_values(&candidate_line).is_empty() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            format!("refusing to persist `{key} = {new_value}`: it is not a valid config value"),
-        ));
+    persist_config_toggles(path, &[(key, new_value)])
+}
+
+/// Apply multiple `key = value` updates to `path` in one locked atomic edit.
+pub fn persist_config_toggles(path: &Path, entries: &[(&str, &str)]) -> std::io::Result<PathBuf> {
+    for &(key, new_value) in entries {
+        validate_single_line("config key", key)?;
+        validate_single_line("config value", new_value)?;
+        let candidate_line = format!("{key} = {new_value}\n");
+        if !Config::detect_malformed_values(&candidate_line).is_empty() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!(
+                    "refusing to persist `{key} = {new_value}`: it is not a valid config value"
+                ),
+            ));
+        }
     }
     let edit = ConfigEdit::begin(path)?;
     let existing = &edit.document.text;
+    let mut out = existing.clone();
+    for &(key, new_value) in entries {
+        out = apply_config_toggle_line(&out, key, new_value);
+    }
+    // Validate before the atomic replacement. A malformed candidate never
+    // becomes visible, so there is no rollback window after the commit.
+    let before_bad = Config::detect_malformed_values(existing).len();
+    let after_bad = Config::detect_malformed_values(&out).len();
+    if after_bad > before_bad {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "refusing to persist config update: it would introduce a malformed config value",
+        ));
+    }
+    edit.commit(&out)
+}
+
+fn apply_config_toggle_line(existing: &str, key: &str, new_value: &str) -> String {
+    let candidate_line = format!("{key} = {new_value}\n");
     // Build the new text by walking lines. A line matches if its
     // first non-whitespace token, normalized to underscore form,
     // equals `key` (also normalized). Comments (`#` or `//` lines)
@@ -2680,20 +2708,7 @@ pub fn persist_config_toggle(path: &Path, key: &str, new_value: &str) -> std::io
     if !out.ends_with('\n') {
         out.push_str(line_ending);
     }
-    // Validate before the atomic replacement. A malformed candidate never
-    // becomes visible, so there is no rollback window after the commit.
-    let before_bad = Config::detect_malformed_values(existing).len();
-    let after_bad = Config::detect_malformed_values(&out).len();
-    if after_bad > before_bad {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            format!(
-                "refusing to persist `{key} = {new_value}`: it would introduce a \
-                 malformed config value"
-            ),
-        ));
-    }
-    edit.commit(&out)
+    out
 }
 
 /// Reset a setting to its default in one atomic edit: what a Settings row's
@@ -4650,7 +4665,9 @@ impl Config {
                 // makes the change visible.
                 "quick-terminal-position" => QuickTerminalPosition::parse(v).is_some(),
                 "quick-terminal-size" => v.parse::<u8>().is_ok_and(|n| (1..=100).contains(&n)),
-                "quick-terminal-hotkey" => v == "none" || parse_quick_terminal_hotkey(v).is_some(),
+                "quick-terminal-hotkey" => {
+                    v.eq_ignore_ascii_case("none") || parse_quick_terminal_hotkey(v).is_some()
+                }
                 "font-size" => v.parse::<f32>().is_ok_and(|n| (5.0..=72.0).contains(&n)),
                 "font" => parse_font_description(v)
                     .is_some_and(|(_, size)| size.is_none_or(|n| (5.0..=72.0).contains(&n))),
@@ -5939,7 +5956,11 @@ impl Config {
                     }
                 }
                 "quick-terminal-hotkey" => {
-                    cfg.quick_terminal_hotkey = parse_quick_terminal_hotkey(&e.value);
+                    if e.value.trim().is_empty() || e.value.eq_ignore_ascii_case("none") {
+                        cfg.quick_terminal_hotkey = None;
+                    } else if let Some(trigger) = parse_quick_terminal_hotkey(&e.value) {
+                        cfg.quick_terminal_hotkey = Some(trigger);
+                    }
                 }
                 "quick-terminal-animation" => {
                     if let Some(value) = parse_bool(&e.value) {
@@ -16049,11 +16070,24 @@ mod quick_terminal_tests {
                 .quick_terminal_hotkey
                 .is_some()
         );
-        assert!(
-            Config::parse_text("quick-terminal-hotkey = none")
-                .quick_terminal_hotkey
-                .is_none()
+        let mixed = Config::parse_text(
+            "quick-terminal-position = Bottom\nquick-terminal-hotkey = cmd+escape\nquick-terminal-hotkey = ctrl+typo\n",
         );
+        assert_eq!(mixed.quick_terminal_position, QuickTerminalPosition::Bottom);
+        assert_eq!(
+            mixed.quick_terminal_hotkey,
+            parse_quick_terminal_hotkey("cmd+escape")
+        );
+        assert!(Config::detect_malformed_values("quick-terminal-position = Bottom").is_empty());
+        for reset in ["none", "NONE", "", "'  '"] {
+            let text =
+                format!("quick-terminal-hotkey = cmd+escape\nquick-terminal-hotkey = {reset}");
+            assert!(Config::detect_malformed_values(&text).is_empty());
+            assert!(
+                Config::parse_text(&text).quick_terminal_hotkey.is_none(),
+                "{text}"
+            );
+        }
         assert_eq!(
             Config::parse_text("quick-terminal-size = 0").quick_terminal_size,
             1

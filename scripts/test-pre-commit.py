@@ -18,6 +18,7 @@ class PreCommitTests(unittest.TestCase):
             "CONTRIBUTING.md",
             "SECURITY.md",
             ".github/workflows/ci.yml",
+            ".github/dependabot.yml",
             "docs/kettle.example.config",
             "docs/CONFIG.md",
             "docs/AGENT.md",
@@ -37,6 +38,7 @@ class PreCommitTests(unittest.TestCase):
             "packaging/linux/kettle.1",
             "packaging/macos/Info.plist",
             "packaging/windows/kettle.ico",
+            "shell-integration/kettle.bash",
             "scripts/nested/with spaces/check.sh",
         )
         with tempfile.TemporaryDirectory() as raw:
@@ -73,7 +75,14 @@ class PreCommitTests(unittest.TestCase):
                                      f"incorrect gate classification for {path}: {result.stderr}")
             self.assertEqual(
                 shellcheck_log.read_text().splitlines(),
-                ["scripts/nested/with spaces/check.sh", ".githooks/pre-commit"],
+                [
+                    "--severity=warning",
+                    "shell-integration/kettle.bash",
+                    "--severity=warning",
+                    "scripts/nested/with spaces/check.sh",
+                    "--severity=warning",
+                    ".githooks/pre-commit",
+                ],
             )
 
 

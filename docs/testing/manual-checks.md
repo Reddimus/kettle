@@ -180,4 +180,5 @@ Keep large request/response examples there rather than duplicating them here.
 
 Use [PERFORMANCE.md](../PERFORMANCE.md) for measurement tools and limitations.
 Do not infer a latency or memory improvement from a responsive-looking demo.
-The owner-controlled standing method has its own publication gates below.
+See [PERFORMANCE.md](../PERFORMANCE.md) for the standing benchmark publication
+gates.

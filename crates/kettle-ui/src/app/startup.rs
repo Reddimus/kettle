@@ -198,6 +198,22 @@ pub(super) fn startup_inner_size(cfg: &Config, monitor: Option<StartupMonitor>) 
     }
 }
 
+/// Minimum logical inner window size (`width`, `height`) enforced on normal OS
+/// windows so titlebar controls, tab strips, Settings, and the terminal grid
+/// stay usable instead of collapsing or overlapping macOS traffic lights.
+pub(super) fn minimum_inner_size(cfg: &Config) -> (f64, f64) {
+    const BASE_MIN_W: f64 = 320.0;
+    const BASE_MIN_H: f64 = 200.0;
+    let vertical_min_w = if cfg.tab_bar_pos.is_vertical()
+        && !matches!(cfg.tab_bar, kettle_config::TabBarMode::Off)
+    {
+        f64::from(cfg.tab_bar_width) + 180.0
+    } else {
+        0.0
+    };
+    (BASE_MIN_W.max(vertical_min_w), BASE_MIN_H)
+}
+
 /// What the startup sizing needs to know about the monitor a fresh window
 /// will most likely land on.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -761,6 +777,12 @@ impl App {
                     None
                 }
             };
+        if let Some(media) = &startup.media {
+            let proxy = proxy.clone();
+            media.on_preview_change(move || {
+                let _ = proxy.send_event(UserEvent::PreviewAvailabilityChanged);
+            });
+        }
         let video_previewer =
             crate::video_preview::VideoPreviewer::new(proxy.clone(), startup.media.clone());
         // Before the plan: a launch that does not own the default session
@@ -910,6 +932,8 @@ impl App {
             last_remote_poll: None,
             remote_poll_due: None,
             last_schedule_decision: None,
+            manual_theme_dark: None,
+            background_edit: BackgroundEdit::default(),
             os_theme_dark: None,
             system_appearance: std::sync::OnceLock::new(),
             config_path: startup.config.clone(),

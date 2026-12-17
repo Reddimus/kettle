@@ -7,6 +7,9 @@ use kettle_core::{InlineMarker, InlineNonce};
 
 /// Fewest and most rows a card spans.
 const CARD_ROWS: (usize, usize) = (3, 8);
+/// Fewest columns a card spans when the pane has room, so narrow portrait
+/// posters keep room for the click tip and video duration pill without clipping.
+const MIN_CARD_COLUMNS: usize = 16;
 /// Longest caption kept, before it is fitted to the pane's width.
 pub(crate) const MAX_CAPTION_BYTES: usize = 512;
 
@@ -41,7 +44,7 @@ pub(crate) fn card_size(
         return None;
     }
     let shaped = rows as f32 * cell_height / cell_width * width as f32 / height as f32;
-    let card_columns = (shaped.round() as usize).clamp(1, room);
+    let card_columns = (shaped.round() as usize).clamp(MIN_CARD_COLUMNS.min(room), room);
     Some((u8::try_from(rows).ok()?, u8::try_from(card_columns).ok()?))
 }
 
@@ -64,11 +67,67 @@ pub(crate) fn card_message(nonce: InlineNonce, size: (u8, u8), caption: &str) ->
     Some(message)
 }
 
-/// What a card says under it: the file's name, when it came from a file, and
-/// what Kettle made of it (a video's own size and length, a document's page
-/// of how many, a file's size when Kettle drew nothing of it), on one line
-/// no wider than `columns`. Nothing else the sender sent, such as a title,
-/// reaches a caption.
+fn caption_kind(kind: super::ItemKind) -> &'static str {
+    match kind {
+        super::ItemKind::Media(kettle_media::MediaKind::Raster) => "image",
+        other => other.as_str(),
+    }
+}
+
+// A dense card with contrasting ink supplies its own background. A silhouette
+// still needs a contrasting matte, however much of the image it fills.
+pub(super) fn svg_default_canvas(image: &kettle_core::ImageData) -> kettle_render::MediaCanvas {
+    use kettle_render::MediaCanvas;
+    let pixels = image.rgba.as_slice().as_chunks::<4>().0;
+    let mut opaque = 0usize;
+    let mut visible = 0u64;
+    let mut luma = 0u64;
+    let (mut darkest, mut lightest) = (255_000, 0);
+    for &[r, g, b, a] in pixels {
+        opaque += usize::from(a >= 240);
+        if a >= 32 {
+            visible += 1;
+            let level = 213 * u64::from(r) + 715 * u64::from(g) + 72 * u64::from(b);
+            luma += level;
+            darkest = darkest.min(level);
+            lightest = lightest.max(level);
+        }
+    }
+    if opaque == pixels.len() {
+        MediaCanvas::White
+    } else if opaque * 2 >= pixels.len() && lightest >= darkest + 80_000 {
+        MediaCanvas::Theme
+    } else if visible > 0 && luma >= visible * 140_000 {
+        MediaCanvas::Dark
+    } else {
+        MediaCanvas::White
+    }
+}
+
+/// Backdrop behind transparent pixels on an inline card: adaptive canvas for
+/// SVGs, checkerboard for rasters containing transparent pixels, theme otherwise.
+pub(crate) fn inline_card_canvas(
+    kind: super::ItemKind,
+    image: &kettle_core::ImageData,
+) -> kettle_render::MediaCanvas {
+    match kind {
+        super::ItemKind::Media(kettle_media::MediaKind::Svg) => svg_default_canvas(image),
+        super::ItemKind::Media(kettle_media::MediaKind::Raster)
+            if image
+                .rgba
+                .as_slice()
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|px| px[3] < 255) =>
+        {
+            kettle_render::MediaCanvas::Checker
+        }
+        _ => kettle_render::MediaCanvas::Theme,
+    }
+}
+
+// The thumbnail follows page changes, but the caption stays in scrollback.
 pub(crate) fn card_caption(
     name: Option<&str>,
     kind: impl Into<super::ItemKind>,
@@ -84,31 +143,40 @@ pub(crate) fn card_caption(
         _ if kind == super::ItemKind::FailedFile => "file unavailable".to_owned(),
         (Some(facts), _) => format!(
             "{} {}",
-            kind.as_str(),
+            caption_kind(kind),
             kettle_ctl::show::size_label(facts.bytes)
         ),
         (None, Some(ms)) => format!(
             "{} {width}x{height} {}",
-            kind.as_str(),
+            caption_kind(kind),
             kettle_render::duration_label(ms)
         ),
-        (None, None) => format!("{} {width}x{height}", kind.as_str()),
-    };
-    if let Some(page) = page.filter(|page| page.count > 1) {
-        detail.push_str(&format!(" {}/{}", u64::from(page.index) + 1, page.count));
-    }
-    let caption = match name.map(caption_name).filter(|name| !name.is_empty()) {
-        Some(name) => {
-            let detail = format!(" - {detail}");
-            let room = columns.saturating_sub(cell_width(detail.as_str()));
-            format!("{}{detail}", fit(&name, room))
+        (None, None)
+            if kind == super::ItemKind::Media(kettle_media::MediaKind::Markdown)
+                && page.is_none() =>
+        {
+            format!("markdown diagrams only {width}x{height}")
         }
-        None => detail,
+        (None, None) => format!("{} {width}x{height}", caption_kind(kind)),
     };
-    if cell_width(caption.as_str()) > columns {
-        fit(&caption, columns)
-    } else {
-        caption
+    let name = name.map(caption_name).filter(|name| !name.is_empty());
+    if let Some(page) = page.filter(|page| page.count > 1) {
+        let number = format!("{}/{}", u64::from(page.index) + 1, page.count);
+        let initial = format!("initial page {number}");
+        let full = format!("{detail} ({initial})");
+        let prefix = name.as_deref().map_or(0, |name| cell_width(name) + 3);
+        detail = if prefix + cell_width(&full) <= columns {
+            full
+        } else if cell_width(&initial) <= columns {
+            initial
+        } else {
+            number
+        };
+    }
+    let room = columns.saturating_sub(cell_width(&detail) + 3);
+    match name {
+        Some(name) if room > 0 => format!("{} - {detail}", fit(&name, room)),
+        _ => fit(&detail, columns),
     }
 }
 
@@ -180,6 +248,15 @@ mod tests {
         .unwrap();
         assert_eq!(rows, 8, "a quarter of 40 lines, at most eight");
         assert_eq!(columns, 21, "8 rows × 2 × 4/3");
+        // A tall 9:16 portrait still keeps at least MIN_CARD_COLUMNS when the pane has room.
+        let (_, portrait) = card_size(
+            kettle_render::CardHarness::ClaudeHook,
+            (80, 40),
+            (8.0, 16.0),
+            (900, 1600),
+        )
+        .unwrap();
+        assert_eq!(usize::from(portrait), MIN_CARD_COLUMNS);
         assert_eq!(
             card_size(
                 kettle_render::CardHarness::ClaudeHook,
@@ -334,7 +411,7 @@ mod tests {
                 None,
                 80
             ),
-            "plot.png - raster 640x480"
+            "plot.png - image 640x480"
         );
         assert_eq!(
             card_caption(None, MediaKind::Svg, (64, 48), None, None, 80),
@@ -390,20 +467,29 @@ mod tests {
             "clip.webm - video 1280x720 0:12",
             "a video's own size and length"
         );
-        // A document of several pages says which page of how many; one
-        // page says nothing more.
-        let page = |index, count| Some(kettle_media::PageOf { index, count });
         assert_eq!(
-            card_caption(
-                Some("report.pdf"),
-                MediaKind::Pdf,
-                (816, 1056),
-                None,
-                page(2, 12),
-                80
-            ),
-            "report.pdf - pdf 816x1056 3/12"
+            card_caption(None, MediaKind::Markdown, (640, 480), None, None, 80),
+            "markdown diagrams only 640x480"
         );
+        let page = |index, count| Some(kettle_media::PageOf { index, count });
+        for (width, expected) in [
+            (80, "report.pdf - pdf 816x1056 (initial page 3/12)"),
+            (30, "report.pdf - initial page 3/12"),
+            (17, "initial page 3/12"),
+            (4, "3/12"),
+        ] {
+            assert_eq!(
+                card_caption(
+                    Some("report.pdf"),
+                    MediaKind::Pdf,
+                    (816, 1056),
+                    None,
+                    page(2, 12),
+                    width
+                ),
+                expected
+            );
+        }
         assert_eq!(
             card_caption(None, MediaKind::Pdf, (816, 1056), None, page(0, 1), 80),
             "pdf 816x1056"
@@ -462,6 +548,7 @@ mod tests {
                     caption,
                     poster: None,
                     duration_ms: None,
+                    canvas: kettle_render::MediaCanvas::Theme,
                 },
             )
             .unwrap();
@@ -470,7 +557,7 @@ mod tests {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
         loop {
             snapshot.capture_with_card_marks(&terminal.term.lock().unwrap(), true);
-            if snapshot.cells.iter().any(|cell| cell.c == 'r') {
+            if snapshot.cells.iter().any(|cell| cell.c == 'i') {
                 break;
             }
             assert!(
@@ -497,5 +584,41 @@ mod tests {
         );
         assert_eq!(caption_name(&forged), "abcdefg");
         assert!(caption_name(&"é".repeat(400)).len() <= MAX_CAPTION_BYTES);
+    }
+
+    #[test]
+    fn svg_default_canvas_keeps_ink_visible_on_any_theme() {
+        use kettle_render::MediaCanvas;
+        let img = |rgba| kettle_core::ImageData::new(4, 4, rgba).unwrap();
+        // Rounded dark card: transparent corners, >=50% opaque dark interior.
+        let mut rounded = vec![0u8; 4 * 4 * 4];
+        for y in 0..4 {
+            for x in 0..4 {
+                let corner = (x == 0 || x == 3) && (y == 0 || y == 3);
+                if !corner {
+                    let i = (y * 4 + x) * 4;
+                    rounded[i..i + 4].copy_from_slice(&[24, 28, 38, 255]);
+                }
+            }
+        }
+        let mut silhouette = rounded.clone();
+        for pixel in silhouette.as_chunks_mut::<4>().0 {
+            pixel[..3].fill(0);
+        }
+        rounded[20..24].copy_from_slice(&[240, 245, 255, 255]);
+        assert_eq!(svg_default_canvas(&img(rounded)), MediaCanvas::Theme);
+        assert_eq!(svg_default_canvas(&img(silhouette)), MediaCanvas::White);
+        // Dark line art on transparent background keeps white paper.
+        let mut line_art = vec![0u8; 4 * 4 * 4];
+        for i in 0..4 {
+            line_art[i * 4..i * 4 + 4].copy_from_slice(&[20, 20, 20, 255]);
+        }
+        assert_eq!(svg_default_canvas(&img(line_art)), MediaCanvas::White);
+        // White strokes disappear on a light theme or white paper.
+        let mut white_art = vec![0u8; 4 * 4 * 4];
+        for i in 0..4 {
+            white_art[i * 4..i * 4 + 4].copy_from_slice(&[240, 240, 245, 255]);
+        }
+        assert_eq!(svg_default_canvas(&img(white_art)), MediaCanvas::Dark);
     }
 }

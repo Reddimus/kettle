@@ -26,11 +26,14 @@ fn resizing_a_multiline_prompt_preserves_shell_state_and_keyboard_claims() {
     terminal
         .try_resize_geometry(PtyGeometry::new(100, 24, 800, 384))
         .unwrap();
-    assert!(terminal.prompts.lock().unwrap().is_empty());
+    assert!(
+        !terminal.prompts.lock().unwrap().ring.is_empty(),
+        "column reflow should keep the multiline prompt anchor"
+    );
     assert_eq!(
         terminal.shell_activity(),
         ShellActivity::Idle,
-        "discarding navigation anchors must preserve observed shell state"
+        "resizing must preserve observed shell state"
     );
     assert!(terminal.keyboard_claims().at_prompt);
     assert!(terminal.keyboard_claims().keyboard_protocol);

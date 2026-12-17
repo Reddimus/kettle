@@ -1,8 +1,35 @@
 use super::{Arc, Config, Renderer, Result, bg_image};
 
+/// Maximum automatic background retries for transient missing-file or
+/// graphics-budget failures before waiting for an explicit config reload.
+const MAX_BG_IMAGE_RETRIES: u8 = 2;
+
+/// Next automatic retry delay for a failed background decode, or `None` when
+/// the failure is permanent or retries are exhausted.
+pub(crate) fn next_bg_image_retry_delay(
+    error: Option<bg_image::BgImageError>,
+    prev_retries: u8,
+) -> Option<std::time::Duration> {
+    if prev_retries >= MAX_BG_IMAGE_RETRIES {
+        return None;
+    }
+    match error {
+        // Temporary graphics-budget refusal (`None`) or a file that may still
+        // be written in place (`NotFound`) gets bounded backoff retries.
+        None | Some(bg_image::BgImageError::NotFound) => Some(std::time::Duration::from_secs(
+            3 * u64::from(prev_retries + 1),
+        )),
+        Some(
+            bg_image::BgImageError::UnsupportedFormat
+            | bg_image::BgImageError::TooLarge
+            | bg_image::BgImageError::DecodeFailed,
+        ) => None,
+    }
+}
+
 /// The decoded background-image, animated. A still image is one frame; an
 /// animated GIF / APNG / animated WebP is many. `frames.is_empty()` encodes a
-/// failed decode, which drives the retry throttle.
+/// failed decode, carrying the typed error and retry counter.
 pub(crate) struct BgImageAnim {
     /// The configured path this was decoded from (cache key part 1).
     pub(crate) path: String,
@@ -20,6 +47,10 @@ pub(crate) struct BgImageAnim {
     pub(crate) gaps: Vec<u32>,
     /// Wall-clock origin for the playback loop (`bg_current_frame`).
     pub(crate) started: std::time::Instant,
+    /// Failure reason when `frames.is_empty()`.
+    pub(crate) error: Option<bg_image::BgImageError>,
+    /// Automatic retries already attempted for this `(path, blur)` key.
+    pub(crate) retries: u8,
 }
 
 /// One background-image decode request: the configured path plus the
@@ -29,6 +60,7 @@ pub(crate) struct BgImageAnim {
 pub(crate) struct BgImageJob {
     pub(crate) path: String,
     pub(crate) blur_radius: u32,
+    pub(crate) generation: u64,
 }
 
 /// The decoded frames for a finished `BgImageJob`. Carries the request's key
@@ -38,10 +70,12 @@ pub(crate) struct BgImageJob {
 pub(crate) struct BgImageResult {
     pub(crate) path: String,
     pub(crate) blur_radius: u32,
+    pub(crate) generation: u64,
     /// Empty when the decode failed (bad path, unsupported format, decode
     /// error), so `apply_bg_image_worker_result` caches the failed key and
-    /// throttles the next retry.
+    /// surfaces `error` to Settings without looping forever.
     pub(crate) frames: Vec<bg_image::BgFrame>,
+    pub(crate) error: Option<bg_image::BgImageError>,
 }
 
 /// Lazy, single-consumer background-image decode worker. Mirrors
@@ -76,13 +110,19 @@ impl BgImageWorker {
             .name("kettle-bg-image".to_string())
             .spawn(move || {
                 while let Ok(job) = job_rx.recv() {
-                    let frames =
-                        bg_image::decode_bg_image_frames_with_blur(&job.path, job.blur_radius)
-                            .unwrap_or_default();
+                    let (frames, error) = match bg_image::decode_bg_image_frames_with_blur_result(
+                        &job.path,
+                        job.blur_radius,
+                    ) {
+                        Ok(frames) => (frames, None),
+                        Err(err) => (Vec::new(), Some(err)),
+                    };
                     let delivered = result_tx.send(BgImageResult {
                         path: job.path,
                         blur_radius: job.blur_radius,
+                        generation: job.generation,
                         frames,
+                        error,
                     });
                     worker_busy.store(false, std::sync::atomic::Ordering::Release);
                     if delivered.is_err() {
@@ -349,6 +389,36 @@ impl Renderer {
         bg_image_retry_deadline(self.bg_image_retry_at, self.bg_image_pending.is_some())
     }
 
+    /// The cached decode error for `path`, when loading that background image
+    /// failed.
+    pub fn bg_image_error(&self, path: &str) -> Option<bg_image::BgImageError> {
+        self.bg_image_cache
+            .as_ref()
+            .filter(|c| c.path == path && c.frames.is_empty())
+            .and_then(|c| c.error)
+    }
+
+    /// Clear cached background frames/errors so the next frame reloads from
+    /// disk (for example after an explicit config reload or file re-selection).
+    pub fn invalidate_bg_image_cache(&mut self) {
+        self.bg_image_cache = None;
+        self.bg_image_retry_at = None;
+        self.bg_image_pending = None;
+        self.bg_image_generation = self.bg_image_generation.wrapping_add(1);
+    }
+
+    /// Apply any completed background-image decode matching `cfg` so callers
+    /// such as Settings projection see permanent decode errors immediately on
+    /// the worker-triggered redraw.
+    pub fn poll_bg_image_result(&mut self, cfg: &Config) {
+        if matches!(cfg.background_type, kettle_config::BackgroundType::Image)
+            && !cfg.background_image.is_empty()
+        {
+            let blur_radius = if cfg.background_blur { 8 } else { 0 };
+            self.apply_bg_image_worker_result(&cfg.background_image, blur_radius);
+        }
+    }
+
     /// Install the owning window's redraw callback before its first frame.
     pub fn ensure_background_redraw(&mut self, redraw: impl Fn() + Send + Sync + 'static) {
         if self.bg_image_redraw.is_none() {
@@ -366,7 +436,7 @@ impl Renderer {
         if self
             .bg_image_pending
             .as_ref()
-            .is_some_and(|(p, b)| p == path && *b == blur_radius)
+            .is_some_and(|(p, b, _)| p == path && *b == blur_radius)
         {
             return;
         }
@@ -384,11 +454,16 @@ impl Renderer {
         let Some(worker) = self.bg_image_worker.as_ref() else {
             return;
         };
+        let generation = self.bg_image_generation.wrapping_add(1);
         match worker.try_submit(BgImageJob {
             path: path.to_string(),
             blur_radius,
+            generation,
         }) {
-            Ok(()) => self.bg_image_pending = Some((path.to_string(), blur_radius)),
+            Ok(()) => {
+                self.bg_image_generation = generation;
+                self.bg_image_pending = Some((path.to_string(), blur_radius, generation));
+            }
             Err(BgImageSubmitError::Busy) => {
                 // A different job is still decoding (shouldn't normally
                 // happen given the key check above, but config could churn
@@ -414,10 +489,9 @@ impl Renderer {
             return;
         };
         while let Some(result) = worker.try_recv() {
-            let is_pending = self
-                .bg_image_pending
-                .as_ref()
-                .is_some_and(|(p, b)| *p == result.path && *b == result.blur_radius);
+            let is_pending = self.bg_image_pending.as_ref().is_some_and(|(p, b, g)| {
+                *p == result.path && *b == result.blur_radius && *g == result.generation
+            });
             if !is_pending {
                 continue;
             }
@@ -425,16 +499,34 @@ impl Renderer {
             if result.path != path || result.blur_radius != blur_radius {
                 continue;
             }
+            let prev_retries = self
+                .bg_image_cache
+                .as_ref()
+                .filter(|c| c.path == result.path && c.blur == result.blur_radius)
+                .map_or(0, |c| c.retries);
             self.bg_image_cache = None;
             let (frames, opaque_frames, gaps) =
                 admit_bg_frames(result.frames, &self.graphics_budget);
-            // On failure, throttle the next retry; on success, clear it so
-            // the loaded wallpaper never re-decodes.
-            self.bg_image_retry_at = if frames.is_empty() {
-                Some(std::time::Instant::now() + std::time::Duration::from_secs(3))
+            // On failure, schedule at most `MAX_BG_IMAGE_RETRIES` bounded
+            // retries for transient causes (`NotFound` / temporary budget
+            // pressure); permanent decode/format/size errors stop retrying
+            // until the setting changes or config reloads.
+            let (error, retries, retry_at) = if frames.is_empty() {
+                let delay = next_bg_image_retry_delay(result.error, prev_retries);
+                let retries = if delay.is_some() {
+                    prev_retries.saturating_add(1)
+                } else {
+                    MAX_BG_IMAGE_RETRIES
+                };
+                (
+                    Some(result.error.unwrap_or(bg_image::BgImageError::TooLarge)),
+                    retries,
+                    delay.map(|d| std::time::Instant::now() + d),
+                )
             } else {
-                None
+                (None, 0, None)
             };
+            self.bg_image_retry_at = retry_at;
             self.bg_image_cache = Some(BgImageAnim {
                 path: result.path,
                 blur: result.blur_radius,
@@ -442,6 +534,8 @@ impl Renderer {
                 opaque_frames,
                 gaps,
                 started: std::time::Instant::now(),
+                error,
+                retries,
             });
         }
     }
@@ -455,6 +549,7 @@ mod tests {
         BgImageResult {
             path: "wallpaper".into(),
             blur_radius: 0,
+            generation: 1,
             frames: [40, 80]
                 .into_iter()
                 .map(|gap_ms| bg_image::BgFrame {
@@ -466,6 +561,7 @@ mod tests {
                     gap_ms,
                 })
                 .collect(),
+            error: None,
         }
     }
 
@@ -482,6 +578,7 @@ mod tests {
         let job = || BgImageJob {
             path: path.to_string_lossy().into_owned(),
             blur_radius: 0,
+            generation: 1,
         };
         assert!(worker.try_submit(job()).is_ok());
         redraw_rx.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -517,5 +614,35 @@ mod tests {
         let admitted = admit_bg_frames(result().frames, &budget);
         assert_eq!(admitted.0.len(), 2);
         assert_eq!(admitted.2, [40, 80]);
+    }
+
+    #[test]
+    fn retry_policy_bounds_transient_failures_and_stops_permanent_ones() {
+        use bg_image::BgImageError;
+        use std::time::Duration;
+
+        assert_eq!(
+            next_bg_image_retry_delay(Some(BgImageError::NotFound), 0),
+            Some(Duration::from_secs(3))
+        );
+        assert_eq!(
+            next_bg_image_retry_delay(Some(BgImageError::NotFound), 1),
+            Some(Duration::from_secs(6))
+        );
+        assert_eq!(
+            next_bg_image_retry_delay(Some(BgImageError::NotFound), 2),
+            None
+        );
+        for err in [
+            BgImageError::UnsupportedFormat,
+            BgImageError::TooLarge,
+            BgImageError::DecodeFailed,
+        ] {
+            assert_eq!(next_bg_image_retry_delay(Some(err), 0), None);
+        }
+        assert_eq!(
+            next_bg_image_retry_delay(None, 0),
+            Some(Duration::from_secs(3))
+        );
     }
 }

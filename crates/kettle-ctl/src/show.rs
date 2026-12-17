@@ -176,7 +176,7 @@ pub enum FileKind {
     Classified,
     /// Mermaid, as the caller says it is (`"kind": "mermaid"`).
     Mermaid,
-    /// Page `index`, from 0, of the Markdown diagram gallery it holds
+    /// Diagram `index`, from 0, in a Markdown gallery
     /// (`"markdown_index"`), below [`MAX_FENCES`].
     MarkdownPage(u8),
     /// Page `index`, from 0, of the PDF it is (`"page_index"`).
@@ -257,7 +257,7 @@ impl ShowRequest {
             Some(Value::String(kind)) if kind == "mermaid" && name == "path" => true,
             Some(_) => return Err(FailureCode::BadParams),
         };
-        // A page of a gallery or a PDF is a file's too, and never one said
+        // A Markdown or PDF page is a file's too, and never one said
         // to be Mermaid, nor both; past the most pages a gallery holds, it is
         // in none.
         let kind = match (
@@ -519,7 +519,7 @@ pub struct ShowResult {
     /// adds a word does not break an older client reading the result.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub card_reason: Option<String>,
-    /// For a PDF: the page shown, from 0, and how many the document has.
+    /// The page shown in a PDF or Markdown document, from 0, and its page count.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page: Option<ShowPage>,
     /// What a video is, beside its poster's `width` and `height`.
@@ -535,9 +535,8 @@ pub struct ShowResult {
 pub struct ShowFile {
     /// Its length in bytes.
     pub bytes: u64,
-    /// Why nothing was drawn: `unsupported_media` (Kettle draws no file of
-    /// its kind), `codec_unavailable` (no decoder on this system for its
-    /// codec or its container) or `too_large` (larger than Kettle draws).
+    /// Why nothing was drawn, one of `unsupported_media`, `pdf_password_required`,
+    /// `codec_unavailable` or `too_large`.
     pub reason: String,
 }
 
@@ -573,7 +572,7 @@ fn kind_word(kind: &str) -> &'static str {
         .unwrap_or("media")
 }
 
-/// A PDF page shown: which, from 0, of how many.
+/// A document page and its count.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ShowPage {
     pub index: u32,
@@ -625,6 +624,7 @@ impl ShowResult {
     pub fn summary(&self) -> String {
         if let Some(file) = &self.file {
             let why = match file.reason.as_str() {
+                "pdf_password_required" => "password-protected PDF",
                 "codec_unavailable" => {
                     "no decoder for it on this system; the user can install ffmpeg, which you \
                      must not install yourself"
@@ -641,6 +641,7 @@ impl ShowResult {
                 Some(page) if page.index < page.count => {
                     format!("{summary}, page {} of {}", page.index + 1, page.count)
                 }
+                None if self.kind == "markdown" => format!("{summary}, diagrams only"),
                 _ => summary,
             };
         };
@@ -1020,7 +1021,11 @@ mod tests {
         assert_eq!(result.summary(), "pdf 816x1056");
         result.page = Some(ShowPage { index: 0, count: 1 });
         assert_eq!(result.summary(), "pdf 816x1056, page 1 of 1");
-        for kind in ["raster", "svg", "mermaid", "markdown", "video", "pdf"] {
+        result.kind = "markdown".into();
+        assert_eq!(result.summary(), "markdown 816x1056, page 1 of 1");
+        result.page = None;
+        assert_eq!(result.summary(), "markdown 816x1056, diagrams only");
+        for kind in ["raster", "svg", "mermaid", "video", "pdf"] {
             result.kind = kind.into();
             result.page = None;
             assert_eq!(result.summary(), format!("{kind} 816x1056"));
@@ -1379,6 +1384,10 @@ mod tests {
         );
         assert_eq!(result.summary(), "file 2.4 MB, a kind Kettle does not draw");
         for (reason, line) in [
+            (
+                "pdf_password_required",
+                "file 2.4 MB, password-protected PDF",
+            ),
             (
                 "codec_unavailable",
                 "file 2.4 MB, no decoder for it on this system; the user can install ffmpeg, \

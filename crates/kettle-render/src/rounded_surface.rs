@@ -4,6 +4,8 @@ use bytemuck::{Pod, Zeroable};
 /// `params.z` mode that rounds only the surface's top corners (leaving bottom
 /// corners square), used by fullscreen modal scrims inside rounded CSD frames.
 pub(crate) const SHAPE_TOP_ROUNDED: f32 = 5.0;
+/// Fade the fill inward from the edge over `params.y` pixels.
+pub(crate) const SHAPE_SHADOW: f32 = 6.0;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -75,7 +77,10 @@ fn linear(c:vec3<f32>) -> vec3<f32> {
  }
  let aa=max(fwidth(distance)*0.5,0.25);
  let outer=1.0-smoothstep(-aa,aa,distance);
- let inner=1.0-smoothstep(-aa,aa,distance+max(in.params.y,0.0));
+ var inner=1.0-smoothstep(-aa,aa,distance+max(in.params.y,0.0));
+ if in.params.z == 6.0 {
+  inner=1.0-smoothstep(-in.params.y,0.0,distance);
+ }
  let opacity=select(1.0,in.params.w,in.params.z==4.0);
  let fa=in.fill.a*inner*opacity;
  let sa=in.stroke.a*max(outer-inner,0.0);

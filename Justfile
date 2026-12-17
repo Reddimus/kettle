@@ -17,15 +17,13 @@
 # a release cut or before changing packaging, installer or release scripts,
 # or the renderer.
 #
-# The supported development hosts are Linux and macOS. Platform-neutral Cargo
-# recipes still parse on Windows so the hosted compile/test leg can use them,
-# but Windows-only installer, performance, and live-UI recipes were retired
-# with the Windows distribution in 4.0.0. Two patterns remain:
+# Cargo recipes run on Linux, macOS and Windows 11 x64. The strict and full
+# gates require Unix tools. Windows CI checks its ZIP and installer separately.
 #
 #   - `export RUSTDOCFLAGS := "-D warnings"` below makes the env
 #     var visible to all recipes without a shell-prefix (`FOO=bar
 #     cmd` is bash-only; just's `export` is shell-agnostic).
-#   - `[unix]`, `[linux]`, and `[macos]` recipe attributes gate native checks.
+#   - `[unix]`, `[linux]`, `[macos]` and `[windows]` gate native checks.
 
 # Use Windows PowerShell (preinstalled on every Windows 10+
 # machine) as the recipe shell on Windows. Just's default is `sh` which
@@ -623,7 +621,8 @@ gpu-render-smoke: release
     grep -qE '^Adapter:[[:space:]]+' "$out_dir/gpu-info.txt"
     grep -qE '^Max texture:[[:space:]]+[0-9]+ px / side$' "$out_dir/gpu-info.txt"
     ./target/release/kettle --screenshot-menu "$out_dir/kettle-menu.png"
-    head -c 4 "$out_dir/kettle-menu.png" | xxd | grep -q "8950 4e47"
+    magic=$(head -c 4 "$out_dir/kettle-menu.png" | xxd)
+    grep -q "8950 4e47" <<< "$magic"
     # Floor at 40 KB — well above the byte-identical blank-menu
     # regression, well below the typical 55+ KB the real render outputs.
     size=$(wc -c < "$out_dir/kettle-menu.png")
@@ -631,7 +630,8 @@ gpu-render-smoke: release
       || { echo "kettle-menu.png is too small ($size bytes) — likely the blank-menu regression"; exit 1; }
     echo "screenshot-menu OK ($size bytes)"
     ./target/release/kettle --screenshot "$out_dir/kettle-ci.png"
-    head -c 4 "$out_dir/kettle-ci.png" | xxd | grep -q "8950 4e47"
+    magic=$(head -c 4 "$out_dir/kettle-ci.png" | xxd)
+    grep -q "8950 4e47" <<< "$magic"
     size=$(wc -c < "$out_dir/kettle-ci.png")
     test "$size" -gt 10000 \
       || { echo "kettle-ci.png is too small ($size bytes)"; exit 1; }
@@ -793,7 +793,7 @@ run:
 # exist on X11. Windows / macOS can use the offscreen `just menu`
 # recipe instead (the tests/menu_visual.rs pixel-level CI smoke
 # covers the same regression class without needing a real desktop).
-[unix]
+[linux]
 menu-shot *ARGS:
     ./scripts/menu-screenshot.sh {{ARGS}}
 

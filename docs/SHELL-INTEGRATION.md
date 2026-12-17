@@ -16,9 +16,9 @@ context menu below **Find…**.
 
 ## Automatic integration
 
-On macOS and Linux, Kettle loads bundled hooks for new Bash, Zsh, and Fish
-panes by default (`shell-integration = auto`, also accepted as `true`).
-Set `shell-integration = off` to turn it off. For macOS system Bash 3.2,
+Kettle loads bundled hooks for new Bash, Zsh and Fish panes on macOS and
+Linux, and for PowerShell on Windows. The default is `shell-integration = auto`
+(`true` also works). Set `shell-integration = off` to turn it off. For macOS system Bash 3.2,
 use the [manual Bash snippet](#enabling-it-manually-in-your-shell).
 
 The hooks emit OSC 7 working directories and OSC 133 prompt and command marks.
@@ -38,10 +38,26 @@ Kettle loads them without editing your startup files:
 - **Fish:** Prepends a private `vendor_conf.d` directory via `XDG_DATA_DIRS`,
   cleans its own temporary entries after startup, and installs hooks at the
   first prompt after your own config runs.
+- **PowerShell on Windows:** Loads the bundled hook after your profile for
+  the default PowerShell or an explicit `pwsh` or `powershell` command
+  without arguments. No [profile edit](#windows-installer) is needed.
 
-Kettle verifies ownership and permissions on its private wrappers, accepts
-standard shell startup flags for Bash, and leaves arbitrary commands/scripts or
-Windows PowerShell/WSL untouched (use manual setup for WSL).
+Kettle checks ownership and permissions on its private Unix wrappers.
+It leaves scripts, other commands and WSL launchers alone. Configure WSL
+shells [inside the distribution](#enabling-it-manually-in-your-shell).
+
+## Bash history across panes
+
+With `shopt -s histappend`, Kettle's Bash hook appends new commands to
+`$HISTFILE` after your prompt hooks run. A new Bash pane or terminal reading
+the same file can recall them immediately. Open shells keep their own Up
+arrow and `!!` history. Commands from another terminal appear only after
+that shell writes them.
+
+Bash still applies `HISTCONTROL` and `HISTIGNORE`. Kettle leaves saving to
+Bash if you use `erasedups` or add another prompt hook after Kettle's.
+To keep writes until shell exit, set `env = KETTLE_BASH_HISTORY=exit` in
+Kettle's config and open a new pane. Your own hooks still run.
 
 ## Completed-command marks
 
@@ -127,11 +143,12 @@ The snippets also emit `OSC 7` working directories on prompt so tab titles and
 new splits/tabs inherit your folder cleanly (verified by hostname so SSH remotes
 never overwrite local paths).
 
-### Windows installer through 3.3.0
+### Windows installer
 
-On the archived 3.3.0 Windows release, `.\install.ps1 -WithShellIntegration`
-wires `kettle.ps1` into `$PROFILE` between managed markers when PSReadLine uses
-default bindings.
+To add the hook to `$PROFILE`, append `-WithShellIntegration` to the
+[Windows install command](INSTALL.md#windows-11-x64). The installer marks
+the block for removal. Use the same PowerShell host to uninstall.
+Custom PSReadLine `Tab` bindings keep their behavior.
 
 ## Marks
 

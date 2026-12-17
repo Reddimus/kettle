@@ -374,16 +374,9 @@ fn evaluate_manifest(
         return Ok(CheckOutcome::UpToDate { latest });
     }
 
-    // Windows stopped being published in 4.0.0, but a 3.x client still asks for
-    // `x86_64-pc-windows-msvc`. An error would only reach a log line and tell
-    // the user nothing, so a 4.0.0 or later manifest without that target gets
-    // the same result as a build with no target. The newer version is still
-    // announced with a release URL, and only the in-place download is
-    // unavailable. Any other missing target still fails closed.
-    // Installation re-verifies the signed manifest, resolves `current_target()`
-    // against it again, and requires the selected asset to match. The installer
-    // also rejects a missing `update.asset` before download, so this
-    // announcement-only result cannot install anything.
+    // Only 4.0 through 6.1 omitted Windows. Keep the 3.3.0 release-page
+    // fallback for those manifests when the Windows archive is absent.
+    let skipped_windows = ((4, 0)..(6, 2)).contains(&(latest.major, latest.minor));
     let asset = match target {
         None => None,
         Some(target) => match manifest
@@ -393,7 +386,7 @@ fn evaluate_manifest(
             .cloned()
         {
             Some(asset) => Some(asset),
-            None if target == "x86_64-pc-windows-msvc" && latest.major >= 4 => None,
+            None if target == crate::WINDOWS_TARGET && skipped_windows => None,
             None => return Err(UpdateError::MissingTarget(target.to_string())),
         },
     };
@@ -739,8 +732,8 @@ mod tests {
         }
     }
 
-    fn signed_manifest() -> (Vec<u8>, Vec<u8>, [u8; 32]) {
-        let bytes = serde_json::to_vec(&manifest()).unwrap();
+    fn signed_manifest(release: &Manifest) -> (Vec<u8>, Vec<u8>, [u8; 32]) {
+        let bytes = serde_json::to_vec(release).unwrap();
         let key = SigningKey::from_bytes(&TEST_SECRET);
         let mut payload = SIGNING_CONTEXT.to_vec();
         payload.extend_from_slice(&bytes);
@@ -751,29 +744,15 @@ mod tests {
         (bytes, encoded, key.verifying_key().to_bytes())
     }
 
-    /// Every shipped target resolves its own asset out of the four-entry
-    /// manifest, and no other.
-    ///
-    /// Deployed clients pick their asset by exact target match and ignore the
-    /// rest, so adding `universal-apple-darwin` to a three-entry feed must reach
-    /// nobody else. This test runs that lookup rather than arguing from a `find`
-    /// call. `deny_unknown_fields` does not cover it, since it governs object
-    /// keys, not array length.
     #[test]
-    fn a_fourth_target_leaves_the_other_three_alone() {
+    fn each_target_selects_its_own_signed_archive() {
         let released = [
             ("x86_64-pc-windows-msvc", "kettle-windows-x86_64.zip"),
             ("x86_64-unknown-linux-gnu", "kettle-linux-x86_64.tar.gz"),
             ("aarch64-unknown-linux-gnu", "kettle-linux-aarch64.tar.gz"),
             ("universal-apple-darwin", "kettle-macos-universal.zip"),
         ];
-        let manifest = Manifest {
-            schema: 1,
-            product: "kettle".into(),
-            channel: "stable".into(),
-            version: "99.0.0".into(),
-            tag: "v99.0.0".into(),
-            published_at: "2026-07-11T00:00:00Z".into(),
+        let mut release = Manifest {
             assets: released
                 .iter()
                 .enumerate()
@@ -784,35 +763,37 @@ mod tests {
                     sha256: "a".repeat(64),
                 })
                 .collect(),
+            ..manifest()
         };
-
-        // Round-trip through the wire format the clients actually read, so
-        // `deny_unknown_fields` sees the four-entry array too.
-        let decoded: Manifest =
-            serde_json::from_slice(&serde_json::to_vec(&manifest).unwrap()).unwrap();
-        assert_eq!(decoded, manifest);
-
-        for (target, name) in released {
-            let asset = decoded
-                .assets
-                .iter()
-                .find(|asset| asset.target == target)
-                .unwrap_or_else(|| panic!("{target} must resolve its own asset"));
-            assert_eq!(asset.name, name, "{target} resolved the wrong archive");
+        for (current, version) in [("3.2.1", "3.3.0"), ("3.3.0", "6.2.0")] {
+            release.version = version.into();
+            release.tag = format!("v{version}");
+            let (bytes, signature, public) = signed_manifest(&release);
+            let decoded = verify_manifest(&bytes, &signature, &public).unwrap();
+            for (target, name) in released {
+                let outcome = evaluate_manifest(
+                    decoded.clone(),
+                    current,
+                    Some(target),
+                    "https://example.invalid",
+                    None,
+                )
+                .unwrap();
+                let CheckOutcome::UpdateAvailable(update) = outcome else {
+                    panic!("expected an update for {target} to {version}");
+                };
+                assert_eq!(update.asset.unwrap().name, name);
+                assert_eq!(
+                    update.download_url.unwrap(),
+                    format!("https://example.invalid/v{version}/{name}")
+                );
+            }
         }
-
-        assert!(
-            decoded
-                .assets
-                .iter()
-                .all(|asset| asset.target != "aarch64-apple-darwin"),
-            "the universal archive is one manifest entry, not a per-arch pair"
-        );
     }
 
     #[test]
     fn authentic_manifest_verifies_before_parsing() {
-        let (bytes, signature, public) = signed_manifest();
+        let (bytes, signature, public) = signed_manifest(&manifest());
         assert_eq!(
             verify_manifest(&bytes, &signature, &public).unwrap(),
             manifest()
@@ -877,7 +858,7 @@ mod tests {
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     #[test]
     fn reverify_rejects_an_update_that_differs_from_its_signed_manifest() {
-        let (bytes, signature, public) = signed_manifest();
+        let (bytes, signature, public) = signed_manifest(&manifest());
         let signed = SignedManifest {
             manifest: String::from_utf8(bytes).unwrap(),
             signature: String::from_utf8(signature).unwrap(),
@@ -925,74 +906,53 @@ mod tests {
     }
 
     #[test]
-    fn a_retired_target_still_discovers_a_signed_release() {
-        // Windows was retired in 4.0.0, so a client built before that still
-        // asks for a target the manifest no longer names. That must announce
-        // the newer release with its URL rather than failing the check, which
-        // the UI would only log.
-        let mut without_windows = manifest();
-        without_windows.version = "4.0.0".into();
-        without_windows.tag = "v4.0.0".into();
-        without_windows.assets.clear();
-        let outcome = evaluate_manifest(
-            without_windows,
-            "1.0.0",
-            Some("x86_64-pc-windows-msvc"),
-            "https://example.invalid",
-            None,
-        )
-        .expect("a manifest without this target must not fail the check");
-        let CheckOutcome::UpdateAvailable(update) = outcome else {
-            panic!("expected newer release");
-        };
-        // No artifact for a retired platform, so nothing can install in place,
-        // but the user is still told a newer version exists and where it is.
-        assert!(update.asset.is_none());
-        assert!(update.download_url.is_none());
-        assert!(update.release_url.contains("/releases/tag/"));
-    }
-
-    #[test]
-    fn a_missing_windows_target_before_retirement_still_fails_closed() {
-        let target = "x86_64-pc-windows-msvc";
-        let mut without_windows = manifest();
-        without_windows.version = "3.3.0".into();
-        without_windows.tag = "v3.3.0".into();
-        without_windows.assets.clear();
-        let outcome = evaluate_manifest(
-            without_windows,
-            "3.2.1",
-            Some(target),
-            "https://example.invalid",
-            None,
-        );
-        assert!(matches!(
-            outcome,
-            Err(UpdateError::MissingTarget(missing)) if missing == target
-        ));
-    }
-
-    #[test]
-    fn a_missing_supported_target_still_fails_closed() {
-        let target = "x86_64-unknown-linux-gnu";
-        let mut without_target = manifest();
-        without_target.assets.clear();
-        let outcome = evaluate_manifest(
-            without_target,
-            "1.0.0",
-            Some(target),
-            "https://example.invalid",
-            None,
-        );
-        assert!(matches!(
-            outcome,
-            Err(UpdateError::MissingTarget(missing)) if missing == target
-        ));
+    fn a_missing_target_fails_except_for_windows_from_4_0_through_6_1() {
+        let windows = "x86_64-pc-windows-msvc";
+        for (version, target, announce_only) in [
+            ("3.3.0", windows, false),
+            ("4.0.0", windows, true),
+            ("5.0.0", windows, true),
+            ("6.0.0", windows, true),
+            ("6.1.3", windows, true),
+            ("6.2.0", windows, false),
+            ("7.0.0", windows, false),
+            ("6.1.3", "x86_64-unknown-linux-gnu", false),
+        ] {
+            let mut release = manifest();
+            release.version = version.into();
+            release.tag = format!("v{version}");
+            release.assets[0].target = "aarch64-unknown-linux-gnu".into();
+            release.assets[0].name = "kettle-linux-aarch64.tar.gz".into();
+            let (bytes, signature, public) = signed_manifest(&release);
+            let decoded = verify_manifest(&bytes, &signature, &public).unwrap();
+            let outcome = evaluate_manifest(
+                decoded,
+                "3.2.1",
+                Some(target),
+                "https://example.invalid",
+                None,
+            );
+            if announce_only {
+                let CheckOutcome::UpdateAvailable(update) = outcome.unwrap() else {
+                    panic!("expected the release page for {version}");
+                };
+                assert!(update.asset.is_none());
+                assert!(update.download_url.is_none());
+                assert_eq!(
+                    update.release_url,
+                    format!("https://github.com/Reddimus/kettle/releases/tag/v{version}")
+                );
+            } else {
+                assert!(
+                    matches!(outcome, Err(UpdateError::MissingTarget(missing)) if missing == target)
+                );
+            }
+        }
     }
 
     #[test]
     fn signed_feed_check_is_hermetic() {
-        let (manifest_body, signature, public) = signed_manifest();
+        let (manifest_body, signature, public) = signed_manifest(&manifest());
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let manifest_bytes = Arc::new(manifest_body);

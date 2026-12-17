@@ -35,7 +35,7 @@ every category, ignoring case and Spanish accents.
 | `Home` / `End` | First / last option |
 | `Page Up` / `Page Down` | Move one page less one row |
 | `←` / `→` | Step or toggle the highlighted value (`Shift` steps numbers by ten; on rows where `0` means no limit, a step down stops on the smallest limit first) |
-| `Delete` / `Backspace` | Reset the highlighted option (not Theme, GPU, the quick-terminal hotkey, or text rows) |
+| `Delete` / `Backspace` | Reset the highlighted option, except Theme and GPU |
 | `Space` / `Enter` | Toggle/cycle the option, edit text/shortcuts, or open the Theme picker |
 | `Tab` / `Shift+Tab`, `Ctrl+Page Down` / `Ctrl+Page Up` | Next / previous category |
 | `Esc` | Clear search query, or close Settings |
@@ -111,11 +111,14 @@ All of them snap when [`reduce-motion`](CONFIG.md#keys) holds motion back:
 | Option | Config key | Notes |
 | --- | --- | --- |
 | Background opacity | `background-opacity` | `20–100%` (stored as `0.0–1.0`). |
-| Window blur | `window-blur` | Native backdrop blur where supported; reads **Unavailable** (hollow knob) on X11, GNOME/unsupported Wayland, or Windows 10 while keeping opacity working (**Checking…** briefly while probing Wayland). |
+| Window blur | `window-blur` | Native backdrop blur where supported. Shows **Checking…** while probing Wayland and **Unavailable** (hollow knob) on X11, unsupported Wayland sessions such as GNOME, or Windows without a system backdrop. Opacity still works. |
 | Window padding | `window-padding-x` | `0–40 px` (writes both X and Y). |
 | Show pane titlebars | `show-titlebar` | `On` / `Off`. |
 
 #### Cursor
+
+The preview shows focused and unfocused cursors side by side. Changes to
+shape, blink and unfocused style also apply to the terminal behind Settings.
 
 | Option | Config key | Notes |
 | --- | --- | --- |
@@ -139,8 +142,8 @@ wallpapers and animated starfields preview live behind it. See
 
 | Option | Config key | Notes |
 | --- | --- | --- |
-| Background | `background-type` | `Solid color` · `Image` · `Starfield` (animated) · `Transparent`. |
-| Image file | `background-image` | Inline path editor (`Enter` to edit/save; only for `image`). |
+| Background | `background-type` | `Solid color` · `Image / GIF` · `Starfield` (animated) · `Transparent`. |
+| Image or GIF file | `background-image` | Opens the OS file picker (PNG, JPEG, WebP, BMP, GIF, APNG; `Shift+Enter` or portal-less sessions edit the path inline; drag-and-drop and `Reset` also work). |
 | Animation | `background-animation` | `Always` · `When focused` · `Off` (`reduce-motion` pauses motion). |
 | Interface bar color | `chrome-background` | `Theme` · `Automatic` (from wallpaper) · `Black` · `White`. |
 
@@ -222,6 +225,10 @@ Renderer and GPU changes take effect on full restart; pending background
 changes note whether a new window or full restart is needed.
 
 ### Agents
+
+Agent previews and automatic `PATH` setup for new panes apply on macOS and
+Linux. On Windows the [installer](INSTALL.md#windows-11-x64) manages the user
+`PATH` and media previews are unavailable.
 
 | Option | Config key | Notes |
 | --- | --- | --- |

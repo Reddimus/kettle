@@ -12,6 +12,7 @@ fn completed_decode_requests_redraw_after_publishing_the_result() {
             .try_submit(BgImageJob {
                 path: "/definitely/does/not/exist/kettle-wake-test.png".into(),
                 blur_radius: 0,
+                generation: 1,
             })
             .is_ok()
     );
@@ -36,6 +37,7 @@ fn worker_delivers_a_keyed_result_for_a_failed_decode() {
             .try_submit(BgImageJob {
                 path: path.clone(),
                 blur_radius: 8,
+                generation: 1,
             })
             .is_ok(),
         "first submit on an idle worker must succeed"
@@ -72,6 +74,7 @@ fn worker_reports_busy_for_a_second_submit_before_the_first_completes() {
             .try_submit(BgImageJob {
                 path: "/definitely/does/not/exist/kettle-test-wallpaper-a.png".to_string(),
                 blur_radius: 0,
+                generation: 1,
             })
             .is_ok()
     );
@@ -82,6 +85,7 @@ fn worker_reports_busy_for_a_second_submit_before_the_first_completes() {
     let _ = worker.try_submit(BgImageJob {
         path: "/definitely/does/not/exist/kettle-test-wallpaper-b.png".to_string(),
         blur_radius: 0,
+        generation: 2,
     });
     // Drain whatever results land within the timeout so the test doesn't
     // leak an assertion about ordering — the key behavior under test is

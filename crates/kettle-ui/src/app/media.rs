@@ -489,23 +489,16 @@ impl App {
         for render in self.media.take_lane_failures() {
             // A preview that could not even start says so; the poster stays.
             if let Some(ticket) = render.preview {
-                let failed = self
-                    .window_by_seq(ws, render.window)
-                    .and_then(|window| {
-                        window
-                            .lane_previews
-                            .remove(&render.pane)
-                            .filter(|preview| preview.waits_on() == Some(ticket))
-                    })
-                    .is_some();
-                if failed {
-                    self.tell_lane(
-                        ws,
-                        render.window,
-                        render.pane,
-                        render.item,
-                        LaneNotice::PreviewFailed,
-                    );
+                if let Some(window) = self.window_by_seq(ws, render.window)
+                    && preview_pending(window, &render, ticket)
+                    && let Some(preview) = window.lane_previews.remove(&render.pane)
+                {
+                    let notice = if preview.is_animation() {
+                        LaneNotice::AnimationFailed
+                    } else {
+                        LaneNotice::PreviewFailed
+                    };
+                    self.tell_lane(ws, render.window, render.pane, render.item, notice);
                 }
                 continue;
             }
@@ -1064,20 +1057,29 @@ impl App {
         height: u32,
         mut pixels: Vec<u8>,
     ) -> Result<kettle_core::ImageData, kettle_media::FailureCode> {
-        let visible = media_visible_items(self.all_windows(ws), &self.media.cards);
+        let budget = kettle_core::GraphicsBudget::previews();
+        let mut evictions = None;
         loop {
-            match kettle_core::ImageData::try_with_budget(
-                width,
-                height,
-                pixels,
-                &kettle_core::GraphicsBudget::previews(),
-            ) {
+            match kettle_core::ImageData::try_with_budget(width, height, pixels, &budget) {
                 Ok(image) => return Ok(image),
                 Err(kettle_core::ImageRefusal::Invalid) => {
                     return Err(kettle_media::FailureCode::RenderResource);
                 }
                 Err(kettle_core::ImageRefusal::NoRoom(back)) => {
-                    if !self.evict_media_pixels(ws, &visible) {
+                    let order = evictions.get_or_insert_with(|| {
+                        let visible = media_visible_items(self.all_windows(ws), &self.media.cards);
+                        let mut shelves = self
+                            .all_windows(ws)
+                            .flat_map(|window| window.mux.panes.iter())
+                            .map(|(&pane, state)| (pane, &state.media_shelf));
+                        crate::media::Shelf::eviction_order(&mut shelves, visible)
+                    });
+                    let evicted = order.next().is_some_and(|(pane, item)| {
+                        window_with_pane(ws, &mut self.windows, pane)
+                            .and_then(|window| window.mux.panes.get_mut(&pane))
+                            .is_some_and(|pane| pane.media_shelf.evict_pixels(item))
+                    });
+                    if !evicted {
                         return Err(kettle_media::FailureCode::OverBudget);
                     }
                     pixels = back;
@@ -1131,6 +1133,9 @@ impl App {
                 self.mark_preview_changed(ws, &render);
                 return tell(self, ws, LaneNotice::Changed);
             }
+            Err(RenderError::Failure(FailureCode::PdfPasswordRequired)) => {
+                return tell(self, ws, LaneNotice::PdfPasswordRequired);
+            }
             Err(RenderError::Failure(_)) => return tell(self, ws, LaneNotice::RenderFailed),
         };
         let rendered = output.rendered;
@@ -1168,8 +1173,16 @@ impl App {
         let Some(pane) = window.mux.panes.get_mut(&render.pane) else {
             return;
         };
+        let card_canvas = pane
+            .media_shelf
+            .get(render.item)
+            .filter(|item| item.generation == render.generation)
+            .map(|item| crate::media::inline_card_canvas(item.kind, &image));
         for nonce in cards {
             pane.inline_cards.set_poster(nonce, Some(&image));
+            if let Some(canvas) = card_canvas {
+                pane.inline_cards.set_canvas(nonce, canvas);
+            }
         }
         let Some(item) = pane
             .media_shelf
@@ -1188,9 +1201,13 @@ impl App {
         {
             return;
         }
+        if let Some(canvas) = card_canvas {
+            item.svg_canvas = canvas;
+        }
         item.pixels = crate::media::ItemPixels::Ready(image);
         item.size = (width, height);
         item.layout = Some(layout);
+        item.animated = matches!(rendered.animation, Some(kettle_media::Animation::Available));
         item.warnings = warnings;
         if video.is_some() {
             item.video = video;
@@ -1430,16 +1447,29 @@ impl App {
             };
             (kettle_media::MediaKind::Mermaid, page)
         } else if kind == kettle_media::MediaKind::Markdown {
-            let page = rendered
-                .fence_index
-                .zip(crate::media::Gallery::new(rendered.fence_sources))
-                .and_then(|(index, gallery)| {
-                    crate::media::ItemSource::page(&spec, Arc::new(gallery), index)
-                });
-            let Some(page) = page else {
-                return notify_preview_failure(tr, origin.refuse(FailureCode::OverBudget));
-            };
-            (kettle_media::MediaKind::Markdown, page)
+            if let Some(page) = page {
+                let Some(source) = crate::media::ItemSource::new(
+                    spec,
+                    rendered.digest,
+                    true,
+                    rendered.exact_source,
+                )
+                .with_markdown_page(page) else {
+                    return notify_preview_failure(tr, origin.refuse(FailureCode::OverBudget));
+                };
+                (kettle_media::MediaKind::Markdown, source)
+            } else {
+                let page = rendered
+                    .fence_index
+                    .zip(crate::media::Gallery::new(rendered.fence_sources))
+                    .and_then(|(index, gallery)| {
+                        crate::media::ItemSource::page(&spec, Arc::new(gallery), index)
+                    });
+                let Some(page) = page else {
+                    return notify_preview_failure(tr, origin.refuse(FailureCode::OverBudget));
+                };
+                (kettle_media::MediaKind::Markdown, page)
+            }
         } else {
             let source = crate::media::ItemSource::new(
                 spec,
@@ -1462,6 +1492,7 @@ impl App {
         );
         item.layout = Some(layout);
         item.video = video;
+        item.animated = matches!(rendered.animation, Some(kettle_media::Animation::Available));
         self.publish_show(
             ws,
             (origin, route, control),
@@ -1745,27 +1776,6 @@ impl App {
                 &mut self.agent_launches,
             );
         }
-    }
-
-    /// Release the pixels of the least recently viewed shelf item in any
-    /// window that is not on screen. False when there is none.
-    pub(super) fn evict_media_pixels(&mut self, ws: &mut WindowState, visible: &[u64]) -> bool {
-        let oldest = self
-            .all_windows(ws)
-            .flat_map(|window| window.mux.panes.iter())
-            .filter_map(|(&pane, state)| {
-                state
-                    .media_shelf
-                    .eviction_candidate(visible)
-                    .map(|(viewed, item)| (viewed, pane, item))
-            })
-            .min();
-        let Some((_, pane, item)) = oldest else {
-            return false;
-        };
-        window_with_pane(ws, &mut self.windows, pane)
-            .and_then(|window| window.mux.panes.get_mut(&pane))
-            .is_some_and(|pane| pane.media_shelf.evict_pixels(item))
     }
 }
 
@@ -2234,6 +2244,7 @@ pub(super) fn register_card(
                 caption,
                 poster: Some(kettle_render::CardPoster::new(image)),
                 duration_ms: video.map(|video| video.duration_ms),
+                canvas: crate::media::inline_card_canvas(kind, image),
             },
         )
         .map_err(|refusal| match refusal {
@@ -2400,6 +2411,7 @@ pub(super) fn preview_failure_body(failure: kettle_media::FailureCode) -> kettle
         }
         // Installing anything would not help: the system has no sandbox.
         F::SandboxUnavailable => T::NotifyBodyPreviewNeedsSandbox,
+        F::PdfPasswordRequired => T::MediaViewerPdfPasswordRequired,
         F::UnsupportedMedia | F::RenderParse | F::IndexOutOfRange => {
             T::NotifyBodyPreviewUnsupported
         }

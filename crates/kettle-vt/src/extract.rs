@@ -2283,6 +2283,27 @@ fn parse_osc9_9(payload: &[u8]) -> Option<String> {
 /// paths, and the local `\\wsl$\` / `\\wsl.localhost\` Plan 9 shares. Drive
 /// relative paths, general UNC/NT namespace paths, controls, and oversized
 /// values are rejected.
+#[inline]
+fn has_parent_segment(bytes: &[u8], backslash: bool) -> bool {
+    let mut offset = 0;
+    while let Some(rel) = memchr::memchr(b'.', &bytes[offset..]) {
+        let i = offset + rel;
+        if bytes.get(i + 1) == Some(&b'.') {
+            let left_ok = i == 0 || bytes[i - 1] == b'/' || (backslash && bytes[i - 1] == b'\\');
+            let right_ok = match bytes.get(i + 2) {
+                None | Some(&b'/') => true,
+                Some(&b'\\') => backslash,
+                _ => false,
+            };
+            if left_ok && right_ok {
+                return true;
+            }
+        }
+        offset = i + 1;
+    }
+    false
+}
+
 fn safe_reported_cwd(path: String) -> Option<String> {
     // Case-insensitive, because Windows path components are.
     const WSL_P9_SERVERS: [&str; 2] = ["wsl$", "wsl.localhost"];
@@ -2295,17 +2316,21 @@ fn safe_reported_cwd(path: String) -> Option<String> {
     let is_separator = |c: char| c == '/' || c == '\\';
     let bytes = path.as_bytes();
 
-    // `\\wsl$\Ubuntu\home` — server and share must both be present, and the
-    // server must be one of the two names the P9 redirector claims.
+    // `\\wsl$\Ubuntu\home` — server and share must both be present, the server
+    // must be one of the two names the P9 redirector claims, the share cannot
+    // be `.` or `..`, and no component may climb with `..`.
     if bytes.len() > 2 && is_separator(path.as_bytes()[0] as char) && is_separator(bytes[1] as char)
     {
         let rest = &path[2..];
         let cut = rest.find(is_separator)?;
-        let (server, share) = (&rest[..cut], &rest[cut + 1..]);
+        let (server, tail) = (&rest[..cut], &rest[cut + 1..]);
         let known = WSL_P9_SERVERS
             .iter()
             .any(|name| server.eq_ignore_ascii_case(name));
-        return (known && !share.is_empty()).then_some(path);
+        let share = tail.split(is_separator).next().unwrap_or("");
+        let valid_share = !share.is_empty() && share != "." && share != "..";
+        return (known && valid_share && !has_parent_segment(tail.as_bytes(), true))
+            .then_some(path);
     }
 
     // POSIX-absolute. `/` specifically, not "a separator": a lone leading
@@ -2314,14 +2339,15 @@ fn safe_reported_cwd(path: String) -> Option<String> {
     // whichever drive happens to be current. Neither is a working directory
     // anyone reports. The two-separator case was handled above.
     if bytes[0] == b'/' && !bytes.get(1).is_some_and(|&b| b == b'/' || b == b'\\') {
-        return Some(path);
+        return (!has_parent_segment(bytes, cfg!(windows))).then_some(path);
     }
 
-    // Drive-rooted: a letter, a colon, then a separator.
+    // Drive-rooted: a letter, a colon, then a separator, with no `..` segment.
     let drive_rooted = bytes.len() > 2
         && bytes[0].is_ascii_alphabetic()
         && bytes[1] == b':'
-        && is_separator(bytes[2] as char);
+        && is_separator(bytes[2] as char)
+        && !has_parent_segment(&bytes[3..], true);
     drive_rooted.then_some(path)
 }
 
@@ -2363,14 +2389,39 @@ fn is_local_host(
     }
 }
 
-/// `host` names `local`, ignoring case. `host.lan` also matches `host`.
+/// `host` names `local`, ignoring case. An unqualified name matches the first
+/// label of a qualified name (`host` ↔ `host.lan`), while two qualified names
+/// must match in full so hosts in different domains do not collide.
 fn same_host(host: &str, local: &str) -> bool {
-    let local = local.trim();
-    host.eq_ignore_ascii_case(local)
-        || host
-            .split('.')
-            .next()
-            .is_some_and(|label| label.eq_ignore_ascii_case(local))
+    #[inline]
+    fn trim_host(s: &str) -> &[u8] {
+        let b = s.as_bytes();
+        if !b.is_empty()
+            && !b[0].is_ascii_whitespace()
+            && b[0] < 0x80
+            && !b[b.len() - 1].is_ascii_whitespace()
+            && b[b.len() - 1] != b'.'
+            && b[b.len() - 1] < 0x80
+        {
+            b
+        } else {
+            s.trim().trim_end_matches('.').as_bytes()
+        }
+    }
+    let h = trim_host(host);
+    let l = trim_host(local);
+    if h.is_empty() || l.is_empty() || !h[0].eq_ignore_ascii_case(&l[0]) {
+        return false;
+    }
+    if h.eq_ignore_ascii_case(l) {
+        return true;
+    }
+    let first_dot = |b: &[u8]| b.iter().position(|&c| c == b'.');
+    match (first_dot(h), first_dot(l)) {
+        (Some(dot), None) => dot > 0 && h[..dot].eq_ignore_ascii_case(l),
+        (None, Some(dot)) => dot > 0 && l[..dot].eq_ignore_ascii_case(h),
+        _ => false,
+    }
 }
 
 /// Parse an OSC 7 body in either scheme and validate its hostname.
@@ -3528,9 +3579,16 @@ mod tests {
             // A UNC server that merely starts like the WSL one.
             b"\x1b]9;9;\\\\wsl$evil.example\\share\x07",
             b"\x1b]9;9;\\\\wsl.localhost.evil.example\\share\x07",
-            // The WSL server with no share is not a directory.
+            // The WSL server with no valid share is not a directory.
             b"\x1b]9;9;\\\\wsl$\x07",
             b"\x1b]9;9;\\\\wsl$\\\x07",
+            b"\x1b]9;9;\\\\wsl$\\.\x07",
+            b"\x1b]9;9;\\\\wsl$\\..\x07",
+            b"\x1b]9;9;\\\\wsl$\\\\Ubuntu\x07",
+            // Parent-directory traversal in any reported CWD form.
+            b"\x1b]9;9;/home/me/../other\x07",
+            b"\x1b]9;9;C:\\Users\\me\\..\\other\x07",
+            b"\x1b]9;9;\\\\wsl$\\Ubuntu\\..\\other\x07",
             // Relative and drive-relative are not working directories.
             b"\x1b]9;9;proj\\sub\x07",
             b"\x1b]9;9;C:proj\x07",
@@ -3783,6 +3841,14 @@ mod tests {
             started_before,
             renamed
         ));
+        assert!(
+            is_local_host("Office-MacBook-Pro", started_before, renamed),
+            "short name matches qualified local hostname"
+        );
+        assert!(
+            !is_local_host("Office-MacBook-Pro.corp.example", started_before, renamed),
+            "distinct qualified domains sharing a first label must not match"
+        );
         assert!(
             is_local_host("Mac", started_before, renamed),
             "a shell started since"

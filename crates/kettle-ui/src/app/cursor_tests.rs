@@ -235,6 +235,7 @@ fn the_scheduler_hands_off_only_at_an_edge_that_hides_the_cursor() {
         .0;
     for needle in [
         "ws.vi_mode.is_none()",
+        "ws.settings_nav.is_none()",
         "TermMode::VI",
         "CursorShape::Hidden",
         "content.display_offset",
@@ -835,4 +836,26 @@ fn a_terminal_press_restarts_the_blink_and_hover_and_the_wheel_do_not() {
             "{label} must leave the blink alone"
         );
     }
+}
+
+#[test]
+fn settings_cursor_preview_releases_steady_hold_while_keeping_ime_owned() {
+    let mut ws = WindowState::new(1, Mux::new());
+    ws.settings_nav = Some(crate::settings::SettingsNav::default());
+    assert!(super::cursor_held_steady(&ws));
+    assert_eq!(
+        super::ime::current_ime_owner(&ws),
+        crate::window_state::ImePreeditOwner::Other
+    );
+
+    ws.settings_previewing_cursor = true;
+    assert!(
+        !super::cursor_held_steady(&ws),
+        "live cursor preview in Settings lets the cursor blink"
+    );
+    assert_eq!(
+        super::ime::current_ime_owner(&ws),
+        crate::window_state::ImePreeditOwner::Other,
+        "Settings must still keep IME ownership away from the terminal"
+    );
 }

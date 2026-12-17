@@ -1364,6 +1364,8 @@ impl App {
             Some("settings")
         } else if diagnostic_overlay.layout_picker_query.is_some() {
             Some("layout_picker")
+        } else if diagnostic_overlay.global_search_query.is_some() {
+            Some("global_search")
         } else if diagnostic_overlay.ssh_query.is_some() {
             Some("ssh_launcher")
         } else if diagnostic_overlay.edit_title.is_some() {
@@ -1553,6 +1555,7 @@ impl App {
                     "settings": target.settings_nav.is_some(),
                     "settings_text_edit": target.settings_text_edit.is_some(),
                     "layout_picker": target.layout_picker_input.is_some(),
+                    "global_search": target.global_search_input.is_some(),
                     "theme_picker": target.theme_picker_input.is_some(),
                     "hint_mode": target.hint_state.is_some(),
                     "ssh_launcher": target.ssh_input.is_some(),
@@ -2031,6 +2034,7 @@ impl App {
                     }
                 }
                 TextModal::LayoutPicker => self.layout_picker_key(ws, key, text),
+                TextModal::GlobalSearch => self.global_search_key(ws, key, text),
                 TextModal::Ssh => self.ssh_key(ws, key, text),
                 TextModal::TitleEdit => self.title_edit_key(ws, key, text),
                 TextModal::Search => {
@@ -2263,8 +2267,9 @@ impl App {
                 }
             }
         }
-        let event_mods = if req.params.get("mods").is_some() {
-            match parse_ctl_mods(req.params.get("mods")) {
+        let mods = req.params.get("mods");
+        let event_mods = if mods.is_some() {
+            match parse_ctl_mods(mods) {
                 Ok(mods) => mods,
                 Err(error) => return Response::err(req.id, ec::BAD_PARAMS, error),
             }
@@ -2289,6 +2294,9 @@ impl App {
         // Synthetic modifiers apply only to this control event; real winit
         // modifier state resumes immediately afterward.
         let previous_mods = std::mem::replace(&mut ws.mods, event_mods);
+        // Selection reads physical Option even when typing masks it.
+        #[cfg(target_os = "macos")]
+        let previous_raw_mods = mods.map(|_| std::mem::replace(&mut ws.macos_raw_mods, event_mods));
         let mut handled = true;
         match event.as_str() {
             "move" => {
@@ -2316,6 +2324,10 @@ impl App {
             _ => unreachable!("event validated above"),
         }
         ws.mods = previous_mods;
+        #[cfg(target_os = "macos")]
+        if let Some(raw) = previous_raw_mods {
+            ws.macos_raw_mods = raw;
+        }
         if let Some(w) = &ws.window {
             w.request_redraw();
         }

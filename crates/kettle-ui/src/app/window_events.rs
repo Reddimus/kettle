@@ -342,6 +342,14 @@ impl App {
                 if !self.pointer_modal_open(ws) {
                     ws.link_hover_key = Some(current_links_scan_key(ws));
                 }
+                if matches!(
+                    ws.lane_control_hover,
+                    Some((_, kettle_render::MediaLaneHit::Scrub))
+                ) && ws.native_pointer.is_some_and(|last| position.x != last.x)
+                    && let Some(window) = &ws.window
+                {
+                    window.request_redraw();
+                }
                 ws.cursor = position;
                 ws.native_pointer = Some(position);
                 self.track_toast_press(ws);
@@ -362,6 +370,12 @@ impl App {
                 }
                 if self.drag_settings_scrollbar(ws) || self.drag_picker_scrollbar(ws) {
                     self.sync_cursor_icon(ws);
+                    return;
+                }
+                if take_linux_title_drag(ws, at)
+                    && let Some(window) = &ws.window
+                {
+                    let _ = window.drag_window();
                     return;
                 }
                 self.update_search_hover(ws);
@@ -599,6 +613,7 @@ impl App {
                 // A paste still waiting for the clipboard never lands behind
                 // a click.
                 self.drop_clipboard_wait(ws);
+                let linux_click = ws.titlebar_click.take_if(|_| ws.linux_titlebar);
                 if button == MouseButton::Left {
                     let at = (ws.cursor.x as f32, ws.cursor.y as f32);
                     self.track_titlebar_pointer(ws, TitlebarPointer::Press(at.0, at.1));
@@ -726,7 +741,6 @@ impl App {
                     {
                         let _ = window.drag_resize_window(edge);
                     }
-                    ws.titlebar_click = None;
                     return;
                 }
 
@@ -838,7 +852,7 @@ impl App {
                 let in_bar = |r: kettle_render::Rect4, px: f32, py: f32| {
                     px >= r.0 && px < r.0 + r.2 && py >= r.1 && py < r.1 + r.3
                 };
-                if self.press_linux_chrome(ws, &bar, px, py, bcode)
+                if self.press_linux_chrome(ws, &bar, (px, py), bcode, linux_click)
                     || bcode == 0 && self.press_titlebar_space(ws, &bar, px, py)
                 {
                     return;
@@ -1451,6 +1465,13 @@ impl App {
                 // A paste still waiting for the clipboard never lands behind
                 // a drop.
                 self.drop_clipboard_wait(ws);
+                // A file dropped while Settings > Background is open selects
+                // that file as the background image/GIF rather than injecting
+                // its path into the terminal behind the modal.
+                if settings_accepts_background_drop(ws) {
+                    self.check_background_image(ws, path, true);
+                    return;
+                }
                 // A file dropped while a modal (search /
                 // palette / settings / confirm dialog / inline title-edit / vi
                 // copy-mode / …) is open must NOT inject its path into the PTY
@@ -1801,6 +1822,7 @@ impl App {
                     || ws.palette_input.is_some()
                     || ws.settings_nav.is_some()
                     || ws.layout_picker_input.is_some()
+                    || ws.global_search_input.is_some()
                     || ws.theme_picker_input.is_some()
                     || ws.ssh_input.is_some()
                     || ws.confirm_dialog.is_some()
@@ -2230,6 +2252,15 @@ impl App {
 
                 if ws.layout_picker_input.is_some() {
                     self.layout_picker_key(ws, &event.logical_key, text);
+                    remember_closing_key(ws, key_modal, event.physical_key);
+                    if let Some(w) = &ws.window {
+                        w.request_redraw();
+                    }
+                    return;
+                }
+
+                if ws.global_search_input.is_some() {
+                    self.global_search_key(ws, &event.logical_key, text);
                     remember_closing_key(ws, key_modal, event.physical_key);
                     if let Some(w) = &ws.window {
                         w.request_redraw();

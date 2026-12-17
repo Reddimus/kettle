@@ -7826,15 +7826,19 @@ def set_file_list_clipboard(paths: Sequence[Path]) -> Optional[subprocess.Popen]
     return None
 
 
-def wait_for_media_worker(live: LiveKettle, smoke: str, timeout_s: float = 10.0) -> None:
-    """Wait until Kettle finds its media worker, which makes video posters."""
+def wait_for_media_worker(
+    live: LiveKettle, smoke: str, timeout_s: float = 10.0, *, required: bool = True
+) -> bool:
+    """Wait for a definite worker status before checking receipt actions."""
     deadline = time.monotonic() + timeout_s
     media: object = None
     while time.monotonic() < deadline:
         media = live.json_ctl("get_state").get("media")
         if isinstance(media, dict) and media.get("availability") == "available":
-            return
+            return True
         if isinstance(media, dict) and media.get("availability") == "unavailable":
+            if not required:
+                return False
             break
         time.sleep(0.1)
     raise SystemExit(
@@ -15112,6 +15116,20 @@ def run_search_selection(kettle: str, root: Path, *, isolated_clipboard: bool = 
         sx1, sy1 = wait_for_text_cell_point(live, target, at_end=True)
         if sy0 >= float(bar_rect["y"]):  # type: ignore[index]
             raise SystemExit("search-selection smoke: fixture row lies inside the search lane")
+        # Start one column in so the next drag begins on a different cell.
+        cell_width = float(opened["cell"]["width"])
+        x = sx0 + cell_width
+        end = sx1 - cell_width
+        _, row2 = wait_for_text_cell_point(live, f"{row_marker}2")
+        _, row3 = wait_for_text_cell_point(live, f"{row_marker}3")
+        for event, px, py in (("press", x, sy0), ("move", end, row2), ("release", end, row2)):
+            live.ctl("send_mouse", params={"event": event, "button": "left", "mods": "alt", "x": px, "y": py})
+        if selection_text(live, "block") != "\n".join([row_marker[1:]] * 2):
+            raise SystemExit("search-selection smoke: Alt-drag did not select a rectangle")
+        live.ctl("send_mouse", params={"event": "click", "button": "left", "mods": "shift", "x": end, "y": row3})
+        if selection_text(live, "extended") != "\n".join([row_marker[1:]] * 3):
+            raise SystemExit("search-selection smoke: Shift-click did not extend the rectangle")
+
         live.ctl("send_mouse", params={"event": "press", "x": sx0, "y": sy0, "button": "left"})
         time.sleep(0.05)
         live.ctl("send_mouse", params={"event": "move", "x": sx1, "y": sy1})
@@ -15797,7 +15815,10 @@ def run_image_paste_receipt(kettle: str, root: Path, *, isolated_clipboard: bool
 
         center_x, center_y = rect_center(compact_rect)  # type: ignore[arg-type]
         live.ctl("send_mouse", params={"event": "move", "x": center_x, "y": center_y})
+        can_open = wait_for_media_worker(live, "image-paste-receipt", required=False)
         hovered_geo, hovered = wait_for_image_receipt(live, expanded=True)
+        if hovered.get("openable") is not can_open:
+            raise SystemExit("image-paste-receipt smoke: action disagrees with media availability")
         write_json(out / "hovered.geometry.json", hovered_geo)
         hovered_rect = hovered.get("rect")
         if not isinstance(hovered_rect, dict):
@@ -15820,7 +15841,7 @@ def run_image_paste_receipt(kettle: str, root: Path, *, isolated_clipboard: bool
                 "image-paste-receipt smoke: hovered and compact frames are visually unchanged"
             )
 
-        dismiss = hovered.get("dismiss_rect")
+        dismiss = hovered.get("dismiss_rect") if can_open else hovered.get("image_rect")
         if not isinstance(dismiss, dict):
             raise SystemExit("image-paste-receipt smoke: receipt omitted its dismiss target")
         center_x, center_y = rect_center(dismiss)  # type: ignore[arg-type]
@@ -15831,7 +15852,9 @@ def run_image_paste_receipt(kettle: str, root: Path, *, isolated_clipboard: bool
                 break
             time.sleep(0.05)
         else:
-            raise SystemExit("image-paste-receipt smoke: dismiss button left the receipt visible")
+            raise SystemExit("image-paste-receipt smoke: dismissal left the receipt visible")
+        if not contains_managed_paste_marker(live.json_ctl("read_screen")):
+            raise SystemExit("image-paste-receipt smoke: dismissal removed the pasted path")
 
         # A receipt describes the command line at paste time. A later edit must
         # dismiss it instead of leaving success chrome for a path the user

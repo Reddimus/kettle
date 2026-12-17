@@ -1,21 +1,18 @@
-//! A lane's silent preview of a video: eight frames from across it, made by
-//! the sandboxed worker as one stills sheet and shown in turn, never with
-//! sound. Nothing starts one on its own: the user starts it from the lane,
-//! or, when `video-preview-hover` is on and motion is allowed, the pointer
-//! resting on the lane's picture loops it for a few seconds. It shows only
-//! while its lane does, pauses while hidden, and ends when the lane closes,
-//! shows another item, or the item changes.
+//! A lane shows silent frames from one sheet made by the sandboxed worker.
+//! Animated images follow their own timing and play count. Hiding the lane
+//! pauses them. Only the user can start or resume them.
 //!
-//! This is a sampled loop, not playback: a frame shows for its eighth of the
-//! video, at most twelve a second and at least two, so a loop takes at most
-//! four seconds. The frames come from one job under a two-second deadline;
-//! until they do, the poster stays.
+//! A video preview loops eight samples, each shown for its eighth of the
+//! video at two to twelve frames a second. With `video-preview-hover` on
+//! and motion allowed, resting the pointer on the picture replays a few
+//! seconds of samples the user already requested.
 
 use std::time::{Duration, Instant};
 
+use kettle_core::{GraphicsBudget, GraphicsReservation, ImageData};
 use kettle_media::client::RenderControl;
 use kettle_media::video::{edge_for_tiles, sheet_size, tile_origin, tile_size};
-use kettle_media::{Rendered, StillsLayout, VideoInfo, VideoStills};
+use kettle_media::{AnimationFrames, Rendered, StillsLayout, VideoInfo, VideoStills};
 
 /// Frames a preview shows.
 pub(crate) const FRAMES: u8 = 8;
@@ -29,6 +26,7 @@ pub(crate) const FIRST_FRAME_WITHIN: Duration = Duration::from_secs(2);
 pub(crate) const FASTEST_FRAME: Duration = Duration::from_nanos(1_000_000_000 / 12);
 /// The slowest: two a second, so eight frames loop in four seconds.
 pub(crate) const SLOWEST_FRAME: Duration = Duration::from_millis(500);
+const MIN_ANIMATION_INTERVAL: Duration = Duration::from_nanos(1_000_000_000_u64.div_ceil(60));
 /// How long a hover loop plays before it stops by itself.
 pub(crate) const HOVER_LOOP: Duration = Duration::from_secs(4);
 /// How long the pointer rests on the picture before a hover loop starts.
@@ -95,7 +93,10 @@ impl Layout {
     pub(crate) fn of(stills: &VideoStills, rendered: &Rendered) -> Option<Self> {
         let video = rendered.video.as_ref()?;
         let samples = &video.samples;
-        if samples.is_empty() || samples.len() > usize::from(stills.count) {
+        if rendered.animation.is_some()
+            || samples.is_empty()
+            || samples.len() > usize::from(stills.count)
+        {
             return None;
         }
         let tile = tile_size(video.info.width, video.info.height, stills)?;
@@ -128,7 +129,7 @@ impl Layout {
 /// each frame sits on it.
 #[derive(Clone)]
 pub(crate) struct Frames {
-    sheet: kettle_core::ImageData,
+    sheet: ImageData,
     layout: Layout,
 }
 
@@ -144,7 +145,7 @@ impl std::fmt::Debug for Frames {
 impl Frames {
     /// `sheet` cut as `layout` says; `None` when the sheet is not the size
     /// the layout's frames need.
-    pub(crate) fn new(sheet: kettle_core::ImageData, layout: Layout) -> Option<Self> {
+    pub(crate) fn new(sheet: ImageData, layout: Layout) -> Option<Self> {
         let fits = layout.frames.iter().all(|&((x, y), _)| {
             x.checked_add(layout.tile.0)
                 .is_some_and(|right| right <= sheet.width)
@@ -159,6 +160,71 @@ impl Frames {
     }
 }
 
+pub(crate) struct Animation {
+    sheet: ImageData,
+    tile: (u32, u32),
+    timing: AnimationFrames,
+    charge: GraphicsReservation,
+    index: usize,
+    elapsed: Duration,
+    sampled_at: Instant,
+    next: Option<Instant>,
+}
+
+impl std::fmt::Debug for Animation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Animation")
+            .field("sheet", &self.sheet)
+            .field("timeline_bytes", &self.charge.bytes())
+            .field("index", &self.index)
+            .field("next", &self.next)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Animation {
+    fn update(&mut self, now: Instant, play: bool) {
+        if self.next.is_some() {
+            self.elapsed += now.saturating_duration_since(self.sampled_at);
+        }
+        self.sampled_at = now;
+        let ends = &self.timing.ends_us;
+        let nanos = |us: u64| u128::from(us) * 1000;
+        let period = nanos(*ends.last().unwrap());
+        let elapsed = self.elapsed.as_nanos();
+        if self.timing.plays != 0 && elapsed >= period * u128::from(self.timing.plays) {
+            // Replay starts at zero while the final frame stays on screen.
+            self.index = ends.len() - 1;
+            self.next = None;
+            self.elapsed = Duration::ZERO;
+            return;
+        }
+        // Limit wakes, not the timeline. A late tick skips straight to the
+        // current frame and keeps the original phase of the next deadline.
+        let position = elapsed % period;
+        self.index = ends.partition_point(|&end| nanos(end) <= position);
+        self.next = play.then(|| {
+            let remaining = Duration::from_nanos((nanos(ends[self.index]) - position) as u64);
+            now + remaining.max(MIN_ANIMATION_INTERVAL)
+        });
+    }
+
+    fn frame(&self) -> ShownFrame<'_> {
+        let (width, height) = self.tile;
+        let columns = u32::from(self.timing.columns);
+        let index = self.index as u32;
+        let x = index % columns * width;
+        let y = index / columns * height;
+        let ends = &self.timing.ends_us;
+        ShownFrame {
+            sheet: &self.sheet,
+            source: (x, y, width, height),
+            at_ms: ends[..self.index].last().copied().unwrap_or(0) / 1000,
+            length_ms: ends.last().unwrap() / 1000,
+        }
+    }
+}
+
 /// How a preview was started, which says how it ends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Start {
@@ -167,6 +233,8 @@ pub(crate) enum Start {
     /// The pointer resting on the picture: it loops for [`HOVER_LOOP`], and
     /// stops when the pointer leaves or motion is no longer allowed.
     Hover,
+    /// The user asked to play an animated image.
+    Animation,
 }
 
 /// What a lane's preview is doing.
@@ -179,6 +247,7 @@ pub(crate) enum State {
         control: RenderControl,
         deadline: Instant,
         start: Start,
+        pause_on_ready: bool,
     },
     /// Its frames show in turn: `index` now, the next at `next` (`None`
     /// while the lane is hidden), and a hover loop ends at `until`.
@@ -192,6 +261,7 @@ pub(crate) enum State {
     },
     /// Its frames, kept for the item while the poster shows.
     Held(Frames),
+    Animation(Animation),
 }
 
 /// A lane's preview of its item as it was when the preview was asked for.
@@ -242,6 +312,7 @@ impl LanePreview {
                 control,
                 deadline: now + FIRST_FRAME_WITHIN,
                 start,
+                pause_on_ready: false,
             },
         }
     }
@@ -267,7 +338,21 @@ impl LanePreview {
 
     /// Whether it is being made or plays, rather than held.
     pub(crate) fn active(&self) -> bool {
-        !matches!(self.state, State::Held(_))
+        match &self.state {
+            State::Animation(animation) => animation.next.is_some(),
+            State::Held(_) => false,
+            _ => true,
+        }
+    }
+
+    pub(crate) fn is_animation(&self) -> bool {
+        matches!(
+            self.state,
+            State::Loading {
+                start: Start::Animation,
+                ..
+            } | State::Animation(_)
+        )
     }
 
     /// Show `frames`, made by the job ticketed `ticket`, from `now`; false,
@@ -282,19 +367,78 @@ impl LanePreview {
         else {
             return false;
         };
-        if waited != ticket || now >= deadline {
+        if start == Start::Animation || waited != ticket || now >= deadline {
             return false;
         }
         self.state = playing(frames, start, now);
         true
     }
 
-    /// Play held frames again from `now`; false when there are none.
-    pub(crate) fn replay(&mut self, now: Instant, start: Start) -> bool {
-        let State::Held(frames) = &self.state else {
+    pub(crate) fn ready_animation(
+        &mut self,
+        ticket: u64,
+        sheet: ImageData,
+        timing: AnimationFrames,
+        now: Instant,
+    ) -> bool {
+        let State::Loading {
+            ticket: waited,
+            start: Start::Animation,
+            deadline,
+            ref control,
+            pause_on_ready,
+        } = self.state
+        else {
             return false;
         };
-        self.state = playing(frames.clone(), start, now);
+        if waited != ticket || now >= deadline || control.is_cancelled() {
+            return false;
+        }
+        let Some(tile) = timing.tile(sheet.width, sheet.height) else {
+            return false;
+        };
+        let bytes = timing.ends_us.capacity() * size_of::<u64>();
+        let Some(charge) = GraphicsBudget::previews().reserve_retained_cpu(bytes) else {
+            return false;
+        };
+        let mut animation = Animation {
+            sheet,
+            tile,
+            timing,
+            charge,
+            index: 0,
+            elapsed: Duration::ZERO,
+            sampled_at: now,
+            next: None,
+        };
+        animation.update(now, !pause_on_ready);
+        self.state = State::Animation(animation);
+        true
+    }
+
+    /// Play held frames again from `now`; false when there are none.
+    pub(crate) fn replay(&mut self, now: Instant, start: Start) -> bool {
+        match &mut self.state {
+            State::Animation(animation)
+                if start == Start::Animation && animation.next.is_none() =>
+            {
+                animation.update(now, true);
+            }
+            State::Held(frames) if start != Start::Animation => {
+                self.state = playing(frames.clone(), start, now);
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    pub(crate) fn pause_animation(&mut self, now: Instant) -> bool {
+        let State::Animation(animation) = &mut self.state else {
+            return false;
+        };
+        if animation.next.is_some() {
+            animation.update(now, false);
+        }
         true
     }
 
@@ -311,13 +455,11 @@ impl LanePreview {
                 true
             }
             State::Held(_) => true,
+            State::Animation(_) => self.pause_animation(Instant::now()),
         }
     }
 
-    /// Move on to `now`: a job past its deadline times out; frames pause
-    /// while the lane cannot show them and go on, one a step, at most one a
-    /// frame's interval, when it can; a hover loop ends when its time is
-    /// up, the pointer leaves or motion is no longer allowed.
+    /// Advance visible frames to `now` and expire overdue jobs or hover loops.
     pub(crate) fn tick(&mut self, now: Instant, seen: Seen) -> Tick {
         if let State::Playing {
             frames,
@@ -336,7 +478,11 @@ impl LanePreview {
         }
         match &mut self.state {
             State::Loading {
-                control, deadline, ..
+                control,
+                deadline,
+                start,
+                pause_on_ready,
+                ..
             } => {
                 if now >= *deadline {
                     control.cancel();
@@ -345,9 +491,22 @@ impl LanePreview {
                         ..Tick::default()
                     };
                 }
+                *pause_on_ready |= *start == Start::Animation && !seen.visible;
                 Tick::default()
             }
             State::Held(_) => Tick::default(),
+            State::Animation(animation) => {
+                if animation.next.is_none_or(|due| seen.visible && now < due) {
+                    return Tick::default();
+                }
+                let previous = animation.index;
+                animation.update(now, seen.visible);
+                Tick {
+                    redraw: seen.visible
+                        && (previous != animation.index || animation.next.is_none()),
+                    ..Tick::default()
+                }
+            }
             State::Playing {
                 frames,
                 index,
@@ -384,7 +543,12 @@ impl LanePreview {
     /// hover loop's end; `None` while held or paused.
     pub(crate) fn wake(&self) -> Option<Instant> {
         match &self.state {
-            State::Loading { deadline, .. } => Some(*deadline),
+            State::Loading {
+                deadline,
+                pause_on_ready,
+                ..
+            } => (!pause_on_ready).then_some(*deadline),
+            State::Animation(animation) => animation.next,
             State::Playing { next, until, .. } => match (*next, *until) {
                 (Some(next), Some(until)) => Some(next.min(until)),
                 (next, None) => next,
@@ -394,8 +558,11 @@ impl LanePreview {
         }
     }
 
-    /// The frame showing, while it plays.
+    /// The visible frame, including an animation's paused or final frame.
     pub(crate) fn frame(&self) -> Option<ShownFrame<'_>> {
+        if let State::Animation(animation) = &self.state {
+            return Some(animation.frame());
+        }
         let State::Playing { frames, index, .. } = &self.state else {
             return None;
         };
@@ -420,11 +587,9 @@ impl Drop for LanePreview {
     }
 }
 
-/// The frame a playing preview shows: its sheet, its place on it (x, y,
-/// width, height), the moment of the video it shows and the video's length,
-/// both in milliseconds.
+/// The frame's rectangle on the sheet, timestamp and length of one play.
 pub(crate) struct ShownFrame<'a> {
-    pub sheet: &'a kettle_core::ImageData,
+    pub sheet: &'a ImageData,
     pub source: (u32, u32, u32, u32),
     pub at_ms: u64,
     pub length_ms: u64,
@@ -503,6 +668,7 @@ mod tests {
                 tolerance_ms: 40,
             }),
             page: None,
+            animation: None,
         }
     }
 
@@ -582,6 +748,9 @@ mod tests {
         let mut silent = reply(video, 8, 1556, 444);
         silent.video = None;
         assert_eq!(Layout::of(&asked, &silent), None);
+        let mut mixed = reply(video, 8, 1556, 444);
+        mixed.animation = Some(kettle_media::Animation::Available);
+        assert_eq!(Layout::of(&asked, &mixed), None);
         // A frame past the edge, however it was asked for.
         let wide = VideoStills {
             max_edge: 4096,
@@ -608,6 +777,155 @@ mod tests {
         hovered: false,
         motion: true,
     };
+    const HIDDEN: Seen = Seen {
+        visible: false,
+        ..SHOWN
+    };
+
+    fn animation_sheet() -> ImageData {
+        ImageData::new(6, 4, vec![0; 6 * 4 * 4]).unwrap()
+    }
+
+    fn timing() -> AnimationFrames {
+        AnimationFrames {
+            columns: 2,
+            ends_us: vec![40_000, 110_000, 200_000],
+            plays: 2,
+        }
+    }
+
+    fn animation(now: Instant, timing: AnimationFrames) -> LanePreview {
+        let mut preview =
+            LanePreview::loading(1, 2, 3, RenderControl::default(), now, Start::Animation);
+        assert!(preview.ready_animation(3, animation_sheet(), timing, now));
+        preview
+    }
+
+    #[test]
+    fn animation_skips_missed_frames_and_holds_the_last_until_restarted() {
+        let now = Instant::now();
+        let at = |ms| now + Duration::from_millis(ms);
+        let mut preview = animation(now, timing());
+        assert_eq!(preview.wake(), Some(at(40)));
+        assert!(preview.tick(at(40), SHOWN).redraw);
+        assert_eq!(preview.frame().unwrap().source, (3, 0, 3, 2));
+        assert_eq!(preview.wake(), Some(at(110)));
+        let late = at(325) + Duration::from_nanos(500);
+        assert!(preview.tick(late, SHOWN).redraw);
+        let frame = preview.frame().unwrap();
+        assert_eq!(frame.source, (0, 2, 3, 2));
+        assert_eq!((frame.at_ms, frame.length_ms), (110, 200));
+        assert_eq!(preview.wake(), Some(at(400)));
+        assert!(preview.tick(at(400), SHOWN).redraw);
+        assert!(!preview.active());
+        assert_eq!(preview.wake(), None);
+        assert_eq!(preview.frame().unwrap().at_ms, 110);
+        assert!(preview.replay(at(900), Start::Animation));
+        assert_eq!(preview.frame().unwrap().at_ms, 0);
+        assert_eq!(preview.wake(), Some(at(940)));
+    }
+
+    #[test]
+    fn only_explicit_play_resumes_the_remaining_time_after_pause_or_hide() {
+        let now = Instant::now();
+        let resume = now + Duration::from_secs(10);
+        for hide in [false, true] {
+            let mut preview = animation(now, timing());
+            let pause = now + Duration::from_millis(267);
+            if hide {
+                preview.tick(pause, HIDDEN);
+            } else {
+                assert!(preview.pause_animation(pause));
+            }
+            assert_eq!(preview.tick(resume, SHOWN), Tick::default());
+            assert!(preview.is_animation() && !preview.active());
+            assert_eq!(preview.wake(), None);
+            assert_eq!(preview.frame().unwrap().at_ms, 40);
+            assert!(!preview.replay(resume, Start::Hover));
+            assert!(!preview.replay(resume, Start::User));
+            assert!(preview.replay(resume, Start::Animation));
+            assert_eq!(preview.wake(), Some(resume + Duration::from_millis(43)));
+            preview.tick(resume + Duration::from_millis(133), SHOWN);
+            assert!(!preview.active());
+        }
+    }
+
+    #[test]
+    fn finite_play_count_can_span_more_than_u64_microseconds() {
+        let now = Instant::now();
+        let mut long = timing();
+        long.plays = u32::MAX;
+        long.ends_us[2] = kettle_media::MAX_VIDEO_DURATION_MS * 1000;
+        let mut preview = animation(now, long);
+        let second_play = now + Duration::from_millis(kettle_media::MAX_VIDEO_DURATION_MS);
+        preview.tick(second_play, SHOWN);
+        assert_eq!(
+            preview.wake(),
+            Some(second_play + Duration::from_millis(40))
+        );
+    }
+
+    #[test]
+    fn tiny_delays_bound_wakes_without_slowing_the_infinite_loop() {
+        let now = Instant::now();
+        let mut preview = animation(
+            now,
+            AnimationFrames {
+                columns: 2,
+                ends_us: vec![1, 2, 3],
+                plays: 0,
+            },
+        );
+        let first = preview.wake().unwrap();
+        assert!(first >= now + Duration::from_nanos(16_666_667));
+        assert_eq!(
+            preview.tick(now + Duration::from_micros(1), SHOWN),
+            Tick::default()
+        );
+        let late = now + Duration::from_secs(3600) + Duration::from_micros(2);
+        assert!(preview.tick(late, SHOWN).redraw);
+        assert_eq!(preview.frame().unwrap().source, (0, 2, 3, 2));
+        assert!(preview.wake().unwrap() >= late + Duration::from_nanos(16_666_667));
+        assert_eq!(preview.tick(late, SHOWN), Tick::default());
+        assert!(preview.stop() && !preview.active());
+    }
+
+    #[test]
+    fn animation_admission_requires_a_matching_live_request_and_valid_sheet() {
+        let now = Instant::now();
+        let loading = |start| LanePreview::loading(1, 2, 3, RenderControl::default(), now, start);
+        for start in [Start::Hover, Start::User] {
+            assert!(!loading(start).ready_animation(3, animation_sheet(), timing(), now));
+        }
+        let mut preview = loading(Start::Animation);
+        assert!(preview.is_animation() && preview.active());
+        assert!(!preview.ready(3, frames(1), now));
+        assert!(!preview.ready_animation(4, animation_sheet(), timing(), now));
+        assert!(!preview.ready_animation(3, animation_sheet(), timing(), now + FIRST_FRAME_WITHIN));
+        let invalid = AnimationFrames {
+            columns: 0,
+            ..timing()
+        };
+        assert!(!preview.ready_animation(3, animation_sheet(), invalid, now));
+        assert_eq!(preview.waits_on(), Some(3));
+        assert!(!preview.stop());
+        assert!(!preview.ready_animation(3, animation_sheet(), timing(), now));
+    }
+
+    #[test]
+    fn hiding_during_loading_holds_even_a_later_visible_reply() {
+        let now = Instant::now();
+        let mut preview =
+            LanePreview::loading(1, 2, 3, RenderControl::default(), now, Start::Animation);
+        preview.tick(now, HIDDEN);
+        assert_eq!(preview.wake(), None);
+        preview.tick(now, SHOWN);
+        assert!(preview.ready_animation(3, animation_sheet(), timing(), now));
+        assert_eq!(preview.frame().unwrap().at_ms, 0);
+        assert!(!preview.active());
+        assert!(preview.replay(now, Start::Animation));
+        assert!(preview.active());
+    }
 
     /// Frames go on one a step, an interval apart, never catching up on
     /// what was missed, and loop.
@@ -639,12 +957,8 @@ mod tests {
         let now = Instant::now();
         let mut preview = LanePreview::loading(1, 2, 3, RenderControl::default(), now, Start::User);
         preview.ready(3, frames(8), now);
-        let hidden = Seen {
-            visible: false,
-            ..SHOWN
-        };
         let later = now + Duration::from_secs(10);
-        assert_eq!(preview.tick(later, hidden), Tick::default());
+        assert_eq!(preview.tick(later, HIDDEN), Tick::default());
         assert_eq!(preview.wake(), None);
         assert_eq!(preview.frame().unwrap().at_ms, 480);
         assert_eq!(preview.tick(later, SHOWN), Tick::default());
@@ -713,6 +1027,7 @@ mod tests {
         assert!(playing.frame().is_none());
         assert_eq!(playing.wake(), None);
         let later = now + Duration::from_secs(5);
+        assert!(!playing.replay(later, Start::Animation));
         assert!(playing.replay(later, Start::User));
         assert_eq!(playing.frame().unwrap().at_ms, 480);
         assert!(

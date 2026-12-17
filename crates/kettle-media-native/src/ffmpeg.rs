@@ -1937,6 +1937,42 @@ pub(crate) fn check_text(data: &[u8]) {
     }
     if let Some(list) = codecs {
         let _ = decodes(list, "h264");
+        if let Some(first_line) = list.lines().next() {
+            let _ = still_version(first_line);
+        }
+    }
+    if let Some(text) = description {
+        if let Ok(still) = parse_still_probe(text)
+            && let StillItem::Grid(group) = still.item
+        {
+            let _ = identity_tile_stream(text, group, still.width, still.height);
+        }
+        let mut video_meta = packets::Metadata::new(
+            std::io::Cursor::new(text.as_bytes()),
+            packets::Stream::Video,
+            4,
+            0,
+            10_000,
+        );
+        for _ in 0..64 {
+            match video_meta.next() {
+                Ok(Some(_)) => {}
+                Ok(None) | Err(()) => break,
+            }
+        }
+        let mut audio_meta = packets::Metadata::new(
+            std::io::Cursor::new(text.as_bytes()),
+            packets::Stream::Audio,
+            4,
+            0,
+            10_000,
+        );
+        for _ in 0..64 {
+            match audio_meta.next() {
+                Ok(Some(_)) => {}
+                Ok(None) | Err(()) => break,
+            }
+        }
     }
 }
 

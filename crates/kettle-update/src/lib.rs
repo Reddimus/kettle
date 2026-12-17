@@ -60,26 +60,22 @@ pub const UPDATE_PUBLIC_KEY: [u8; 32] = [
 /// from being accepted as an update manifest.
 pub const SIGNING_CONTEXT: &[u8] = b"kettle-update-manifest-v1\0";
 
+const WINDOWS_TARGET: &str = "x86_64-pc-windows-msvc";
+
 /// Target identifier used in signed manifests for this build.
 ///
 /// Usually a Rust triple. macOS is the exception: one universal2 archive serves
 /// both architectures, so the manifest names that artifact instead.
 pub const fn current_target() -> Option<&'static str> {
-    // Windows was retired in 4.0.0: the release no longer publishes
-    // `kettle-windows-x86_64.zip`, so a production Windows build has no
-    // artifact to update itself with and must report that rather than ask the
-    // feed for a target the manifest no longer names.
-    //
-    // The crate's own unit tests are a different case. Several hundred Windows
-    // transaction and ACL tests describe the package contract that shipped
-    // through 3.x, and they still pass and still guard the code paths that
-    // remain compiled. Restricting the substitution to cfg(test) keeps them
-    // running while leaving the built library, integration tests, and
-    // downstream consumers truthful.
-    if cfg!(all(test, target_os = "windows")) {
-        Some("x86_64-pc-windows-msvc")
-    } else if cfg!(target_os = "windows") {
-        None
+    let windows_x64_msvc = cfg!(all(
+        target_arch = "x86_64",
+        target_vendor = "pc",
+        target_os = "windows",
+        target_env = "msvc"
+    ));
+    // Windows unit tests exercise the shipped package even on ARM hosts.
+    if windows_x64_msvc || cfg!(all(test, target_os = "windows")) {
+        Some(WINDOWS_TARGET)
     } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
         Some("x86_64-unknown-linux-gnu")
     } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {

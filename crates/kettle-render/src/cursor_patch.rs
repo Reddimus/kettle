@@ -1023,6 +1023,10 @@ impl Renderer {
                 .lane_img
                 .as_ref()
                 .is_some_and(|lanes| any_rect_touches(lanes.drawn_rects()))
+            || self
+                .viewer_img
+                .as_ref()
+                .is_some_and(|viewer| any_rect_touches(viewer.drawn_rects()))
             || any_rect_touches(self.imgs.drawn_rects())
             || any_rect_touches(self.media_receipt_img.drawn_rects())
             || self
@@ -1042,6 +1046,7 @@ impl Renderer {
                 &self.pane_dimming,
                 &self.text_decorations,
                 &self.lane_quads,
+                &self.viewer_quads,
                 &self.card_base,
                 &self.card_cursors,
                 &self.card_decoration,
@@ -2628,6 +2633,7 @@ mod tests {
             "menu_swatch_surfaces",
             "card_posters",
             "lane_img",
+            "viewer_img",
             "imgs",
             "media_receipt_img",
             "pane_outlines",
@@ -2642,6 +2648,7 @@ mod tests {
             "pane_dimming",
             "text_decorations",
             "lane_quads",
+            "viewer_quads",
             "card_base",
             "card_cursors",
             "card_decoration",

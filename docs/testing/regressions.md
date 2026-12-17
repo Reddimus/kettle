@@ -195,8 +195,9 @@ Refresh Linux Settings PNGs only from reviewed CI artifacts
   `/bin/sh` stand-ins for `gsettings`. Live check: switch light and dark on
   macOS, Wayland and X11 with several windows and open overlays.
 - **Blur and opacity**: blur counts as unavailable only on a settled answer,
-  and Settings says so. Live check at 60% opacity: GNOME (Wayland and X11), KDE
-  on X11 and Windows 10 show the note; KDE on Wayland blurs without it.
+  and Settings says so. At 60% opacity, check that GNOME (Wayland and X11),
+  KDE on X11 and Windows without a system backdrop show the note. KDE on
+  Wayland blurs without it.
 - **Selection and cursor**: highlight ink and focused and inactive fills on
   every bundled theme and opacity. Run `cargo test -p kettle-render selection`
   and `cargo test -p kettle-ui selection`; pixel cases print `C09_GPU_SKIP`

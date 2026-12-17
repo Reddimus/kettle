@@ -4,7 +4,7 @@
 .TH KETTLE 1 "2026-12-02" "kettle" "User Commands"
 .
 .SH NAME
-kettle \- fast terminal emulator for Linux and macOS
+kettle \- fast terminal emulator for Linux, macOS and Windows 11 x64
 .
 .SH SYNOPSIS
 .B kettle
@@ -68,10 +68,11 @@ kettle \- fast terminal emulator for Linux and macOS
 .
 .SH DESCRIPTION
 .B kettle
-is a fast terminal workspace for Linux and macOS. It draws on the CPU by
-default on Linux and on the GPU on macOS; the
+is a fast terminal workspace for Linux, macOS and Windows 11 x64.
+Windows support returns in 6.2.0 with native ConPTY.
+The default
 .B renderer
-setting chooses.
+uses the CPU on Linux and the GPU on macOS and Windows.
 .PP
 Features include split panes,
 multiple tabs with drag-to-reorder, live tear-off into a new
@@ -193,6 +194,8 @@ Print every named config profile
 .RI ( "<config-dir>/profiles/*.config" ).
 Launch one with
 .BR "\-\-profile NAME" .
+.
+.SS Window geometry & state
 .TP
 .B \-m ", " \-\-maximise ", " \-\-maximize
 Maximise the window at launch. Overrides the
@@ -224,14 +227,18 @@ Force the window title to
 .I TEXT
 for this launch, overriding
 .BR window-title-format .
+.
+.SS Shell integration & completions
 .TP
 .BI \-\-shell-integration \ "SHELL"
 Print the OSC 133 shell-integration snippet for
 .I SHELL
 (one of:
 .BR bash ", " zsh ", " fish ", " powershell ).
-New Bash, Zsh and Fish panes load these hooks automatically with
-.BR "shell-integration = auto" .
+With
+.BR "shell-integration = auto" ,
+new Bash, Zsh and Fish panes on Linux and macOS and bare PowerShell
+sessions on Windows load these hooks without editing startup files.
 For manual setup, append to your rc file to enable jump-to-prompt
 .RB ( "Ctrl+Up" " / " "Ctrl+Down" )
 inside kettle:
@@ -275,6 +282,8 @@ Override the rendered grid size (in cells) for
 .BR \-\-screenshot " / " \-\-screenshot-menu .
 Default 96x28. The completion message shows the actual and requested sizes
 when the bounds or GPU texture limit affect the result.
+.
+.SS Remote control, sessions, agents & updates
 .TP
 .BI \-\-tab\-handoff \ PATH
 .B Deprecated
@@ -380,10 +389,10 @@ config key.
 .B MODE
 is one of
 .BR off ", " read\-only ", or " full .
-The server is a local\-IPC surface over a Unix socket that
-.BR "kettle ctl" ", " "kettle mcp" ", or an AI agent can drive: list panes,"
-read the screen, and (in
-.BR full )
+The server uses a Unix socket or a Windows named pipe.
+.BR "kettle ctl" ", " "kettle mcp"
+and other agents can list panes, read the screen and, in
+.BR full ,
 send text + run commands. OFF by default.
 .B \-\-agent\-server off
 alone also turns agent previews off; add
@@ -575,6 +584,9 @@ Capture is output-only and stops on a complete asciicast event boundary before
 Piped or redirected stdin bytes are forwarded to the child. An interactive
 terminal stdin is left attached to the caller. Unix signals a safely tracked
 canonical EOF without closing the bidirectional PTY master.
+Windows ConPTY has no input half-close. Use a delimiter or
+.B \-\-timeout
+for commands that wait for EOF.
 .TP
 .B kettle ctl \fIMETHOD\fR \fR[\fB\-\-pane \fIN\fR] [\fB\-\-json \fIJSON\fR] [\fB\-\-text \fITEXT\fR] [\fB\-\-keys \fIKEYS\fR] [\fB\-\-regex \fIREGEX\fR] [\fB\-\-pid \fIPID\fR] [\fB\-\-raw\fR]
 Drive a running kettle's agent control server.
@@ -650,10 +662,10 @@ kettle pane the
 server runs in and needs agent previews, never full control.
 .TP
 .B kettle show \fR[\fIPATH\fR|\fB\-\fR] [\fB\-\-mermaid\fR] [\fB\-\-title \fITITLE\fR] [\fB\-\-key \fIKEY\fR] [\fB\-\-inline\fR] [\fB\-\-page \fIN\fR]
-Send a local image (PNG, JPEG, WebP, BMP, GIF or TIFF; plus HEIF and AVIF
+Media previews require the worker, available only on macOS and Linux.
+Send a local image (PNG, JPEG, WebP, BMP, GIF or TIFF, plus HEIF and AVIF
 stills via AVFoundation/ImageIO on macOS or user ffmpeg on Linux), SVG, Mermaid diagram,
-Markdown diagram gallery (the Mermaid diagrams of a Markdown file, paged in the
-preview lane), PDF or video
+Markdown document (paged, with embedded Mermaid diagrams), PDF or video
 (shown as its poster, with its length; it plays only after the user starts
 it, with sound when available) to the media
 shelf of the pane this runs in, in the kettle it runs inside; never another
@@ -801,10 +813,15 @@ prints how to remove the plugin. See
 .TP
 .B kettle update \fR[\fB\-\-yes\fR]
 Download and install the latest authenticated stable release. Supported for
-official installer-owned Linux x86_64/aarch64 layouts and eligible official
-macOS kettle.app bundles. Homebrew-managed copies must update through Homebrew;
-other installs are refused with package-manager guidance. Verifies an Ed25519-signed
-manifest, exact archive size, and SHA-256 before transactional replacement.
+official installer-owned Linux x86_64/aarch64 layouts, Windows 11 x64 installs
+managed by install.ps1 and eligible official macOS kettle.app bundles.
+On Windows, close all Kettle windows to finish a staged update.
+A command that exits with status 75 during handoff did no work.
+Retry it after the update.
+Homebrew-managed copies must update through Homebrew.
+Other installs are refused with package-manager guidance.
+Kettle verifies the Ed25519 signature on the manifest, exact archive size
+and SHA-256 before transactional replacement.
 Running windows are not restarted. Source and dev-record ownership markers are
 refused. Without
 .BR \-\-yes ,
@@ -814,7 +831,7 @@ an interactive confirmation is required.
 Defaults (every binding remappable via
 .IR ~/.config/kettle/config 's
 .B keybind
-entries). Cmd is the macOS modifier; Ctrl on Linux.
+entries). Use Cmd on macOS and Ctrl on Linux and Windows.
 .SS Tabs
 .TP
 .B Ctrl+Shift+T
@@ -986,6 +1003,11 @@ so a winning nullable alternative can shadow a later consuming alternative at
 the same position. Only non-navigation drift gets an automatic 500-ms quiet
 verification; retry Previous/Next after interrupted navigation.
 .TP
+.B Ctrl+Alt+Shift+F
+find literal text in recent output across the current window's panes and tabs.
+The picker starts with the open search bar's query.
+Press Enter to jump to a result.
+.TP
 .B Ctrl+Shift+H
 URL / path quick-select hints
 .TP
@@ -1119,8 +1141,8 @@ leaving mouse-reporting programs at one wheel report per notch.
 A right click anywhere in a pane opens a context menu with:
 Copy / Paste / Split Auto, Right, Left, Down and Up / Zoom / Close Pane /
 New Tab / Close Tab / New Window / Close Window / Set Window, Tab and Pane
-Title / Reset Terminal / Read only, then the group rows, the Theme and
-Profile submenus, Settings and Preferences.
+Title / Reset Terminal / Read only, then the group rows, Theme\.\.\. (theme picker),
+the Profile submenu, Settings and Preferences.
 The Menu key opens the same menu at the text cursor. Up and Down (or Tab
 and Shift+Tab) move through it, Home, End, Page Up and Page Down jump, Enter
 picks a row and Escape closes it; while it is open no key reaches the program
@@ -1139,7 +1161,11 @@ Configuration lives at
 so macOS uses the same
 .I ~/.config
 path, not
-.IR ~/Library ). The format uses
+.IR ~/Library ).
+On Windows, the default is
+.IR %APPDATA%\ekettle\econfig .
+.B XDG_CONFIG_HOME
+overrides the config root on every platform. The format uses
 .RI """ key " = " value """
 lines. A
 .B #
@@ -1238,7 +1264,7 @@ hints;
 reports whether the caller really runs in a pane from the process tree.
 .TP
 .B XDG_CONFIG_HOME
-Linux/Unix config root (default
+Config root (Unix default
 .IR ~/.config ).
 .TP
 .BR HOME " / " USERPROFILE
@@ -1356,22 +1382,6 @@ kettle --screenshot /tmp/kettle.png
 .EE
 .RE
 .
-.SH SEE ALSO
-.BR ssh (1),
-.BR tmux (1)
-.PP
-Project home:
-.UR https://github.com/Reddimus/kettle
-.UE
-.
-.SH AUTHORS
-kettle contributors. See
-.UR https://github.com/Reddimus/kettle/graphs/contributors
-.UE
-for the full list. Bug reports + feature requests at
-.UR https://github.com/Reddimus/kettle/issues
-.UE .
-
 .SH AGENT LAUNCHER
 .B kettle agent\-setup \-\-launch\-codex \-\-
 and
@@ -1412,3 +1422,19 @@ fallback for a private, non-recursive visual artifact inbox. The model has the
 whole turn to call kettle_show before fallback. Each hook admits at most one
 changed file, the inbox holds at most 32 entries of 32 MiB each, and no more than 128
 fallback attempts run per launch. Trust changed hooks in Codex's own review.
+.
+.SH SEE ALSO
+.BR ssh (1),
+.BR tmux (1)
+.PP
+Project home:
+.UR https://github.com/Reddimus/kettle
+.UE
+.
+.SH AUTHORS
+kettle contributors. See
+.UR https://github.com/Reddimus/kettle/graphs/contributors
+.UE
+for the full list. Bug reports + feature requests at
+.UR https://github.com/Reddimus/kettle/issues
+.UE .

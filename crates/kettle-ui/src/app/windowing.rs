@@ -87,6 +87,7 @@ impl App {
         // that cleared the mux first handed it an empty map and lost the whole
         // tail. `DropPanes` is why the clearing lives here rather than at the
         // call sites — the order is the point.
+        self.cancel_background_file_picker(ws);
         self.flush_recorder_output(ws);
         // Every pane ends with its window, whether or not the mux is kept for
         // the saved session; plugins see each one go.
@@ -287,6 +288,10 @@ impl App {
         // same columns a 1x display gets for the same config.
         let (w, h) = startup_inner_size(&self.cfg, monitor);
         attrs = attrs.with_inner_size(winit::dpi::LogicalSize::new(w, h));
+        if !is_quick {
+            let (min_w, min_h) = minimum_inner_size(&self.cfg);
+            attrs = attrs.with_min_inner_size(winit::dpi::LogicalSize::new(min_w, min_h));
+        }
         if self.cfg.window_position_x.is_some() || self.cfg.window_position_y.is_some() {
             attrs = attrs.with_position(winit::dpi::PhysicalPosition::new(
                 self.cfg.window_position_x.unwrap_or(0),
@@ -1691,11 +1696,18 @@ impl App {
                 if !self.quit_requested
                     && !self.window_close_pending(window)
                     && let Some(ws) = self.windows.get(&window)
-                    && !self.any_modal_open(ws)
-                    && ws.mux.active_focus().is_some()
                 {
-                    let target = WaylandDropTarget::capture(ws, self.broadcast_recipients(ws));
-                    self.wayland_file_drops.insert(id, (window, target));
+                    if settings_accepts_background_drop(ws) {
+                        let generation = self.background_edit.begin(window, &self.config_path);
+                        self.wayland_file_drops.insert(
+                            id,
+                            (window, WaylandDropKind::BackgroundSettings(generation)),
+                        );
+                    } else if !self.any_modal_open(ws) && ws.mux.active_focus().is_some() {
+                        let target = WaylandDropTarget::capture(ws, self.broadcast_recipients(ws));
+                        self.wayland_file_drops
+                            .insert(id, (window, WaylandDropKind::Pane(target)));
+                    }
                 }
                 log::debug!(
                     "Wayland file drop context captured: {}",
@@ -1704,13 +1716,23 @@ impl App {
             }
             crate::wayland::FileUpdate::Ready { id, paths } => {
                 let context = self.wayland_file_drops.remove(&id);
-                let valid = context.as_ref().is_some_and(|(seq, target)| {
+                let valid = context.as_ref().is_some_and(|(seq, kind)| {
                     !self.quit_requested
                         && !self.window_close_pending(*seq)
-                        && self.windows.get(seq).is_some_and(|ws| {
-                            !self.any_modal_open(ws)
-                                && *target
-                                    == WaylandDropTarget::capture(ws, self.broadcast_recipients(ws))
+                        && self.windows.get(seq).is_some_and(|ws| match kind {
+                            WaylandDropKind::BackgroundSettings(generation) => {
+                                self.background_edit
+                                    .current(*seq, *generation, &self.config_path)
+                                    && settings_accepts_background_drop(ws)
+                            }
+                            WaylandDropKind::Pane(target) => {
+                                !self.any_modal_open(ws)
+                                    && *target
+                                        == WaylandDropTarget::capture(
+                                            ws,
+                                            self.broadcast_recipients(ws),
+                                        )
+                            }
                         })
                 });
                 log::debug!(
@@ -1724,7 +1746,7 @@ impl App {
                 if !valid {
                     return;
                 }
-                let (seq, _) = context.unwrap();
+                let (seq, kind) = context.unwrap();
                 let Ok(paths) = paths else {
                     fire_notify(
                         self.ui_text
@@ -1735,14 +1757,23 @@ impl App {
                     return;
                 };
                 if let Some(mut ws) = self.windows.remove(&seq) {
-                    self.exit_preview_focus(&mut ws);
-                    let video = self.cfg.paste_video_preview.then(|| {
-                        crate::video_preview::VideoPasteRequest::from_user_paths(
-                            &paths,
-                            crate::video_preview::VideoPasteSource::Drop,
-                        )
-                    });
-                    self.paste_paths(&mut ws, paths, true, video.flatten());
+                    match kind {
+                        WaylandDropKind::BackgroundSettings(_) => {
+                            if let Some(path) = paths.into_iter().next() {
+                                self.check_background_image(&mut ws, path, true);
+                            }
+                        }
+                        WaylandDropKind::Pane(_) => {
+                            self.exit_preview_focus(&mut ws);
+                            let video = self.cfg.paste_video_preview.then(|| {
+                                crate::video_preview::VideoPasteRequest::from_user_paths(
+                                    &paths,
+                                    crate::video_preview::VideoPasteSource::Drop,
+                                )
+                            });
+                            self.paste_paths(&mut ws, paths, true, video.flatten());
+                        }
+                    }
                     if let Some(window) = &ws.window {
                         window.request_redraw();
                     }
@@ -2590,6 +2621,12 @@ fn tear_native_handoff_disabled() -> bool {
 /// never did; the floor keeps a stationary hover from demoting a
 /// healthy-but-quiet grab.
 const DEMOTION_TRAVEL_PX: f64 = 24.0;
+
+#[cfg(target_os = "linux")]
+pub(super) enum WaylandDropKind {
+    Pane(WaylandDropTarget),
+    BackgroundSettings(u64),
+}
 
 #[cfg(any(target_os = "linux", test))]
 #[derive(PartialEq, Eq)]

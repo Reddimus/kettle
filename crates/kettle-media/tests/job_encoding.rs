@@ -100,6 +100,7 @@ fn borrowed_job_encoding_matches_the_frame_encoding() {
     }];
     for job in [
         job(JobKind::Raster, Source::Bytes(vec![1, 2, 3])),
+        job(JobKind::Animation, Source::Bytes(vec![0xff])),
         job(JobKind::Svg, Source::Bytes(b"<svg/>".to_vec())),
         job(
             JobKind::Raster,
@@ -151,37 +152,48 @@ fn borrowed_job_encoding_does_not_copy_the_source() {
 }
 
 #[test]
-fn truncated_still_samples_do_not_allocate() {
+fn truncated_frame_time_lists_do_not_allocate() {
     let mut rendered = common::rendered_as(MediaKind::Video);
     let video = rendered.video.as_mut().unwrap();
     video.samples = vec![video.samples[0]; usize::from(MAX_VIDEO_STILLS)];
-    let mut bytes = encode(&Frame::Rendered(rendered), Direction::WorkerToParent).unwrap();
-    bytes.truncate(bytes.len() - usize::from(MAX_VIDEO_STILLS) * 16 - 4 - 1);
-    let length = u32::try_from(bytes.len() - HEADER_BYTES).unwrap();
-    bytes[7..11].copy_from_slice(&length.to_le_bytes());
-    let mut report = None;
-    let allocated = allocated_by(|| {
-        report = Some(decode_with_stats(&bytes, Direction::WorkerToParent));
-    });
-    let report = report.unwrap();
-    assert_eq!(report.result, Err(WireError::Truncated));
-    assert_eq!(report.allocations.requested_bytes, 0);
-    assert_eq!(allocated, 0, "truncated still samples allocated memory");
+    for (result, tail) in [
+        (rendered, usize::from(MAX_VIDEO_STILLS) * 16 + 4 + 2),
+        (common::animation(), 3 * 8 + 4),
+    ] {
+        let mut bytes = encode(&Frame::Rendered(result), Direction::WorkerToParent).unwrap();
+        bytes.truncate(bytes.len() - tail);
+        let length = u32::try_from(bytes.len() - HEADER_BYTES).unwrap();
+        bytes[7..11].copy_from_slice(&length.to_le_bytes());
+        let mut report = None;
+        let allocated = allocated_by(|| {
+            report = Some(decode_with_stats(&bytes, Direction::WorkerToParent));
+        });
+        let report = report.unwrap();
+        assert_eq!(report.result, Err(WireError::Truncated));
+        assert_eq!(report.allocations.requested_bytes, 0);
+        assert_eq!(allocated, 0);
+    }
 }
 
 #[test]
-fn still_sample_allocations_are_counted_once() {
-    let rendered = common::rendered_as(MediaKind::Video);
-    let expected = rendered.rgba.len()
-        + rendered.video.as_ref().unwrap().samples.len() * std::mem::size_of::<StillSample>();
-    let frame = Frame::Rendered(rendered);
-    let bytes = encode(&frame, Direction::WorkerToParent).unwrap();
-    let mut report = None;
-    let allocated = allocated_by(|| {
-        report = Some(decode_with_stats(&bytes, Direction::WorkerToParent));
-    });
-    let report = report.unwrap();
-    assert_eq!(report.result.unwrap(), frame);
-    assert_eq!(report.allocations.requested_bytes, expected);
-    assert_eq!(allocated, expected, "still samples must allocate only once");
+fn frame_time_lists_are_counted_and_allocated_once() {
+    for (rendered, times) in [
+        (
+            common::rendered_as(MediaKind::Video),
+            2 * size_of::<StillSample>(),
+        ),
+        (common::animation(), 3 * size_of::<u64>()),
+    ] {
+        let expected = rendered.rgba.len() + times;
+        let frame = Frame::Rendered(rendered);
+        let bytes = encode(&frame, Direction::WorkerToParent).unwrap();
+        let mut report = None;
+        let allocated = allocated_by(|| {
+            report = Some(decode_with_stats(&bytes, Direction::WorkerToParent));
+        });
+        let report = report.unwrap();
+        assert_eq!(report.result.unwrap(), frame);
+        assert_eq!(report.allocations.requested_bytes, expected);
+        assert_eq!(allocated, expected);
+    }
 }

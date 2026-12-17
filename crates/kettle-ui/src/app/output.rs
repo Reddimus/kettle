@@ -960,9 +960,12 @@ impl App {
             | UserEvent::Activation
             | UserEvent::SessionResave
             | UserEvent::PastedImageEncoded
+            | UserEvent::BackgroundImagePicked { .. }
+            | UserEvent::BackgroundImageChecked { .. }
             | UserEvent::NativeFullscreenExited { .. }
             | UserEvent::AccessibilityActivated { .. }
             | UserEvent::RemoteScanReady
+            | UserEvent::PreviewAvailabilityChanged
             | UserEvent::MediaRendered
             | UserEvent::LanePlayback
             | UserEvent::UpdateToastClaimed { .. }

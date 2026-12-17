@@ -211,6 +211,7 @@ mod linux {
             libc::SYS_sched_setscheduler,
             libc::SYS_sched_setparam,
             libc::SYS_sched_setattr,
+            libc::SYS_sched_setaffinity,
         ] {
             program.extend([
                 jump(libc::BPF_JEQ, number as u32, 0, 4),
@@ -380,6 +381,21 @@ mod tests {
                 errno(unsafe { libc::syscall(libc::SYS_clone, flags, zero, zero, zero, zero) })
                     == Some(libc::EINVAL)
             }
+            "affinity-other-eperm" => {
+                // SAFETY: getpid has no preconditions and takes no pointers.
+                let pid = unsafe { libc::getpid() } as libc::c_long;
+                // SAFETY: a zero-length mask with a null pointer is rejected by
+                // the kernel with EINVAL when uncontained; the filter refuses
+                // any non-zero pid with EPERM.
+                errno(unsafe { libc::syscall(libc::SYS_sched_setaffinity, pid, zero, zero) })
+                    == Some(libc::EPERM)
+            }
+            "affinity-self-einval" => {
+                // SAFETY: pid 0 targets the caller; the filter lets it reach
+                // the kernel, which rejects a zero-length mask with EINVAL.
+                errno(unsafe { libc::syscall(libc::SYS_sched_setaffinity, zero, zero, zero) })
+                    == Some(libc::EINVAL)
+            }
             #[cfg(target_arch = "x86_64")]
             "x32-eperm" => {
                 // SAFETY: getpid in the x32 numbering takes no arguments.
@@ -523,6 +539,8 @@ mod tests {
             ("clone3-enosys", true, None),
             ("clone-eperm", true, Some(false)),
             ("clone-thread-einval", true, Some(true)),
+            ("affinity-other-eperm", true, Some(false)),
+            ("affinity-self-einval", true, Some(true)),
         ];
         if cfg!(target_arch = "x86_64") {
             checks.push(("x32-eperm", true, Some(false)));

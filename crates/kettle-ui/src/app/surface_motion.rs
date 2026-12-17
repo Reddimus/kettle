@@ -9,8 +9,8 @@
 //! tests, accessibility and layout never see them.
 
 use kettle_render::{
-    ConfirmDialogOverlay, ContextMenu, Overlay, OverlayMotion, Reveal, SearchOverlay,
-    SettingsOverlay, TextFieldOverlay,
+    ConfirmDialogOverlay, ContextMenu, MediaLanePanel, Overlay, OverlayMotion, Rect4, Reveal,
+    SearchOverlay, SettingsOverlay, TextFieldOverlay,
 };
 
 use crate::motion::Transition;
@@ -22,6 +22,8 @@ const MENU_TRAVEL: f32 = 8.0;
 const SETTINGS_TRAVEL: f32 = 16.0;
 /// How far a confirmation dialog travels: up into place.
 const CONFIRM_TRAVEL: f32 = 12.0;
+/// How far the centered floating media viewer travels: up into place.
+const MEDIA_VIEWER_TRAVEL: f32 = 10.0;
 
 /// Which menu is open. A different one in its place opens afresh.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,6 +32,7 @@ pub(crate) enum MenuKey {
     Palette,
     Theme,
     Layout,
+    GlobalSearch,
     Ssh,
 }
 
@@ -43,6 +46,8 @@ impl MenuKey {
             Some(Self::Theme)
         } else if ws.layout_picker_input.is_some() {
             Some(Self::Layout)
+        } else if ws.global_search_input.is_some() {
+            Some(Self::GlobalSearch)
         } else if ws.ssh_input.is_some() {
             Some(Self::Ssh)
         } else {
@@ -66,12 +71,15 @@ pub(crate) struct SurfaceMotion {
     settings: Transition,
     confirm: Transition,
     search: Transition,
+    media_viewer: Transition,
+    media_viewer_fullscreen: bool,
     /// The find bar's lane height, its travel, as it last showed.
     search_lane: f32,
     menu_shown: Option<MenuShown>,
     settings_shown: Option<(SettingsOverlay, Option<TextFieldOverlay>)>,
     confirm_shown: Option<ConfirmDialogOverlay>,
     search_shown: Option<SearchOverlay>,
+    media_viewer_shown: Option<(MediaLanePanel, Rect4)>,
     /// The horizontal tab strip's reflow when a tab opens or closes.
     pub(crate) tabs: TabMotion,
 }
@@ -84,6 +92,8 @@ pub(crate) struct Frame {
     pub(crate) menu: Option<MenuKey>,
     /// The open find bar's lane height.
     pub(crate) search_lane: Option<f32>,
+    /// Whether the active media viewer fills the window in fullscreen mode.
+    pub(crate) media_viewer_fullscreen: bool,
 }
 
 impl SurfaceMotion {
@@ -97,7 +107,9 @@ impl SurfaceMotion {
             scale,
             menu: menu_key,
             search_lane,
+            media_viewer_fullscreen,
         } = *frame;
+        self.media_viewer_fullscreen = media_viewer_fullscreen;
         if let Some(lane) = search_lane {
             self.search_lane = lane;
         }
@@ -115,6 +127,18 @@ impl SurfaceMotion {
         self.confirm
             .sync(overlay.confirm_dialog.is_some(), now, motion);
         self.search.sync(overlay.search.is_some(), now, motion);
+        let viewer_open = !media_viewer_fullscreen
+            && overlay.media_viewer_rect.is_some()
+            && overlay
+                .media_lanes
+                .iter()
+                .any(|lane| lane.pin_label.is_some());
+        if media_viewer_fullscreen {
+            self.media_viewer.snap();
+            self.media_viewer_shown = None;
+        } else {
+            self.media_viewer.sync(viewer_open, now, motion);
+        }
 
         let picker_open = overlay
             .context_menu
@@ -160,6 +184,19 @@ impl SurfaceMotion {
             search.match_ticks.clear();
             overlay.search = Some(search);
         }
+        if self.media_viewer.is_closing()
+            && !viewer_open
+            && let Some((lane, rect)) = self.media_viewer_shown.take()
+        {
+            // When the viewer was pinned into a lane for the same pane, do not
+            // replay the closing modal over the freshly pinned lane.
+            if !overlay.media_lanes.iter().any(|l| l.pane == lane.pane) {
+                overlay.media_lanes.push(lane);
+                overlay.media_viewer_rect = Some(rect);
+            } else {
+                self.media_viewer.snap();
+            }
+        }
 
         let reveal = |transition: Transition, travel: (f32, f32)| {
             let shown = transition.shown(now);
@@ -177,6 +214,7 @@ impl SurfaceMotion {
             settings,
             confirm: reveal(self.confirm, (0.0, CONFIRM_TRAVEL * scale)),
             search: reveal(self.search, (0.0, self.search_lane)),
+            media_viewer: reveal(self.media_viewer, (0.0, MEDIA_VIEWER_TRAVEL * scale)),
             text_field: match field_owner {
                 Some(FieldOwner::Menu) => menu,
                 Some(FieldOwner::Settings) => settings,
@@ -193,6 +231,7 @@ impl SurfaceMotion {
             self.settings_shown = None;
             self.confirm_shown = None;
             self.search_shown = None;
+            self.media_viewer_shown = None;
             return;
         }
         let picker = overlay
@@ -214,6 +253,17 @@ impl SurfaceMotion {
             .map(|settings| (settings, overlay.text_field.take()));
         self.confirm_shown = overlay.confirm_dialog.take();
         self.search_shown = overlay.search.take();
+        self.media_viewer_shown = (!self.media_viewer_fullscreen)
+            .then(|| {
+                overlay.media_viewer_rect.take().and_then(|rect| {
+                    let index = overlay
+                        .media_lanes
+                        .iter()
+                        .position(|lane| lane.pin_label.is_some())?;
+                    Some((overlay.media_lanes.remove(index), rect))
+                })
+            })
+            .flatten();
     }
 
     /// Advance every transition at `now`, returning `(needs_redraw,
@@ -230,6 +280,7 @@ impl SurfaceMotion {
             &mut self.settings,
             &mut self.confirm,
             &mut self.search,
+            &mut self.media_viewer,
             &mut self.tabs.transition,
         ] {
             let (due, next) = transition.poll(now, motion);
@@ -249,6 +300,7 @@ impl SurfaceMotion {
             &mut self.settings,
             &mut self.confirm,
             &mut self.search,
+            &mut self.media_viewer,
             &mut self.tabs.transition,
         ] {
             transition.snap();
@@ -258,6 +310,7 @@ impl SurfaceMotion {
         self.settings_shown = None;
         self.confirm_shown = None;
         self.search_shown = None;
+        self.media_viewer_shown = None;
     }
 
     #[cfg(test)]
@@ -267,6 +320,7 @@ impl SurfaceMotion {
             self.settings,
             self.confirm,
             self.search,
+            self.media_viewer,
             self.tabs.transition,
         ]
         .into_iter()
@@ -293,14 +347,11 @@ impl TabMotion {
     /// tabs when their number changed since. Nothing to start from (the
     /// strip was hidden) starts nothing.
     pub(crate) fn sync(&mut self, tabs: usize, now: std::time::Instant, motion: bool) {
-        if self.drawn.is_empty() || tabs == self.drawn.len() {
-            return;
-        }
-        if motion {
+        if !motion {
+            self.transition.snap();
+        } else if !self.drawn.is_empty() && tabs != self.drawn.len() {
             std::mem::swap(&mut self.from, &mut self.drawn);
             self.transition.reopen(now, true);
-        } else {
-            self.transition.snap();
         }
     }
 
@@ -402,6 +453,7 @@ mod tests {
             scale: 2.0,
             menu,
             search_lane: None,
+            media_viewer_fullscreen: false,
         }
     }
 
@@ -556,6 +608,88 @@ mod tests {
         assert!(closing.motion.settings.closing);
     }
 
+    fn lane(pin_label: Option<&str>, rect: Rect4) -> MediaLanePanel {
+        MediaLanePanel {
+            pin_label: pin_label.map(str::to_string),
+            focused: false,
+            focused_control: None,
+            pane: 1,
+            rect,
+            collapsed: false,
+            title: "card".into(),
+            detail: "image".into(),
+            sender: kettle_render::MediaLaneSender::default(),
+            hint: String::new(),
+            position: (1, 1),
+            page: None,
+            document: false,
+            image: None,
+            status: String::new(),
+            canvas: kettle_render::MediaCanvas::Theme,
+            open_outside: false,
+            open_outside_label: None,
+            mode: kettle_render::MediaLaneMode::Rendered,
+            source: None,
+            copy: false,
+            reload: false,
+            notice: None,
+            view: kettle_render::MediaViewport::default(),
+            tile: None,
+            edge: None,
+            play: None,
+            play_feedback: None,
+            sound: None,
+            frame: None,
+            scrubber: None,
+        }
+    }
+
+    #[test]
+    fn centered_media_viewer_eases_in_out_and_snaps_on_pin_or_reduced_motion() {
+        let t0 = Instant::now();
+        let mut surfaces = SurfaceMotion::default();
+        let viewer_overlay = || Overlay {
+            media_viewer_rect: Some((80.0, 60.0, 640.0, 480.0)),
+            media_lanes: vec![lane(Some("Pin"), (80.0, 60.0, 640.0, 480.0))],
+            ..Overlay::default()
+        };
+        let open = draw(&mut surfaces, viewer_overlay(), &at(t0, true, None));
+        assert!(open.motion.media_viewer.opacity < 1.0 && open.motion.media_viewer.offset.1 > 0.0);
+        let t1 = t0 + OPEN;
+        surfaces.poll(t1, true);
+        let settled = draw(&mut surfaces, viewer_overlay(), &at(t1, true, None));
+        assert_eq!(settled.motion.media_viewer, Reveal::SHOWN);
+        // Closing animates the remembered viewer out cleanly.
+        let mut closing = Overlay::default();
+        surfaces.apply(&mut closing, &at(t1, true, None));
+        assert!(closing.motion.media_viewer.closing);
+        assert!(closing.media_viewer_rect.is_some() && closing.media_lanes.len() == 1);
+        surfaces.keep(&mut closing, true);
+        // Pinning into a pane lane snaps instead of playing a closing animation.
+        let t2 = t1 + CLOSE;
+        surfaces.poll(t2, true);
+        draw(&mut surfaces, viewer_overlay(), &at(t2, true, None));
+        let t3 = t2 + OPEN;
+        surfaces.poll(t3, true);
+        draw(&mut surfaces, viewer_overlay(), &at(t3, true, None));
+        let mut pinned = Overlay {
+            media_lanes: vec![lane(None, (0.0, 300.0, 800.0, 260.0))],
+            ..Overlay::default()
+        };
+        surfaces.apply(&mut pinned, &at(t3, true, None));
+        assert!(!pinned.motion.media_viewer.closing);
+        assert!(pinned.media_viewer_rect.is_none());
+        for opening in [false, true] {
+            let mut reduced = SurfaceMotion::default();
+            if opening {
+                draw(&mut reduced, viewer_overlay(), &at(t3, true, None));
+            }
+            let snapped = draw(&mut reduced, viewer_overlay(), &at(t3 + FRAME, false, None));
+            assert_eq!(snapped.motion.media_viewer, Reveal::SHOWN);
+            assert!(!reduced.is_active());
+        }
+    }
+
     const PARKED: f32 = -100_000.0;
 
     /// Lay out `tabs` (key, x, width) through `motion` at `now`, as the
@@ -643,8 +777,10 @@ mod tests {
         motion.sync(3, t0, true);
         let placed = lay_out(&motion, &three, t0);
         assert_eq!(placed[1], (PARKED, 200.0));
+        motion.remember(three.iter().map(|&(key, x, w)| (key, (x, 0.0, w, 30.0))));
+        motion.sync(3, t0, false);
+        assert!(!motion.transition.is_active());
         // A hidden strip has nothing to reflow from.
-        motion.transition.snap();
         motion.forget();
         motion.sync(5, t0, true);
         assert!(!motion.transition.is_active());

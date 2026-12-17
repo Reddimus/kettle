@@ -15,7 +15,7 @@ body:
     attributes:
       label: kettle version
       description: Output of `kettle --version` (includes the git SHA on git checkouts).
-      placeholder: "kettle 6.0.0"
+      placeholder: "kettle 6.2.0"
     validations:
       required: true
 
@@ -28,6 +28,7 @@ body:
         - Linux (X11)
         - Linux (Wayland)
         - macOS
+        - Windows 11 (x64)
         - Other (specify in the description)
     validations:
       required: true
@@ -36,7 +37,7 @@ body:
     id: os-version
     attributes:
       label: OS version / distro
-      placeholder: "Ubuntu 24.04, macOS 26.1, Fedora 42, …"
+      placeholder: "Ubuntu 24.04, macOS 26.1, Windows 11 24H2, Fedora 42, …"
     validations:
       required: false
 
@@ -87,7 +88,8 @@ body:
       label: Log output
       description: |
         Re-run kettle with `RUST_LOG=info` (or `debug`) and paste the
-        relevant lines from stderr.
+        relevant lines from stderr. In PowerShell, set `$env:RUST_LOG = 'info'`
+        before running `kettle`.
       render: shell
 
   - type: textarea
@@ -96,7 +98,7 @@ body:
       label: Relevant config
       description: |
         Output of `kettle --check-config` — or just the lines from
-        `~/.config/kettle/config` that you think matter.
+        the file shown by `kettle --config-path` that you think matter.
       render: ini
 
   - type: checkboxes

@@ -100,6 +100,40 @@ impl App {
         }
     }
 
+    /// Write one or more `key = value` lines to the active config file in one
+    /// locked atomic edit (`kettle_config::persist_config_toggles`).
+    pub(super) fn persist_prefs(&self, entries: &[(&str, &str)]) -> bool {
+        let Some(path) = self
+            .config_path
+            .clone()
+            .or_else(kettle_config::Config::default_path)
+        else {
+            log::warn!(
+                "persist_prefs: no config path resolved (set $XDG_CONFIG_HOME or pass --config)"
+            );
+            return false;
+        };
+        match kettle_config::persist_config_toggles(&path, entries) {
+            Ok(bak) => {
+                log::info!(
+                    "persist_prefs: wrote {} key(s) to {} (backup at {})",
+                    entries.len(),
+                    path.display(),
+                    bak.display()
+                );
+                true
+            }
+            Err(e) => {
+                log::warn!(
+                    "persist_prefs: failed to write {} key(s) to {}: {e}",
+                    entries.len(),
+                    path.display()
+                );
+                false
+            }
+        }
+    }
+
     /// Reset a setting in the config file in one atomic edit
     /// (`kettle_config::reset_config_setting`): remove `keys`, and add
     /// `fallback` where that alone does not satisfy `restores`. On `Err` the
@@ -168,15 +202,7 @@ impl App {
         }
         let was_first = self.last_schedule_decision.is_none();
         self.last_schedule_decision = Some(is_dark);
-        // Ask `resolve_theme_for_mode`
-        // what to switch to. We override the ThemeMode to Light/Dark
-        // for the duration of the swap so the helper picks the
-        // configured light/dark theme name.
-        let target_mode = if is_dark {
-            kettle_config::ThemeMode::Dark
-        } else {
-            kettle_config::ThemeMode::Light
-        };
+        let target_mode = scheduled_theme_mode(is_dark, &mut self.manual_theme_dark);
         if let Some(next) = kettle_config::resolve_theme_for_mode(
             target_mode,
             &self.cfg.theme_name,
@@ -226,6 +252,37 @@ impl App {
         self.set_runtime_theme_state(ws, name.to_string(), self.cfg.theme_by_name(name));
     }
 
+    pub(super) fn toggle_light_dark(&mut self, ws: &mut WindowState) {
+        let Some(next) = pick_light_dark_target(
+            &self.cfg.theme_name,
+            &self.cfg.light_theme,
+            &self.cfg.dark_theme,
+        ) else {
+            log::warn!("toggle-light-dark: no light or dark theme configured");
+            return;
+        };
+        let Some((key, value)) = toggle_light_dark_pref(&self.cfg, &next) else {
+            self.manual_theme_dark = Some(next.eq_ignore_ascii_case(self.cfg.dark_theme.trim()));
+            self.last_schedule_decision = None;
+            self.poll_theme_schedule(ws);
+            return;
+        };
+        self.set_runtime_theme_name(ws, &next);
+        if !self.persist_pref(key, value) {
+            fire_notify(
+                self.ui_text
+                    .text(kettle_i18n::Text::NotifyTitleThemeNotSaved),
+                self.ui_text.text(kettle_i18n::Text::NotifyBodyNotSaved),
+            );
+        } else if key == "theme-mode" {
+            self.cfg.theme_mode = if value == "light" {
+                kettle_config::ThemeMode::Light
+            } else {
+                kettle_config::ThemeMode::Dark
+            };
+        }
+    }
+
     pub(super) fn poll_system_appearance(&mut self, ws: &mut WindowState) {
         let dark = self
             .system_appearance
@@ -249,9 +306,11 @@ impl App {
         theme_pick_key(&self.cfg, self.theme_active_dark())
     }
 
-    /// Whether the schedule, or else the system, calls for the dark side.
+    /// The side currently in use, independently of any picker preview.
     pub(super) fn theme_active_dark(&self) -> Option<bool> {
-        self.theme_schedule_is_dark().or(self.os_theme_dark)
+        self.manual_theme_dark
+            .or_else(|| self.theme_schedule_is_dark())
+            .or(self.os_theme_dark)
     }
 
     /// The key a pick in `ws`'s open theme picker saves to: the side chosen
@@ -397,6 +456,8 @@ impl App {
             );
             return;
         }
+        self.background_edit.cancel_all();
+        self.manual_theme_dark = None;
         self.reload_config(ws);
     }
 
@@ -526,6 +587,9 @@ impl App {
         }
         let font_size_changed = (new.font_size - previous_config_font_size).abs() > f32::EPSILON;
         new.resolve_theme_mode(self.os_theme_dark);
+        if new.theme_schedule != self.cfg.theme_schedule {
+            self.manual_theme_dark = None;
+        }
         self.last_schedule_decision = None;
         self.cfg = new;
         self.reconcile_quick_hotkey();
@@ -617,6 +681,12 @@ impl App {
         if font_size_changed {
             ws.scaled_zoom_prev_font_size = None;
         }
+        if !ws.is_quick_terminal
+            && let Some(w) = &ws.window
+        {
+            let (min_w, min_h) = super::startup::minimum_inner_size(&self.cfg);
+            w.set_min_inner_size(Some(winit::dpi::LogicalSize::new(min_w, min_h)));
+        }
         self.sync_macos_titlebar(ws);
         self.resize_all(ws);
         let direction_changed = sync_reloaded_search_preferences(
@@ -649,41 +719,69 @@ impl App {
         }
     }
 
-    /// Immediate manual reload. The addressed window is checked out of the
-    /// map by the dispatch wrapper, so update it plus every mapped sibling.
+    /// Recheck files edited in place on an explicit reload or image selection.
+    pub(super) fn reload_config_and_background(&mut self, ws: &mut WindowState) {
+        self.reload_windows(Some(ws), true);
+    }
+
     pub(super) fn reload_config(&mut self, ws: &mut WindowState) {
-        let font_size_changed = self.load_reloaded_config();
-        self.apply_reloaded_config(ws, font_size_changed);
-        let seqs: Vec<u64> = self.windows.keys().copied().collect();
-        for seq in seqs {
-            if let Some(mut sibling) = self.windows.remove(&seq) {
-                self.apply_reloaded_config(&mut sibling, font_size_changed);
-                self.windows.insert(seq, sibling);
-            }
-        }
-        log::debug!(
-            "config reload applied once across {} windows",
-            self.windows.len() + 1
-        );
+        self.reload_windows(Some(ws), false);
     }
 
     /// Debounced watcher reload when every window is still in the map.
     pub(super) fn reload_config_windows(&mut self) {
+        self.reload_windows(None, false);
+    }
+
+    fn reload_windows(&mut self, mut current: Option<&mut WindowState>, reload_image: bool) {
+        let previous = (
+            self.cfg.background_type,
+            self.cfg.background_image.clone(),
+            self.cfg.background_blur,
+        );
         let font_size_changed = self.load_reloaded_config();
-        let seqs: Vec<u64> = self.windows.keys().copied().collect();
-        for seq in &seqs {
-            if let Some(mut ws) = self.windows.remove(seq) {
-                self.apply_reloaded_config(&mut ws, font_size_changed);
-                self.windows.insert(*seq, ws);
+        if reconcile_background(previous, &self.cfg, &mut self.background_edit, reload_image) {
+            for state in current
+                .as_deref_mut()
+                .into_iter()
+                .chain(self.windows.values_mut())
+            {
+                if let Some(renderer) = state.renderer.as_mut() {
+                    renderer.invalidate_bg_image_cache();
+                }
             }
         }
-        log::debug!("config reload applied once across {} windows", seqs.len());
+        let count = self.windows.len() + usize::from(current.is_some());
+        if let Some(ws) = current {
+            self.apply_reloaded_config(ws, font_size_changed);
+        }
+        let seqs: Vec<u64> = self.windows.keys().copied().collect();
+        for seq in seqs {
+            if let Some(mut ws) = self.windows.remove(&seq) {
+                self.apply_reloaded_config(&mut ws, font_size_changed);
+                self.windows.insert(seq, ws);
+            }
+        }
+        log::debug!("config reload applied once across {count} windows");
     }
 }
 
-/// Choose the configured side, independently of a temporary picker preview's lightness.
-/// A schedule picks the side the window wears whatever the mode says, so a
-/// pick saves to the side `active_dark` (the schedule's) names.
+/// Cancel superseded picks and decide whether to discard decoded frames and their clock.
+pub(super) fn reconcile_background(
+    (kind, path, blur): (kettle_config::BackgroundType, String, bool),
+    cfg: &Config,
+    pending: &mut BackgroundEdit,
+    explicit: bool,
+) -> bool {
+    if kind != cfg.background_type || path != cfg.background_image {
+        pending.cancel_all();
+        return true;
+    }
+    explicit || blur != cfg.background_blur
+}
+
+/// Save to the active side, including a manual schedule override, independently
+/// of a temporary picker preview's lightness.
 pub(super) fn theme_pick_key(cfg: &Config, active_dark: Option<bool>) -> &'static str {
     use kettle_config::ThemeMode;
     let by_side = |dark: Option<bool>| {
@@ -740,6 +838,38 @@ pub(super) fn pick_light_dark_target(current: &str, light: &str, dark: &str) -> 
                 Some(d.to_string())
             }
         }
+    }
+}
+
+/// A scheduled toggle lasts until the clock selects that side.
+pub(super) fn scheduled_theme_mode(
+    dark: bool,
+    manual: &mut Option<bool>,
+) -> kettle_config::ThemeMode {
+    if *manual == Some(dark) {
+        *manual = None;
+    }
+    if manual.unwrap_or(dark) {
+        kettle_config::ThemeMode::Dark
+    } else {
+        kettle_config::ThemeMode::Light
+    }
+}
+
+pub(super) fn toggle_light_dark_pref<'a>(
+    cfg: &Config,
+    next: &'a str,
+) -> Option<(&'static str, &'a str)> {
+    if cfg.theme_schedule.is_some() {
+        None
+    } else if cfg.theme_mode == kettle_config::ThemeMode::Explicit {
+        Some(("theme", next))
+    } else if !cfg.light_theme.trim().is_empty()
+        && next.eq_ignore_ascii_case(cfg.light_theme.trim())
+    {
+        Some(("theme-mode", "light"))
+    } else {
+        Some(("theme-mode", "dark"))
     }
 }
 

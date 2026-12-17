@@ -389,6 +389,71 @@ class PackageManifestTests(unittest.TestCase):
                 MODULE.pack_archive(archive, root, LINUX_TARGET, VERSION)
             self.assertFalse(archive.exists())
 
+    def test_windows_package_stages_only_updater_files_and_keeps_licenses(self):
+        with tempfile.TemporaryDirectory() as raw:
+            repo = Path(raw)
+            sources = {
+                "target/release/kettle.exe": "kettle.exe",
+                "target/release/kettle-console.exe": "kettle.com",
+                "scripts/install.ps1": "install.ps1",
+                "packaging/windows/kettle.ico": "kettle.ico",
+                **{name: name for name in ("LICENSE", "README.md", "CHANGELOG.md", "NOTICE")},
+                **{
+                    f"shell-integration/kettle.{ext}": f"shell-integration/kettle.{ext}"
+                    for ext in ("bash", "fish", "ps1", "zsh")
+                },
+            }
+            for source in [*sources, "target/release/kettle-media-worker.exe"]:
+                path = repo / source
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(source.encode())
+            licenses = SCRIPT.parent.parent / "docs/licenses"
+            shutil.copytree(licenses, repo / "docs/licenses")
+            archive = repo / "kettle-windows-x86_64.zip"
+            extracted = repo / "extracted"
+            command = [
+                sys.executable, str(SCRIPT), "package-windows", "--version", "6.2.0",
+                "--archive", str(archive), "--root", str(extracted),
+            ]
+            subprocess.run(command, cwd=repo, check=True)
+            with zipfile.ZipFile(archive) as packed:
+                self.assertCountEqual(packed.namelist(), [*sources.values(), MODULE.MANIFEST_NAME])
+            MODULE.verify(extracted, WINDOWS_TARGET, "6.2.0")
+            for source, name in sources.items():
+                if name != "NOTICE":
+                    self.assertEqual((extracted / name).read_bytes(), source.encode())
+            notice = (extracted / "NOTICE").read_bytes()
+            self.assertTrue(notice.startswith(b"NOTICE"))
+            for path in licenses.rglob("*"):
+                if path.is_file():
+                    self.assertIn(path.read_bytes(), notice, str(path))
+
+            (repo / "docs/licenses/tokyonight.nvim/LICENSE").unlink()
+            archive.unlink()
+            shutil.rmtree(extracted)
+            result = subprocess.run(command, cwd=repo, capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(b"missing TokyoNight license", result.stderr)
+            self.assertFalse(archive.exists())
+
+    def test_windows_release_rejects_self_consistent_wrong_payloads(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            for error in ("extra", "missing", "empty"):
+                files = dict.fromkeys(MODULE.WINDOWS_SOURCES, (b"payload", 0o644))
+                if error == "extra":
+                    files["kettle-media-worker.exe"] = (b"stub", 0o644)
+                elif error == "missing":
+                    del files["kettle.com"]
+                else:
+                    files["install.ps1"] = (b"", 0o644)
+                archive = root / "kettle.zip"
+                manifest = manifest_bytes(WINDOWS_TARGET, files, version="6.2.0")
+                write_windows_zip(archive, files, manifest=manifest)
+                with self.assertRaisesRegex(ValueError, "Windows release"):
+                    MODULE.extract_archive(archive, root / "output", WINDOWS_TARGET, "6.2.0")
+                self.assertFalse((root / "output").exists())
+
     def test_windows_modes_are_null_and_identity_is_exact(self):
         with tempfile.TemporaryDirectory() as raw:
             root = Path(raw)

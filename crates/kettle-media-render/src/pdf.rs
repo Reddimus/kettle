@@ -7,8 +7,8 @@
 //! of what the worker runs, so a PDF renders only in a confined worker:
 //! unconfined it is `SandboxUnavailable`, as a video is. Its render cannot be
 //! cancelled; the worker's deadline, CPU limit and memory watch bound it. A
-//! document opens when its user password is empty; another encrypted one is
-//! `UnsupportedMedia`. A font the document does not embed is drawn with the
+//! document opens when its user password is empty. Kettle never requests
+//! a password. A font the document does not embed is drawn with the
 //! standard fonts compiled in, never one read from the system, and a font
 //! hayro cannot use is reported as missing glyphs.
 
@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use hayro::hayro_interpret::util::TransformExt as _;
 use hayro::hayro_interpret::{InterpreterSettings, InterpreterWarning};
-use hayro::hayro_syntax::{LoadPdfError, Pdf};
+use hayro::hayro_syntax::{DecryptionError, LoadPdfError, Pdf};
 use hayro::kurbo::Affine;
 use hayro::vello_cpu::color::palette::css::WHITE;
 use hayro::vello_cpu::{Pixmap, RasterizerSettings, RenderContext, Resources, TargetInit};
@@ -72,6 +72,9 @@ pub(crate) fn render_loaded(
     };
     let (placement, rgba, count) = crate::guarded(FailureCode::RenderParse, || {
         let pdf = Pdf::new(bytes).map_err(|error| match error {
+            LoadPdfError::Decryption(DecryptionError::PasswordProtected) => {
+                FailureCode::PdfPasswordRequired
+            }
             LoadPdfError::Decryption(_) => FailureCode::UnsupportedMedia,
             LoadPdfError::Invalid => FailureCode::RenderParse,
         })?;
@@ -136,6 +139,7 @@ pub(crate) fn render_loaded(
         fence_index: None,
         uncovered_scripts: Vec::new(),
         warnings,
+        animation: None,
         video: None,
         page: Some(PageOf { index, count }),
     };

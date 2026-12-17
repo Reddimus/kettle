@@ -56,7 +56,7 @@ Each pane owns a PTY and its own terminal state. On the output path:
    into a `PaneSnapshot` (`kettle-render`) while it holds the pane's terminal
    lock, then releases the lock.
 6. **Render.** `kettle-render` builds a frame from the snapshots and the UI
-   chrome. The default renderer is CPU on Linux and GPU on macOS. Both
+   chrome. Linux defaults to the CPU, macOS and Windows to the GPU. Both
    backends use the same draw order, and CPU frames go through a Wayland or
    X11 presenter.
 
@@ -78,14 +78,14 @@ flowchart LR
         pump["PTY pump"] --> extract["Graphics and metadata extractor (kettle-vt)"]
         extract -->|"Remaining bytes"| vt["VT parser: vte + alacritty_terminal (kettle-core)"]
         vt --> state["Grid and scrollback (kettle-core)"]
-        state -->|"Snapshot under lock"| render["Renderer (kettle-render): Linux CPU / macOS GPU by default"]
+        state -->|"Snapshot under lock"| render["Renderer (kettle-render)<br/>Linux CPU / macOS and Windows GPU by default"]
         control["Control server"] --> app["Window event loop (kettle-ui)"]
         extract -->|"Graphics and metadata"| app
         app --> render
         app -->|"Input"| input["Input worker"]
     end
     input -->|"Bounded writes"| shell
-    app -->|"Preview job"| media["Media worker process"]
+    app -->|"Preview job"| media["Media worker process<br/>macOS and Linux"]
     media -->|"Preview result"| app
     render --> desktop["Window presentation"]
 ```

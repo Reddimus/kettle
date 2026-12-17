@@ -16,18 +16,125 @@
 //! cannot read is left to the decoder, which refuses it.
 
 use image::ImageFormat;
-use kettle_media::{FailureCode, MAX_DECODED_BYTES, MAX_DECODED_EDGE};
+use kettle_media::{FailureCode, MAX_ANIMATION_FRAMES, MAX_DECODED_BYTES, MAX_DECODED_EDGE};
+
+/// Playback counts full composited canvases even when only a few pixels change.
+const MAX_PLAYBACK_PIXELS: u64 = 64 * 1024 * 1024;
+
+pub(crate) struct Sequence<'a> {
+    pub frames: u32,
+    pub plays: u32,
+    pub webp_exif: Option<&'a [u8]>,
+    separate_default: bool,
+}
+
+impl Sequence<'_> {
+    pub fn admit(&self, width: u32, height: u32) -> Result<(), FailureCode> {
+        if self.frames < 2 {
+            return Err(FailureCode::UnsupportedMedia);
+        }
+        let canvases = u64::from(self.frames) + u64::from(self.separate_default);
+        if self.frames as usize > MAX_ANIMATION_FRAMES
+            || u64::from(width) * u64::from(height) * canvases > MAX_PLAYBACK_PIXELS
+        {
+            return Err(FailureCode::RenderResource);
+        }
+        Ok(())
+    }
+}
 
 /// Refuse `bytes` if its header declares an image past the decoded caps, or a
 /// WebP lossy frame whose own size differs from the size it must fill.
-pub(crate) fn check(format: ImageFormat, bytes: &[u8]) -> Result<(), FailureCode> {
+/// A missing or incomplete animation table never prevents a poster.
+pub(crate) fn check(
+    format: ImageFormat,
+    bytes: &[u8],
+) -> Result<Option<Sequence<'_>>, FailureCode> {
     match format {
-        ImageFormat::Bmp => bmp_size(bytes).map_or(Ok(()), within_caps),
-        ImageFormat::WebP => webp(bytes),
-        ImageFormat::Gif => gif(bytes),
-        ImageFormat::Tiff => tiff(bytes),
-        _ => Ok(()),
+        ImageFormat::Bmp => bmp_size(bytes).map_or(Ok(()), within_caps)?,
+        ImageFormat::WebP => return webp(bytes),
+        ImageFormat::Gif => return gif(bytes),
+        ImageFormat::Png => return Ok(apng(bytes)),
+        ImageFormat::Tiff => tiff(bytes)?,
+        _ => {}
     }
+    Ok(None)
+}
+
+// acTL must precede the first IDAT. If fcTL follows it, the decoder
+// consumes a separate default image before returning the first frame.
+fn apng(bytes: &[u8]) -> Option<Sequence<'_>> {
+    if *bytes.get(24)? == 16 {
+        // The animation decoder supports only 8-bit output.
+        return None;
+    }
+    let mut rest = bytes.get(8..)?;
+    let mut sequence = None;
+    let mut frames = 0;
+    let mut image_data = false;
+    loop {
+        let len = u32::from_be_bytes(rest.get(..4)?.try_into().ok()?) as usize;
+        let tag = rest.get(4..8)?;
+        let (data, tail) = rest.get(8..)?.split_at_checked(len)?;
+        // The PNG decoder can ignore ancillary chunks with bad checksums.
+        // Only check the small animation controls, never the pixel payload.
+        if matches!((tag, len), (b"acTL", 8) | (b"fcTL", 26))
+            && tail.get(..4)? != crc32(&rest[4..8 + len]).to_be_bytes()
+        {
+            return None;
+        }
+        rest = tail.get(4..)?;
+        match tag {
+            b"acTL" if sequence.is_none() && len == 8 => {
+                let header = Sequence {
+                    frames: u32::from_be_bytes(data[..4].try_into().ok()?),
+                    plays: u32::from_be_bytes(data[4..].try_into().ok()?),
+                    webp_exif: None,
+                    separate_default: false,
+                };
+                if header.frames as usize > MAX_ANIMATION_FRAMES {
+                    return Some(header);
+                }
+                sequence = Some(header);
+            }
+            b"fcTL"
+                if len == 26
+                    && frames < sequence.as_ref()?.frames
+                    && (frames == 0 || image_data) =>
+            {
+                frames += 1;
+                image_data = false;
+            }
+            b"IDAT" => {
+                let header = sequence.as_mut()?;
+                if frames > 1 || (frames == 1 && header.separate_default) {
+                    return None;
+                }
+                header.separate_default = frames == 0;
+                image_data = true;
+            }
+            b"fdAT" if frames > 0 && len >= 4 => image_data |= len > 4,
+            b"IEND" if len == 0 && image_data => return sequence.filter(|s| s.frames == frames),
+            b"acTL" | b"fcTL" | b"fdAT" | b"IEND" => return None,
+            _ => {}
+        }
+    }
+}
+
+// PNG uses CRC-32 (ISO 3309) over the chunk type and data.
+pub(crate) fn crc32(bytes: &[u8]) -> u32 {
+    let mut crc = u32::MAX;
+    for &byte in bytes {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            crc = if crc & 1 == 1 {
+                (crc >> 1) ^ 0xedb8_8320
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    !crc
 }
 
 /// Most entries read from a TIFF's first directory; a real image has a few
@@ -155,18 +262,18 @@ fn bmp_size(bytes: &[u8]) -> Option<(u64, u64)> {
 /// image's size, so it needs nothing here. An extended one (`VP8X`) declares
 /// its canvas, then holds a still bitstream or animation frames; the chunks
 /// are walked exactly as the decoder walks them.
-fn webp(bytes: &[u8]) -> Result<(), FailureCode> {
+fn webp(bytes: &[u8]) -> Result<Option<Sequence<'_>>, FailureCode> {
     if bytes.get(..4) != Some(b"RIFF") || bytes.get(8..12) != Some(b"WEBP") {
-        return Ok(());
+        return Ok(None);
     }
     let (Some(riff_size), Some((b"VP8X", vp8x_size))) = (u32_le(bytes, 4), chunk(bytes, 12)) else {
-        return Ok(());
+        return Ok(None);
     };
     // Flags, three reserved bytes, then the canvas size less one, 24 bits each.
     let (Some(&flags), Some(width), Some(height)) =
         (bytes.get(20), u24_le(bytes, 24), u24_le(bytes, 27))
     else {
-        return Ok(());
+        return Ok(None);
     };
     let canvas = (u64::from(width) + 1, u64::from(height) + 1);
     within_caps(canvas)?;
@@ -175,6 +282,9 @@ fn webp(bytes: &[u8]) -> Result<(), FailureCode> {
     let end = position + u64::from(riff_size.saturating_sub(12));
     let mut first_anmf = None;
     let mut odd_anmf = false;
+    let mut frames = 0;
+    let mut plays = None;
+    let mut webp_exif = None;
     while position < end {
         let Some((fourcc, size)) = chunk(bytes, position) else {
             break;
@@ -186,8 +296,11 @@ fn webp(bytes: &[u8]) -> Result<(), FailureCode> {
             // A still image's bitstream fills the canvas. The decoder reads
             // the first; every one is checked.
             b"VP8 " if !animated => matches(vp8_size(bytes, payload), canvas)?,
-            // The decoder renders the first frame; every one is checked.
+            b"ANIM" if size == 6 && plays.is_none() => plays = u16_le(bytes, payload + 4),
+            // image-webp allocates the declared EXIF length before reading it.
+            b"EXIF" if webp_exif.is_none() => webp_exif = slice(bytes, payload, size as usize),
             b"ANMF" => {
+                frames += 1;
                 first_anmf.get_or_insert(chunk_start);
                 odd_anmf |= size & 1 != 0;
                 frame(bytes, payload)?;
@@ -195,7 +308,7 @@ fn webp(bytes: &[u8]) -> Result<(), FailureCode> {
             _ => {}
         }
     }
-    // `image-webp` 0.2.4 advances `read_frame()` by unrounded `anmf_size + 8`
+    // `image-webp` 0.2.x advances `read_frame()` by unrounded `anmf_size + 8`
     // rather than the RIFF even-padded size. When any `ANMF` has an odd size,
     // check the unrounded chain too so a frame hidden at the unpadded offset
     // cannot bypass `frame()`.
@@ -215,7 +328,15 @@ fn webp(bytes: &[u8]) -> Result<(), FailureCode> {
             at = next;
         }
     }
-    Ok(())
+    let riff_end = 8 + u64::from(riff_size);
+    Ok(plays
+        .filter(|_| animated && !odd_anmf && position == riff_end && riff_end <= bytes.len() as u64)
+        .map(|plays| Sequence {
+            frames,
+            plays: u32::from(plays),
+            webp_exif,
+            separate_default: false,
+        }))
 }
 
 /// An animation frame: offsets and size less one (24 bits each), duration
@@ -267,18 +388,41 @@ fn vp8_size(bytes: &[u8], at: u64) -> Option<(u64, u64)> {
 /// the logical screen (whose size the decoder reports, and its caller
 /// checks): extensions (`0x21`) and images (`0x2C`), each followed by data
 /// sub-blocks, until the trailer.
-fn gif(bytes: &[u8]) -> Result<(), FailureCode> {
+fn gif(bytes: &[u8]) -> Result<Option<Sequence<'_>>, FailureCode> {
     if bytes.get(..3) != Some(b"GIF") {
-        return Ok(());
+        return Ok(None);
     }
-    let Some(&flags) = bytes.get(10) else {
-        return Ok(());
+    let (Some(screen_w), Some(screen_h), Some(&flags)) =
+        (u16_le(bytes, 6), u16_le(bytes, 8), bytes.get(10))
+    else {
+        return Ok(None);
     };
     let mut at = 13 + color_table(flags);
+    let mut frames = 0;
+    let mut fits = true;
+    // The decoder reports both a missing repeat extension and infinite
+    // repetition as infinite. GIF counts repeats after the first play.
+    let mut plays = 1;
     loop {
         let next = match slice(bytes, at, 1).map(|b| b[0]) {
             // Introducer and label, then the extension's sub-blocks.
-            Some(0x21) => sub_blocks(bytes, at + 2),
+            Some(0x21) => {
+                if let Some(ext) = slice(bytes, at + 1, 18)
+                    && matches!(
+                        &ext[..15],
+                        b"\xff\x0bNETSCAPE2.0\x03\x01" | b"\xff\x0bANIMEXTS1.0\x03\x01"
+                    )
+                    && ext[17] == 0
+                {
+                    let repeats = u16::from_le_bytes([ext[15], ext[16]]);
+                    plays = if repeats == 0 {
+                        0
+                    } else {
+                        u32::from(repeats) + 1
+                    };
+                }
+                sub_blocks(bytes, at + 2)
+            }
             // Separator, position, size and flags, an optional local colour
             // table, then the LZW code size and the image data.
             Some(0x2C) => {
@@ -287,22 +431,33 @@ fn gif(bytes: &[u8]) -> Result<(), FailureCode> {
                     u16_le(bytes, at + 7),
                     slice(bytes, at + 9, 1),
                 ) else {
-                    return Ok(());
+                    return Ok(None);
                 };
                 within_caps((width.into(), height.into()))?;
-                if u16_le(bytes, 6).is_some_and(|screen| width > screen)
-                    || u16_le(bytes, 8).is_some_and(|screen| height > screen)
-                {
+                if width > screen_w || height > screen_h {
                     return Err(FailureCode::RenderParse);
                 }
+                // The GIF compositor clips out-of-bounds subframes silently.
+                fits &= width != 0
+                    && height != 0
+                    && u16_le(bytes, at + 1).is_some_and(|x| x <= screen_w - width)
+                    && u16_le(bytes, at + 3).is_some_and(|y| y <= screen_h - height);
+                frames += 1;
                 sub_blocks(bytes, at + 10 + color_table(flags[0]) + 1)
             }
-            // The trailer, or a block the decoder refuses.
+            Some(0x3b) => {
+                return Ok(fits.then_some(Sequence {
+                    frames,
+                    plays,
+                    webp_exif: None,
+                    separate_default: false,
+                }));
+            }
             _ => None,
         };
         match next {
             Some(next) => at = next,
-            None => return Ok(()),
+            None => return Ok(None),
         }
     }
 }

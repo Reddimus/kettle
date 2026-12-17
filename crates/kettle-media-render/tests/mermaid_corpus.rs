@@ -172,6 +172,28 @@ fn every_pinned_family_is_a_gallery_page_that_renders_as_its_mermaid() {
 }
 
 #[test]
+fn markdown_wraps_code_at_the_supplied_fonts_advance() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("wide.ttf");
+    std::fs::write(&path, fonts::single(Some('中'), true)).unwrap();
+    let height = |width: usize| {
+        let code = format!(
+            "```\n{}```",
+            ("中".repeat(width) + "\n").repeat(480 / width)
+        );
+        let mut job = job(&code, JobKind::Auto);
+        job.fallback_fonts.push(FallbackFont {
+            path: NativePath::new(path.as_os_str().as_bytes().to_vec()).unwrap(),
+            face_index: 0,
+        });
+        let (_, rendered) = render_with_kind(&job, |_| {}).unwrap();
+        assert!(rendered.warnings.contains(&Warning::FontFallback));
+        rendered.layout.source_height
+    };
+    assert_eq!(height(80), height(40));
+}
+
+#[test]
 fn mermaid_fallback_collection_face_matches_standalone_font_and_stays_per_job() {
     let directory = tempfile::tempdir().unwrap();
     let collection_path = directory.path().join("fallback.ttc");

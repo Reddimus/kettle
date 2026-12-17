@@ -165,14 +165,22 @@ fn settings_accessibility_names_follow_the_ui_language() {
     };
     assert_eq!(
         labels(&overlay(vec!["Tabs".into()]), &EN),
-        ["Search settings", "Settings fields", "Settings, Tabs"]
+        [
+            "Search settings",
+            "Settings categories",
+            "Settings fields",
+            "Settings, Tabs",
+            "Tabs",
+        ]
     );
     assert_eq!(
         labels(&overlay(vec!["Pestañas".into()]), &ES),
         [
             "Buscar configuración",
             "Campos de configuración",
-            "Configuración, Pestañas"
+            "Categorías de configuración",
+            "Configuración, Pestañas",
+            "Pestañas",
         ]
     );
     assert_eq!(
@@ -446,6 +454,24 @@ fn codex_note_names_why_new_panes_get_no_codex() {
     assert!(src.contains(
         "Some(\"agent-display-codex\") => Some(codex_note(\n                            self.agent_previews_live(),\n                            crate::codex_shell::refusal(),"
     ));
+    assert_eq!(super::agy_note(true), None);
+    assert_eq!(
+        super::agy_note(false),
+        Some(Text::SettingsNoteCodexNeedsPreviews)
+    );
+    assert_eq!(
+        settings_footer_note(
+            &EN,
+            None,
+            Some("agent-display-agy"),
+            false,
+            SettingsApply::None,
+            false,
+            super::agy_note(false),
+        )
+        .as_deref(),
+        Some("Turn on agent previews to use this.")
+    );
 }
 
 /// New panes' shells get `codex` from the first pane on, and a reload
@@ -1125,4 +1151,39 @@ fn the_settings_title_says_search_results_while_searching() {
     );
     let source = include_str!("modals.rs");
     assert!(source.contains("title: settings_title(tr, active.name, nav.filter_query()),"));
+}
+
+#[test]
+fn background_image_error_notes_cover_all_variants_and_append_cleanly() {
+    use kettle_i18n::Text;
+    use kettle_render::BgImageError;
+
+    assert_eq!(
+        super::background_image_error_note(BgImageError::NotFound),
+        Text::SettingsNoteBackgroundImageNotFound
+    );
+    assert_eq!(
+        super::background_image_error_note(BgImageError::UnsupportedFormat),
+        Text::SettingsNoteBackgroundImageUnsupported
+    );
+    assert_eq!(
+        super::background_image_error_note(BgImageError::TooLarge),
+        Text::SettingsNoteBackgroundImageTooLarge
+    );
+    assert_eq!(
+        super::background_image_error_note(BgImageError::DecodeFailed),
+        Text::SettingsNoteBackgroundImageFailed
+    );
+    assert_eq!(
+        super::append_footer_note(None, Some("Not found")),
+        Some("Not found".into())
+    );
+    assert_eq!(
+        super::append_footer_note(Some("Restart".into()), Some("Not found")),
+        Some("Restart\nNot found".into())
+    );
+    assert_eq!(
+        super::append_footer_note(Some("Restart".into()), None),
+        Some("Restart".into())
+    );
 }

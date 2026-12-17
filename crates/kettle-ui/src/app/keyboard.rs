@@ -686,6 +686,7 @@ pub(super) enum KeyModal {
     SettingsSearch,
     Settings,
     LayoutPicker,
+    GlobalSearch,
     Ssh,
     TitleEdit,
     Search,
@@ -720,6 +721,8 @@ pub(super) fn top_modal(ws: &WindowState) -> Option<KeyModal> {
         KeyModal::Settings
     } else if ws.layout_picker_input.is_some() {
         KeyModal::LayoutPicker
+    } else if ws.global_search_input.is_some() {
+        KeyModal::GlobalSearch
     } else if ws.ssh_input.is_some() {
         KeyModal::Ssh
     } else if ws.editing_title.is_some() {

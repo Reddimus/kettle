@@ -72,6 +72,21 @@ fn contract(manifest: &toml::Value, lock: &toml::Value) -> Result<(), String> {
     if features != ["embed-cmaps", "embed-fonts"] {
         return Err("hayro must enable only embed-cmaps and embed-fonts".into());
     }
+    // resvg and usvg keep system-fonts, memmap-fonts, and embedded raster
+    // decoding off; only text shaping with job-provided fonts is enabled.
+    for name in ["resvg", "usvg"] {
+        let mut features: Vec<_> = dependencies[name]
+            .get("features")
+            .and_then(toml::Value::as_array)
+            .ok_or_else(|| format!("missing {name} features"))?
+            .iter()
+            .map(|feature| feature.as_str().ok_or("non-string SVG feature"))
+            .collect::<Result<_, _>>()?;
+        features.sort_unstable();
+        if features != ["text"] {
+            return Err(format!("{name} must enable only text"));
+        }
+    }
     Ok(())
 }
 
@@ -156,6 +171,25 @@ fn usvg_companions_match_usvg() {
             "{name} is missing from cargo-patch-and-minor exclusions"
         );
     }
+    // unicode-linebreak is exact-pinned directly alongside usvg's text wrapper.
+    let lb_version = packages
+        .iter()
+        .find(|package| package["name"].as_str() == Some("unicode-linebreak"))
+        .and_then(|package| package["version"].as_str())
+        .expect("missing lock entry for unicode-linebreak");
+    assert_eq!(
+        dependencies["unicode-linebreak"].as_str(),
+        Some(format!("={lb_version}").as_str()),
+        "unicode-linebreak must stay exact-pinned"
+    );
+    assert!(
+        patterns.contains(&"unicode-linebreak"),
+        "unicode-linebreak is missing from svg-renderer-family"
+    );
+    assert!(
+        excludes.contains(&"unicode-linebreak"),
+        "unicode-linebreak is missing from cargo-patch-and-minor exclusions"
+    );
 }
 
 fn fixture() -> (toml::Value, toml::Value) {
@@ -168,6 +202,7 @@ fn fixture() -> (toml::Value, toml::Value) {
                 match name {
                     "merman" => ", features = [\"svg\", \"all-diagrams\", \"layout-cytoscape\"]",
                     "hayro" => ", features = [\"embed-fonts\", \"embed-cmaps\"]",
+                    "resvg" | "usvg" => ", features = [\"text\"]",
                     _ => "",
                 }
             ))
@@ -248,6 +283,18 @@ fn loose_pins_default_features_and_extra_adapters_fail_the_drift_guard() {
             contract(&enabled, &lock)
                 .unwrap_err()
                 .contains("enable only")
+        );
+    }
+    for name in ["resvg", "usvg"] {
+        let mut system_fonts = manifest.clone();
+        dependencies(&mut system_fonts).get_mut(name).unwrap()["features"]
+            .as_array_mut()
+            .unwrap()
+            .push("system-fonts".into());
+        assert!(
+            contract(&system_fonts, &lock)
+                .unwrap_err()
+                .contains(&format!("{name} must enable only text"))
         );
     }
 }

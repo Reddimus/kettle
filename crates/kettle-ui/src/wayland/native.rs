@@ -20,6 +20,7 @@ use wayland_client::protocol::{
 };
 use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum};
 use wayland_protocols::xdg::activation::v1::client::{xdg_activation_token_v1, xdg_activation_v1};
+use wayland_protocols::xdg::foreign::zv2::client::{zxdg_exported_v2, zxdg_exporter_v2};
 use winit::event_loop::OwnedDisplayHandle;
 use winit::raw_window_handle::{
     HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle,
@@ -51,9 +52,17 @@ struct Pending {
     deadline: Instant,
 }
 
+struct ExportedParent {
+    proxy: zxdg_exported_v2::ZxdgExportedV2,
+    _window: Arc<Window>,
+    tx: Option<async_channel::Sender<String>>,
+}
+
 #[derive(Default)]
 struct State {
     activation: Option<xdg_activation_v1::XdgActivationV1>,
+    exporter: Option<zxdg_exporter_v2::ZxdgExporterV2>,
+    exported_parents: BTreeMap<u64, ExportedParent>,
     seats: BTreeMap<u32, Seat>,
     windows: BTreeMap<u64, LiveWindow>,
     gestures: super::Gestures,
@@ -289,6 +298,44 @@ impl Bridge {
             .chain(self.state.drag.deadline())
             .min()
     }
+
+    /// Export `window`'s toplevel via `zxdg_exporter_v2` so an out-of-process
+    /// portal dialog (such as `FileChooser`) can attach to it as its parent.
+    pub(crate) fn export_parent(
+        &mut self,
+        window: &Arc<Window>,
+    ) -> Option<(u64, async_channel::Receiver<String>)> {
+        if self.state.exported_parents.len() >= MAX_PENDING {
+            return None;
+        }
+        let exporter = self.state.exporter.as_ref()?;
+        let wl_surface = surface(&self.connection, window)?;
+        self.state.next_request = self.state.next_request.wrapping_add(1);
+        let id = self.state.next_request;
+        let (tx, rx) = async_channel::bounded(1);
+        let proxy = exporter.export_toplevel(&wl_surface, &self.queue.handle(), id);
+        if self.connection.flush().is_err() {
+            proxy.destroy();
+            return None;
+        }
+        self.state.exported_parents.insert(
+            id,
+            ExportedParent {
+                proxy,
+                _window: Arc::clone(window),
+                tx: Some(tx),
+            },
+        );
+        Some((id, rx))
+    }
+
+    /// Revoke an exported toplevel handle once the portal dialog completes.
+    pub(crate) fn unexport_parent(&mut self, id: u64) {
+        if let Some(exported) = self.state.exported_parents.remove(&id) {
+            exported.proxy.destroy();
+            let _ = self.connection.flush();
+        }
+    }
 }
 
 fn surface(connection: &Connection, window: &Window) -> Option<wl_surface::WlSurface> {
@@ -367,8 +414,14 @@ impl State {
         for (_, request) in std::mem::take(&mut self.pending) {
             request.token.destroy();
         }
+        for (_, exported) in std::mem::take(&mut self.exported_parents) {
+            exported.proxy.destroy();
+        }
         if let Some(manager) = self.activation.take() {
             manager.destroy();
+        }
+        if let Some(exporter) = self.exporter.take() {
+            exporter.destroy();
         }
     }
 
@@ -398,6 +451,9 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
             } => match interface.as_str() {
                 "xdg_activation_v1" if state.activation.is_none() => {
                     state.activation = Some(registry.bind(name, version.min(1), qh, ()))
+                }
+                "zxdg_exporter_v2" if state.exporter.is_none() => {
+                    state.exporter = Some(registry.bind(name, version.min(1), qh, ()))
                 }
                 "wl_seat" if state.seats.len() < super::MAX_SEATS => {
                     let proxy = registry.bind(name, version.min(7), qh, name);
@@ -615,6 +671,36 @@ impl Dispatch<xdg_activation_token_v1::XdgActivationTokenV1, u64> for State {
     }
 }
 
+impl Dispatch<zxdg_exporter_v2::ZxdgExporterV2, ()> for State {
+    fn event(
+        _: &mut Self,
+        _: &zxdg_exporter_v2::ZxdgExporterV2,
+        _: zxdg_exporter_v2::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<zxdg_exported_v2::ZxdgExportedV2, u64> for State {
+    fn event(
+        state: &mut Self,
+        _: &zxdg_exported_v2::ZxdgExportedV2,
+        event: zxdg_exported_v2::Event,
+        id: &u64,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let zxdg_exported_v2::Event::Handle { handle } = event
+            && let Some(exported) = state.exported_parents.get_mut(id)
+            && let Some(tx) = exported.tx.take()
+        {
+            let _ = tx.try_send(handle);
+        }
+    }
+}
+
 impl Seat {
     fn destroy(self) {
         if let Some(pointer) = self.pointer
@@ -645,11 +731,17 @@ impl Drop for Bridge {
         for (_, request) in std::mem::take(&mut self.state.pending) {
             request.token.destroy();
         }
+        for (_, exported) in std::mem::take(&mut self.state.exported_parents) {
+            exported.proxy.destroy();
+        }
         for (_, seat) in std::mem::take(&mut self.state.seats) {
             seat.destroy();
         }
         if let Some(manager) = self.state.activation.take() {
             manager.destroy();
+        }
+        if let Some(exporter) = self.state.exporter.take() {
+            exporter.destroy();
         }
         let _ = self.connection.flush();
     }

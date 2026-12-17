@@ -177,20 +177,31 @@ fn parse_launch_arguments(bytes: &[u8]) -> Result<Vec<std::ffi::OsString>, Inspe
     if !(1..=4096).contains(&count) {
         return Err(invalid());
     }
-    // KERN_PROCARGS2: argc, executable path, NUL padding, argc NUL-terminated
-    // arguments, then environment. Stop at argc, never interpreting the tail.
+    // KERN_PROCARGS2: argc, executable path, pointer-aligned NUL padding, argc
+    // NUL-terminated arguments, then environment. Stop at argc, never
+    // interpreting the tail.
     let rest = &bytes[4..];
     let path_end = rest
         .iter()
         .position(|&byte| byte == 0)
         .ok_or_else(invalid)?;
     let executable = std::path::Path::new(std::ffi::OsStr::from_bytes(&rest[..path_end]));
-    let mut rest = &rest[path_end..];
-    let first = rest
-        .iter()
-        .position(|&byte| byte != 0)
-        .ok_or_else(invalid)?;
-    rest = &rest[first..];
+    // The kernel pads the executable path and its NUL to pointer alignment; an
+    // empty `argv[0]` begins at that aligned offset instead of being padding.
+    const ALIGN: usize = std::mem::size_of::<usize>();
+    let aligned = (path_end + 1).div_ceil(ALIGN) * ALIGN;
+    let start = if let Some(padding) = rest.get(path_end..aligned)
+        && padding.iter().all(|&byte| byte == 0)
+    {
+        aligned
+    } else {
+        path_end
+            + rest[path_end..]
+                .iter()
+                .position(|&byte| byte != 0)
+                .ok_or_else(invalid)?
+    };
+    let mut rest = &rest[start..];
     let mut arguments = Vec::new();
     for index in 0..count {
         let end = rest
@@ -444,24 +455,42 @@ mod imp {
     }
 
     pub(super) fn launch_arguments(pid: u32) -> Result<Vec<std::ffi::OsString>, InspectError> {
+        const MAX_PROCARGS_BYTES: usize = 1024 * 1024;
         let os_pid = libc::c_int::try_from(pid).map_err(|_| InspectError::Unavailable)?;
         let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, os_pid];
-        // Bound allocation and the kernel read, including the trailing environment.
-        let mut bytes = vec![0_u8; 256 * 1024];
-        let mut size = bytes.len();
+        // Undersized KERN_PROCARGS2 reads return the tail of the area, so probe
+        // the whole area's size first and allocate one extra byte to detect growth.
+        let mut needed = 0_usize;
+        // SAFETY: a null output pointer asks the kernel only for the area size.
+        let status = unsafe {
+            libc::sysctl(
+                mib.as_mut_ptr(),
+                mib.len() as libc::c_uint,
+                std::ptr::null_mut(),
+                &mut needed,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if status != 0 || needed == 0 || needed >= MAX_PROCARGS_BYTES {
+            return Err(InspectError::Unavailable);
+        }
+        let capacity = needed + 1;
+        let mut bytes = vec![0_u8; capacity];
+        let mut size = capacity;
         // SAFETY: the MIB and output buffer are live, correctly sized storage;
         // no new value is supplied, so this sysctl only reads process metadata.
         let status = unsafe {
             libc::sysctl(
                 mib.as_mut_ptr(),
-                mib.len() as u32,
+                mib.len() as libc::c_uint,
                 bytes.as_mut_ptr().cast(),
                 &mut size,
                 std::ptr::null_mut(),
                 0,
             )
         };
-        if status != 0 || size > bytes.len() {
+        if status != 0 || size >= capacity {
             return Err(InspectError::Unavailable);
         }
         bytes.truncate(size);
@@ -1008,6 +1037,40 @@ mod tests {
                 Err(InspectError::InvalidData)
             );
         }
+        // Pointer-aligned kernel layout: empty argv[0] followed by argv[1]
+        // matching the executable basename must be rejected instead of shifting
+        // the environment into arguments.
+        let mut aligned = 3_i32.to_ne_bytes().to_vec();
+        aligned.extend_from_slice(b"/bin/agy\0");
+        while !(aligned.len() - 4).is_multiple_of(std::mem::size_of::<usize>()) {
+            aligned.push(0);
+        }
+        aligned.extend_from_slice(b"\0agy\0--print\0SECRET=1\0");
+        assert_eq!(
+            parse_launch_arguments(&aligned),
+            Err(InspectError::InvalidData)
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn launch_arguments_survive_environment_larger_than_256_kib() {
+        use std::process::{Command, Stdio};
+        let big = "x".repeat(40 * 1024);
+        let mut command = Command::new("/bin/sleep");
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        for i in 0..8 {
+            command.env(format!("KETTLE_BIG_ENV_{i}"), &big);
+        }
+        let mut child = waiting(&mut command);
+        let identity = inspect(child.id()).unwrap().identity;
+        let arguments = launch_arguments(identity);
+        child.kill().ok();
+        child.wait().ok();
+        assert_eq!(arguments, Ok(vec![std::ffi::OsString::from("30")]));
     }
 
     #[cfg(target_os = "macos")]

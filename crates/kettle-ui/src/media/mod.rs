@@ -40,9 +40,7 @@ pub(crate) use cards::{CardLedger, CardRecord};
 pub(crate) use copy::{CopyContent, CopyService, CopyStarted};
 pub(crate) use crop::{LaneCrop, LaneTile, coverage as crop_coverage, plan_crop};
 
-/// Whether an item of `kind` draws as a Mermaid diagram: on the canvas its
-/// render chose, rendered again when that canvas changes. A Markdown item is
-/// a page of a Markdown file's Mermaid diagrams.
+/// Diagrams and Markdown use the chosen canvas to draw their colors again.
 pub(crate) fn draws_as_diagram(kind: impl Into<ItemKind>) -> bool {
     matches!(
         kind.into(),
@@ -62,7 +60,7 @@ pub(crate) use focus::{
     PageStep, PreviewFocus, PreviewKey, ViewerKey, preview_key, viewer_key, vim_preview_key,
     vim_source_preview_key,
 };
-pub(crate) use inline::{card_caption, card_message, card_size};
+pub(crate) use inline::{card_caption, card_message, card_size, inline_card_canvas};
 pub(crate) use playback::{
     Button as PlaybackButton, LanePlayback, MAX_PLAYING, Notice as PlaybackNotice,
     Session as PlaybackSession, Sound as PlaybackSound, Toggled as PlaybackToggled,
@@ -662,6 +660,7 @@ mod tests {
                 uncovered_scripts: Vec::new(),
                 warnings: Vec::new(),
                 video: None,
+                animation: None,
                 page: None,
             },
         }

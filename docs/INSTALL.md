@@ -1,8 +1,7 @@
 # Install
 
-For the default Linux installer and macOS download, start with
-[README.md](../README.md#install). This guide covers other install options,
-requirements, updates and removal.
+Start with [README.md](../README.md#install) for a quick install. This guide
+covers requirements, other install options, updates and removal.
 
 ## Supported platforms
 
@@ -11,7 +10,7 @@ requirements, updates and removal.
 | Linux | x86_64 | Tier 1; prebuilt glibc 2.35+ archive |
 | Linux | aarch64 | Tier 1 distribution; cross-built glibc 2.35+ archive; native runtime checks are manual |
 | macOS | Intel and Apple Silicon | Tier 1; signed, notarized universal app; macOS 11+ |
-| Windows | Any | Unsupported since 4.0; final supported release: 3.3.0 |
+| [Windows 11](#windows-11-x64) | x64 (MSVC) | Per-user ZIP installer starting with 6.2.0 |
 | Other Linux targets | armv7l, i686, riscv64 | Experimental source builds; no prebuilt archives or guaranteed GPU support |
 
 Prebuilt Linux archives work on Ubuntu 22.04+, Debian 12 and distributions
@@ -104,6 +103,79 @@ To uninstall, quit Kettle and move the app to Trash. This leaves your config,
 recordings and other user data in place. Use `kettle --config-path` before
 removing the app if you also want to review its configuration.
 
+## Windows 11 x64
+
+Releases from 4.0.0 through 6.1.x have no Windows package. To recover or
+remove an earlier installation, see the
+[3.3.0 release](https://github.com/Reddimus/kettle/releases/tag/v3.3.0)
+and its [recovery instructions](https://github.com/Reddimus/kettle/blob/v3.3.0/docs/INSTALL.md).
+
+Download `kettle-windows-x86_64.zip` and `kettle-windows-x86_64.zip.sha256`
+from the same [release](https://github.com/Reddimus/kettle/releases)
+(6.2.0 or later). In Windows PowerShell
+5.1, check the download before extracting it.
+
+```powershell
+$zip = 'kettle-windows-x86_64.zip'
+$expected = (Get-Content -LiteralPath "$zip.sha256" -Raw -ErrorAction Stop).Split()[0]
+$actual = (Get-FileHash -LiteralPath $zip -Algorithm SHA256 -ErrorAction Stop).Hash
+if ($actual -ne $expected) { throw 'SHA-256 mismatch' }
+```
+
+If the check fails, stop and download both files again. The checksum detects
+corruption. For signature verification, see
+[Verify the published artifacts](RELEASING.md#verify-the-published-artifacts).
+
+Extract the entire verified ZIP into an empty folder. From that folder, run
+the installer as your regular user. The script is unsigned. The execution
+policy below applies only to this process. If your organization restricts
+scripts, follow its software installation policy.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
+```
+
+It installs to `%LOCALAPPDATA%\Programs\kettle`, adds a Start menu shortcut
+and an Installed apps entry, and updates your user `PATH`. Open a new shell
+and run `kettle --version`. The shortcut starts `kettle.exe`. The `kettle.com`
+console launcher waits for CLI commands and returns their exit codes.
+
+You can append these options to the install command.
+
+- `-NoPath` skips the `PATH` change.
+- `-WithShellIntegration` adds hooks to your Windows PowerShell profile.
+  Close your profile editor before adding or removing the hooks.
+  [Automatic integration](SHELL-INTEGRATION.md#automatic-integration) needs
+  no profile edit.
+- `-Prefix "$env:LOCALAPPDATA\Portable\kettle"` installs a separate copy
+  without Start menu, registry, `PATH` or profile changes.
+  Choose a private, dedicated folder named `kettle` on a fixed local drive.
+
+If a ZIP installation is interrupted, close Kettle and repeat the command
+from the verified ZIP with the same prefix. If rollback reports a conflict,
+move the named file outside the install folder and retry. Keep the transaction
+folder intact. Rename any customized shortcut the installer reports before
+retrying.
+
+If the installer reports an unfinished update, start the installed Kettle,
+close it and retry. A damaged update journal can prevent both replacement
+and removal. Leave that folder intact and use `-Prefix` above to install a
+separate copy. Launch `kettle.exe` from the new folder.
+
+Kettle runs shells natively through ConPTY. It prefers PowerShell 7, then
+Windows PowerShell 5.1, then the command interpreter in `%ComSpec%`. To run
+Linux tools, [choose a WSL distribution](CONFIG.md#launching-wsl--ubuntu-as-your-shell-windows).
+Windows has no `kettle-media-worker`, so `kettle show` and agent previews
+are unavailable.
+
+To remove Kettle, close its windows and use **Settings → Apps → Installed apps**
+or run the installed script in Windows PowerShell. For a custom prefix, use
+the script in that folder with `-Uninstall`.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Programs\kettle\install.ps1" -Uninstall
+```
+
 ## Package managers and Nix
 
 Each release includes a `PKGBUILD` and a Homebrew formula. This snapshot has
@@ -129,19 +201,10 @@ shared memory without loading a GPU driver; a host GPU driver is optional and
 needed only when opting into `renderer = gpu`. See [Nix packaging](../packaging/nix/README.md) for pinned tags,
 home-manager, system configuration, driver setup and `nix develop`.
 
-## Archived Windows installs
-
-Kettle 4.0 and later publish no Windows package. For recovery or removal, use
-[the archived 3.3.0 release](https://github.com/Reddimus/kettle/releases/tag/v3.3.0)
-and its bundled `install.ps1`. Remove an installed copy through Add/Remove
-Programs, or run `install.ps1 -Uninstall` from that installation. The archived
-[source instructions](https://github.com/Reddimus/kettle/blob/v3.3.0/docs/INSTALL.md)
-cover custom prefixes, execution policy and legacy permission migration.
-
 ## Updating
 
-Official Linux installer layouts and the macOS app can update themselves.
-For a manual update:
+Official Linux and Windows installer layouts and the macOS app can update
+themselves. To update manually, run one of these commands.
 
 ```sh
 kettle update
@@ -151,7 +214,8 @@ kettle update --yes
 
 Kettle verifies the signed manifest, size and SHA-256 before replacing files.
 It never requests elevation or restarts open windows. The macOS updater replaces
-the whole bundle. Package-manager, Cargo, Nix, manually copied and `local-dev`
+the whole bundle. On Windows, close all Kettle windows to let the staged
+update finish. Package-manager, Cargo, Nix, manually copied and `local-dev`
 installs must use their original install method. Rebuild source installs and
 rerun the installer. See [Updates](UPDATES.md) for automatic update policy and
 recovery. Updating from macOS 3.1.1 requires a manual app replacement once.
@@ -211,8 +275,9 @@ When building from outside the checkout with `--manifest-path`, set
 `MACOSX_DEPLOYMENT_TARGET=11.0`. Official universal app packaging has
 additional [Xcode and signing requirements](../packaging/macos/README.md).
 
-Build the worker separately: its `media-worker` profile retains unwinding and
-keeps its image codecs separate from the terminal's clipboard TIFF feature.
+On Linux and macOS, build the worker separately. Its `media-worker` profile
+retains unwinding and keeps its image codecs separate from the terminal's
+clipboard TIFF feature.
 The commands above use Cargo's default target directory. A custom target
 location must also place the worker beside the terminal. `cargo install --path
 crates/kettle` installs only the terminal; media reports `worker_missing` until
@@ -239,10 +304,21 @@ should use `record = on` and `record-dir` in config because updates replace the
 launcher. See [Recording](RECORDING.md) for limits and retention, and
 [Testing](TESTING.md) for build validation.
 
+On Windows 11 x64, install Rust with the `x86_64-pc-windows-msvc` toolchain,
+Visual Studio Build Tools with **Desktop development with C++** and a Windows
+SDK. From the checkout, build the GUI and console launcher together.
+
+```powershell
+cargo build --locked --release -p kettle
+.\target\release\kettle-console.exe --version
+.\target\release\kettle.exe
+```
+
 ## Optional media dependencies
 
-GIF, APNG and animated WebP need no external decoder. macOS also reads MP4 and
-QuickTime through AVFoundation, and HEIF and AVIF stills through ImageIO. Other
+On macOS and Linux, GIF, APNG and animated WebP need no external decoder.
+macOS also reads MP4 and QuickTime through AVFoundation and HEIF and AVIF
+stills through ImageIO. Other
 video formats, HEIF and AVIF stills on Linux, and AVIF before macOS 13 need
 FFmpeg and ffprobe. Untiled stills need version 7.1 or later and multi-tile
 grids need 8.1 or later. For a single-tile grid, use version 9 or later of

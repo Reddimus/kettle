@@ -135,8 +135,6 @@ pub(crate) struct LanePlayback {
     /// Where the video stands: the frame shown, or where the session that
     /// will show the next one starts.
     position_ms: u64,
-    /// Where a drag along the bar would move the video, until its release.
-    scrub_ms: Option<u64>,
     /// The user has it playing, rather than paused: only ever while it has a
     /// session, since everything that lets the session go clears it.
     wants_play: bool,
@@ -159,7 +157,7 @@ pub(crate) struct LanePlayback {
     /// least recently gives its session way first.
     pub touched: Instant,
     /// Deadline until the transient center play-feedback flash clears.
-    play_feedback_until: Option<Instant>,
+    play_feedback: Option<(Button, Instant)>,
 }
 
 impl std::fmt::Debug for LanePlayback {
@@ -197,7 +195,6 @@ impl LanePlayback {
             session: None,
             shown: None,
             position_ms: start_ms,
-            scrub_ms: None,
             wants_play: false,
             hidden: false,
             muted: false,
@@ -207,7 +204,7 @@ impl LanePlayback {
             ended: false,
             failure: None,
             touched: now,
-            play_feedback_until: None,
+            play_feedback: None,
         };
         playback.reopen(session, start_ms, play, now);
         playback
@@ -238,27 +235,30 @@ impl LanePlayback {
         self.ended = false;
         self.failure = None;
         self.touched = now;
-        self.play_feedback_until = play.then(|| now + PLAY_FEEDBACK_DURATION);
+        self.play_feedback = play.then(|| (Button::Play, now + PLAY_FEEDBACK_DURATION));
     }
 
+    pub(crate) fn play_feedback_kind(&self, now: Instant) -> Option<Button> {
+        self.play_feedback
+            .filter(|&(_, until)| now < until)
+            .map(|(kind, _)| kind)
+    }
+
+    #[cfg(test)]
     pub(crate) fn play_feedback_active(&self, now: Instant) -> bool {
-        self.wants_play && self.play_feedback_until.is_some_and(|until| now < until)
+        self.play_feedback_kind(now).is_some()
     }
 
-    /// Poll the 600ms center play-feedback flash. Returns `(expired_now, next_wait)`.
+    /// Poll the 600ms center play/pause feedback flash. Returns `(expired_now, next_wait)`.
     pub(crate) fn poll_play_feedback(
         &mut self,
         now: Instant,
     ) -> (bool, Option<std::time::Duration>) {
-        let Some(until) = self.play_feedback_until else {
+        let Some((_, until)) = self.play_feedback else {
             return (false, None);
         };
-        if !self.wants_play {
-            self.play_feedback_until = None;
-            return (false, None);
-        }
         if now >= until {
-            self.play_feedback_until = None;
+            self.play_feedback = None;
             (true, None)
         } else {
             (
@@ -376,14 +376,14 @@ impl LanePlayback {
             Some(session) if self.wants_play => {
                 session.pause();
                 self.wants_play = false;
-                self.play_feedback_until = None;
+                self.play_feedback = Some((Button::Pause, now + PLAY_FEEDBACK_DURATION));
                 Toggled::Done
             }
             Some(session) => {
                 if !self.hidden {
                     session.play();
                     self.wants_play = true;
-                    self.play_feedback_until = Some(now + PLAY_FEEDBACK_DURATION);
+                    self.play_feedback = Some((Button::Play, now + PLAY_FEEDBACK_DURATION));
                 }
                 Toggled::Done
             }
@@ -418,10 +418,9 @@ impl LanePlayback {
         self.reopen.take()
     }
 
-    /// Say only an external decoder plays it: its sessions ask for no
-    /// sound, and its lane says that decoder plays the picture only.
-    pub(crate) fn play_silently(&mut self) {
-        self.silent_decoder = true;
+    pub(crate) fn opening_audio(&mut self, request: AudioRequest) {
+        self.silent_decoder = request == AudioRequest::Off;
+        self.muted = request == AudioRequest::Muted;
     }
 
     /// The sound a new session of it asks for: the video's own, muted when
@@ -452,7 +451,7 @@ impl LanePlayback {
     pub(crate) fn park(&mut self) {
         self.session = None;
         self.wants_play = false;
-        self.play_feedback_until = None;
+        self.play_feedback = None;
     }
 
     /// Pause the session once the lane cannot be seen. It stays paused when
@@ -465,23 +464,15 @@ impl LanePlayback {
         self.hidden = hidden;
         if hidden && self.wants_play {
             self.wants_play = false;
-            self.play_feedback_until = None;
+            self.play_feedback = None;
             if let Some(session) = self.session.as_deref() {
                 session.pause();
             }
         }
     }
 
-    /// Follow a drag along the bar to `fraction` of the video, shown until
-    /// its release.
-    pub(crate) fn scrub(&mut self, fraction: f64, now: Instant) {
-        let fraction = if fraction.is_finite() {
-            fraction.clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        self.scrub_ms = Some((self.duration_ms as f64 * fraction).round() as u64);
-        self.touched = now;
+    pub(crate) fn scrub_time(fraction: f64, duration_ms: u64) -> u64 {
+        ((fraction.clamp(0.0, 1.0) * duration_ms as f64).round() as u64).min(duration_ms)
     }
 
     /// A move straight to `at_ms`, held to the video: where to open it, and
@@ -490,21 +481,6 @@ impl LanePlayback {
     /// or a Lua script's) or failed leaves the bar where the video is.
     pub(crate) fn seek_target(&self, at_ms: u64) -> (u64, bool) {
         (at_ms.min(self.duration_ms), self.wants_play)
-    }
-
-    /// A drag along the bar that ended without its release: the video stays
-    /// where it was.
-    pub(crate) fn cancel_scrub(&mut self) {
-        self.scrub_ms = None;
-    }
-
-    /// The drag's release: where to open the video, and whether it plays
-    /// there, as it did before; `None` without a drag. The drag ends, and
-    /// as with [`Self::seek_target`] the bar shows where the video is until
-    /// a session opens where the drag ended.
-    pub(crate) fn release_scrub(&mut self) -> Option<(u64, bool)> {
-        let at_ms = self.scrub_ms.take()?;
-        Some((at_ms, self.wants_play))
     }
 
     pub(crate) fn button(&self) -> Button {
@@ -519,9 +495,8 @@ impl LanePlayback {
         self.shown.as_ref().map(|(image, _)| image)
     }
 
-    /// Where the bar says the video is: a drag's place while it is held.
     pub(crate) fn position_ms(&self) -> u64 {
-        self.scrub_ms.unwrap_or(self.position_ms)
+        self.position_ms
     }
 
     pub(crate) fn duration_ms(&self) -> u64 {
@@ -799,8 +774,22 @@ mod tests {
         // first, and says so.
         let (session, _) = stand();
         let mut external = LanePlayback::new(1, 2, 9000, session, 0, false, now);
-        external.play_silently();
+        external.opening_audio(AudioRequest::Off);
         assert_eq!(external.audio_request(), AudioRequest::Off);
+    }
+
+    #[test]
+    fn opening_muted_persists_until_the_first_unmute() {
+        let now = Instant::now();
+        let (session, script) = stand();
+        let mut playback = LanePlayback::new(1, 2, 9000, session, 0, true, now);
+        playback.opening_audio(AudioRequest::Muted);
+        assert_eq!(playback.audio_request(), AudioRequest::Muted);
+        script.borrow_mut().audio = Some(AudioStatus::Ready);
+        playback.poll(&budget());
+        assert_eq!(playback.sound(), Some(Sound::Muted));
+        assert!(playback.toggle_mute());
+        assert_eq!(script.borrow().commands, ["play", "unmute"]);
     }
 
     /// A playback's sound is what its session says, kept once the session
@@ -902,31 +891,22 @@ mod tests {
         assert_eq!(playback.button(), Button::Play);
     }
 
-    /// A drag along the bar moves where the bar says the video is, held to
-    /// the video, and its release says where to open it and whether it
-    /// plays there. The video, and the bar after the release, move only
-    /// when a session opens there.
     #[test]
-    fn a_drag_along_the_bar_moves_the_video_on_release() {
+    fn a_drag_moves_the_video_only_on_release_and_keeps_pause() {
         let now = Instant::now();
         let (session, _) = stand();
         let mut playback = LanePlayback::new(1, 2, 9000, session, 0, false, now);
-        assert_eq!(playback.release_scrub(), None);
-        playback.scrub(0.5, now);
-        assert_eq!(playback.position_ms(), 4500);
-        playback.scrub(2.0, now);
-        assert_eq!(playback.position_ms(), 9000);
-        playback.scrub(f64::NAN, now);
+        let time = |fraction| LanePlayback::scrub_time(fraction, 9000);
+        assert_eq!(time(0.5), 4500);
+        assert_eq!(time(2.0), 9000);
+        assert_eq!(time(f64::NAN), 0);
+        assert_eq!(playback.seek_target(time(0.25)), (2250, false));
         assert_eq!(playback.position_ms(), 0);
-        playback.scrub(0.25, now);
-        assert_eq!(playback.release_scrub(), Some((2250, false)));
-        assert_eq!(playback.position_ms(), 0, "no session opened there yet");
         let (session, _) = stand();
         playback.reopen(session, 2250, false, now);
         assert_eq!(playback.position_ms(), 2250);
         playback.toggle(now);
-        playback.scrub(0.75, now);
-        assert_eq!(playback.release_scrub(), Some((6750, true)));
+        assert_eq!(playback.seek_target(time(0.75)), (6750, true));
     }
 
     /// A seek says where to open the video and whether it plays there, and
@@ -1040,6 +1020,7 @@ mod tests {
         let now = Instant::now();
         let (session, _) = stand();
         let mut playback = LanePlayback::new(1, 2, 9000, session, 0, true, now);
+        assert_eq!(playback.play_feedback_kind(now), Some(Button::Play));
         assert!(playback.play_feedback_active(now));
         assert_eq!(
             playback.poll_play_feedback(now + std::time::Duration::from_millis(200)),
@@ -1054,6 +1035,18 @@ mod tests {
         assert_eq!(
             playback.poll_play_feedback(now + PLAY_FEEDBACK_DURATION),
             (false, None)
+        );
+        // Pausing flashes a 600ms Pause glyph as well.
+        let paused_at = now + PLAY_FEEDBACK_DURATION + std::time::Duration::from_millis(10);
+        assert_eq!(playback.toggle(paused_at), Toggled::Done);
+        assert_eq!(playback.play_feedback_kind(paused_at), Some(Button::Pause));
+        assert_eq!(
+            playback.poll_play_feedback(paused_at + PLAY_FEEDBACK_DURATION),
+            (true, None)
+        );
+        assert_eq!(
+            playback.play_feedback_kind(paused_at + PLAY_FEEDBACK_DURATION),
+            None
         );
     }
 }

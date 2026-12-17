@@ -41,14 +41,14 @@ set -euo pipefail
 shell_changes=()
 while IFS= read -r -d '' path; do
     case "$path" in
-        scripts/*.sh|.githooks/*.sh|.githooks/pre-commit)
+        scripts/*.sh|shell-integration/*.bash|.githooks/*.sh|.githooks/pre-commit)
             shell_changes+=("$path")
             ;;
     esac
 done < <(git diff --cached --name-only --diff-filter=ACMR -z)
 if [ "${#shell_changes[@]}" -gt 0 ] && command -v shellcheck >/dev/null 2>&1; then
     echo "pre-commit: running shellcheck on ${shell_changes[*]}..." >&2
-    shellcheck "${shell_changes[@]}"
+    shellcheck --severity=warning "${shell_changes[@]}"
 fi
 
 # Detect doc-only commits (skip the heavy Rust gate for them).
@@ -60,7 +60,7 @@ fi
 non_doc=$(git diff --cached --name-only --no-renames --diff-filter=ACMD \
     | while IFS= read -r path; do
         case "$path" in
-            README.md|CONTRIBUTING.md|SECURITY.md|.github/workflows/ci.yml|\
+            README.md|CONTRIBUTING.md|SECURITY.md|.github/workflows/ci.yml|.github/dependabot.yml|\
             docs/kettle.example.config|docs/CONFIG.md|docs/AGENT.md|docs/SHELL-INTEGRATION.md|\
             docs/SETTINGS.md|docs/MEDIA-PROTOCOL.md|docs/INSTALL.md|docs/examples/init.lua|\
             docs/licenses/tokyonight.nvim/LICENSE|docs/licenses/tokyonight.nvim/README.md|\

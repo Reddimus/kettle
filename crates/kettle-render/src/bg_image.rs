@@ -30,6 +30,19 @@ fn frame_gap_ms(gif: bool, (numer, denom): (u32, u32)) -> u32 {
     }
 }
 
+/// Why a configured background image could not be decoded for display.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BgImageError {
+    /// The file does not exist or `~` could not be expanded.
+    NotFound,
+    /// The file is not a supported still or animated image format.
+    UnsupportedFormat,
+    /// Dimensions, decoded frame storage, or blur scratch exceeded limits.
+    TooLarge,
+    /// Reading or decoding the image stream failed.
+    DecodeFailed,
+}
+
 /// Decoded RGBA image ready for texture upload. Width/height in
 /// pixels; data is tightly-packed RGBA8 (4 bytes per pixel).
 #[derive(Debug, Clone)]
@@ -257,33 +270,46 @@ fn home_dir() -> Option<String> {
     None
 }
 
-/// Expand leading `~/` through [`home_dir`] and require an existing path.
-/// Empty input returns `None` silently; other failures log a warning.
-fn resolve_bg_path(path: &str) -> Option<std::path::PathBuf> {
+/// Expand leading `~/` or `~\` through [`home_dir`] and require an existing
+/// path. Empty input returns `Err(BgImageError::NotFound)` silently; other
+/// failures log a warning.
+fn resolve_bg_path(path: &str) -> Result<std::path::PathBuf, BgImageError> {
     if path.trim().is_empty() {
-        return None;
+        return Err(BgImageError::NotFound);
     }
-    let expanded = if let Some(stripped) = path.strip_prefix("~/") {
-        home_dir().map(|h| format!("{}/{stripped}", h.trim_end_matches(['/', '\\'])))
-    } else {
-        Some(path.to_string())
-    };
+    let expanded =
+        if let Some(stripped) = path.strip_prefix("~/").or_else(|| path.strip_prefix("~\\")) {
+            home_dir().map(|h| format!("{}/{stripped}", h.trim_end_matches(['/', '\\'])))
+        } else {
+            Some(path.to_string())
+        };
     let p = match expanded {
         Some(s) => s,
         None => {
             log::warn!("background-image: can't expand ~ (no HOME/USERPROFILE): {path}");
-            return None;
+            return Err(BgImageError::NotFound);
         }
     };
     let pb = std::path::PathBuf::from(&p);
     if !pb.exists() {
         log::warn!("background-image: file not found: {}", pb.display());
-        return None;
+        return Err(BgImageError::NotFound);
     }
-    Some(pb)
+    Ok(pb)
 }
 
-pub fn decode_bg_image(path: &str) -> Option<BgImage> {
+fn classify_image_error(err: &image::ImageError) -> BgImageError {
+    match err {
+        image::ImageError::Unsupported(_) => BgImageError::UnsupportedFormat,
+        image::ImageError::Limits(_) => BgImageError::TooLarge,
+        image::ImageError::IoError(io) if io.kind() == std::io::ErrorKind::NotFound => {
+            BgImageError::NotFound
+        }
+        _ => BgImageError::DecodeFailed,
+    }
+}
+
+fn decode_bg_image_result(path: &str) -> Result<BgImage, BgImageError> {
     let pb = resolve_bg_path(path)?;
     let p = pb.as_path();
     // Apply pixel and allocation limits before decoding user-provided data.
@@ -291,21 +317,29 @@ pub fn decode_bg_image(path: &str) -> Option<BgImage> {
         Ok(r) => r,
         Err(e) => {
             log::warn!("background-image open {}: {e}", p.display());
-            return None;
+            return Err(if e.kind() == std::io::ErrorKind::NotFound {
+                BgImageError::NotFound
+            } else {
+                BgImageError::DecodeFailed
+            });
         }
     };
     let reader = match reader.with_guessed_format() {
         Ok(r) => r,
         Err(e) => {
             log::warn!("background-image format-detect {}: {e}", p.display());
-            return None;
+            return Err(BgImageError::DecodeFailed);
         }
     };
+    if reader.format().is_none() {
+        log::warn!("background-image: unsupported format {}", p.display());
+        return Err(BgImageError::UnsupportedFormat);
+    }
     let mut reader = if reader.format() == Some(image::ImageFormat::WebP) {
         let mut inner = reader.into_inner();
         if let Err(e) = validate_webp_headers(&mut inner) {
             log::warn!("background-image webp {}: {e}", p.display());
-            return None;
+            return Err(BgImageError::DecodeFailed);
         }
         image::ImageReader::with_format(inner, image::ImageFormat::WebP)
     } else {
@@ -333,7 +367,7 @@ pub fn decode_bg_image(path: &str) -> Option<BgImage> {
         Ok(img) => {
             let rgba = img.into_rgba8();
             let (w, h) = rgba.dimensions();
-            Some(BgImage {
+            Ok(BgImage {
                 width: w,
                 height: h,
                 rgba: rgba.into_raw(),
@@ -341,9 +375,13 @@ pub fn decode_bg_image(path: &str) -> Option<BgImage> {
         }
         Err(e) => {
             log::warn!("background-image decode {}: {e}", p.display());
-            None
+            Err(classify_image_error(&e))
         }
     }
+}
+
+pub fn decode_bg_image(path: &str) -> Option<BgImage> {
+    decode_bg_image_result(path).ok()
 }
 
 /// Public entry point: decode + optionally apply
@@ -360,28 +398,29 @@ pub fn decode_bg_image_with_blur(path: &str, blur_radius: u32) -> Option<BgImage
 }
 
 /// One frame, wrapped so still + animated callers are uniform.
-fn single_frame(path: &str) -> Option<Vec<BgFrame>> {
-    decode_bg_image(path).map(|image| vec![BgFrame { image, gap_ms: 0 }])
+fn single_frame(path: &str) -> Result<Vec<BgFrame>, BgImageError> {
+    decode_bg_image_result(path).map(|image| vec![BgFrame { image, gap_ms: 0 }])
 }
 
-/// Decode a background image into ONE-OR-MORE frames. Animated GIF / APNG /
-/// animated WebP yield every frame (bounded by `MAX_BG_ANIM_BYTES` +
-/// `MAX_BG_FRAMES`, truncating gracefully on exceedance); a still image, or a
-/// non-animated GIF/PNG/WebP, yields exactly
-/// one frame (`gap_ms = 0`). Returns `None` on any I/O/format/decode error
-/// (with a `log::warn`), matching [`decode_bg_image`]. Frames decode once here;
-/// the render loop only swaps the already-decoded RGBA per the playback clock.
-pub fn decode_bg_image_frames(path: &str) -> Option<Vec<BgFrame>> {
+fn decode_bg_image_frames_result(path: &str) -> Result<Vec<BgFrame>, BgImageError> {
     use image::{AnimationDecoder, ImageDecoder, ImageFormat};
     let pb = resolve_bg_path(path)?;
     let reader = match image::ImageReader::open(&pb).and_then(|r| r.with_guessed_format()) {
         Ok(r) => r,
         Err(e) => {
             log::warn!("background-image open {}: {e}", pb.display());
-            return None;
+            return Err(if e.kind() == std::io::ErrorKind::NotFound {
+                BgImageError::NotFound
+            } else {
+                BgImageError::DecodeFailed
+            });
         }
     };
     let format = reader.format();
+    if format.is_none() {
+        log::warn!("background-image: unsupported format {}", pb.display());
+        return Err(BgImageError::UnsupportedFormat);
+    }
     // Only GIF / WebP / PNG (APNG) can be multi-frame; everything else is still.
     if !matches!(
         format,
@@ -398,57 +437,58 @@ pub fn decode_bg_image_frames(path: &str) -> Option<Vec<BgFrame>> {
         Some(ImageFormat::Gif) => match image::codecs::gif::GifDecoder::new(inner) {
             Ok(mut d) if decoder_dimensions_fit(d.dimensions()) => {
                 let (w, h) = d.dimensions();
-                let bytes = decoder_frame_bytes((w, h))?;
+                let bytes = decoder_frame_bytes((w, h)).ok_or(BgImageError::TooLarge)?;
                 let mut limits = image::Limits::default();
                 limits.max_image_width = Some(w);
                 limits.max_image_height = Some(h);
                 // Previous canvas, decoded subframe, and composited output.
-                limits.max_alloc = Some(bytes.checked_mul(3)?);
+                limits.max_alloc = Some(bytes.checked_mul(3).ok_or(BgImageError::TooLarge)?);
                 if let Err(e) = d.set_limits(limits) {
                     log::warn!("background-image gif {}: {e}", pb.display());
-                    return None;
+                    return Err(classify_image_error(&e));
                 }
                 (d.into_frames(), bytes)
             }
             Ok(d) => {
                 let (w, h) = d.dimensions();
                 log::warn!("background-image: animation canvas {w}x{h} exceeds resource limits");
-                return None;
+                return Err(BgImageError::TooLarge);
             }
             Err(e) => {
                 log::warn!("background-image gif {}: {e}", pb.display());
-                return None;
+                return Err(classify_image_error(&e));
             }
         },
         Some(ImageFormat::WebP) => match background_webp_decoder(inner) {
             Ok(d) if d.has_animation() && decoder_dimensions_fit(d.dimensions()) => {
-                let bytes = decoder_frame_bytes(d.dimensions())?;
+                let bytes = decoder_frame_bytes(d.dimensions()).ok_or(BgImageError::TooLarge)?;
                 (d.into_frames(), bytes)
             }
             Ok(d) if d.has_animation() => {
                 let (w, h) = d.dimensions();
                 log::warn!("background-image: animation canvas {w}x{h} exceeds resource limits");
-                return None;
+                return Err(BgImageError::TooLarge);
             }
             Ok(_) => return single_frame(path),
             Err(e) => {
                 log::warn!("background-image webp {}: {e}", pb.display());
-                return None;
+                return Err(classify_image_error(&e));
             }
         },
         Some(ImageFormat::Png) => match background_png_decoder(inner) {
             Ok(mut d) if decoder_dimensions_fit(d.dimensions()) => {
-                let bytes = decoder_frame_bytes(d.dimensions())?;
+                let bytes = decoder_frame_bytes(d.dimensions()).ok_or(BgImageError::TooLarge)?;
                 // Two canvases, a potentially 16-bit raw frame, and RGBA conversion.
                 let mut scratch = image::Limits::default();
-                scratch.max_alloc = Some(bytes.checked_mul(5)?);
-                d.set_limits(scratch).ok()?;
+                scratch.max_alloc = Some(bytes.checked_mul(5).ok_or(BgImageError::TooLarge)?);
+                d.set_limits(scratch)
+                    .map_err(|e| classify_image_error(&e))?;
                 match d.is_apng() {
                     Ok(true) => match d.apng() {
                         Ok(a) => (a.into_frames(), bytes),
                         Err(e) => {
                             log::warn!("background-image apng {}: {e}", pb.display());
-                            return None;
+                            return Err(classify_image_error(&e));
                         }
                     },
                     // Plain (non-animated) PNG → still.
@@ -461,7 +501,7 @@ pub fn decode_bg_image_frames(path: &str) -> Option<Vec<BgFrame>> {
             Ok(d) => {
                 let (w, h) = d.dimensions();
                 log::warn!("background-image: animation canvas {w}x{h} exceeds resource limits");
-                return None;
+                return Err(BgImageError::TooLarge);
             }
             Err(_) => return single_frame(path),
         },
@@ -537,12 +577,41 @@ pub fn decode_bg_image_frames(path: &str) -> Option<Vec<BgFrame>> {
     if out.is_empty() {
         // Do not retry a GIF through a decoder with different frame limits.
         if format == Some(ImageFormat::Gif) {
-            return None;
+            return Err(BgImageError::DecodeFailed);
         }
         // Animated path yielded nothing usable — last-ditch single decode.
         return single_frame(path);
     }
-    Some(out)
+    Ok(out)
+}
+
+/// Decode a background image into ONE-OR-MORE frames. Animated GIF / APNG /
+/// animated WebP yield every frame (bounded by `MAX_BG_ANIM_BYTES` +
+/// `MAX_BG_FRAMES`, truncating gracefully on exceedance); a still image, or a
+/// non-animated GIF/PNG/WebP, yields exactly
+/// one frame (`gap_ms = 0`). Returns `None` on any I/O/format/decode error
+/// (with a `log::warn`), matching [`decode_bg_image`]. Frames decode once here;
+/// the render loop only swaps the already-decoded RGBA per the playback clock.
+pub fn decode_bg_image_frames(path: &str) -> Option<Vec<BgFrame>> {
+    decode_bg_image_frames_result(path).ok()
+}
+
+/// Decode a background image with optional blur, returning a typed failure
+/// reason so UI settings can surface actionable feedback.
+pub fn decode_bg_image_frames_with_blur_result(
+    path: &str,
+    blur_radius: u32,
+) -> Result<Vec<BgFrame>, BgImageError> {
+    let mut frames = decode_bg_image_frames_result(path)?;
+    if blur_radius > 0 {
+        for f in &mut frames {
+            if !box_blur(&mut f.image, blur_radius) {
+                log::warn!("background-image: insufficient memory budget for blur scratch");
+                return Err(BgImageError::TooLarge);
+            }
+        }
+    }
+    Ok(frames)
 }
 
 /// [`decode_bg_image_frames`] + the configured `background-blur` applied to
@@ -550,16 +619,7 @@ pub fn decode_bg_image_frames(path: &str) -> Option<Vec<BgFrame>> {
 /// per-frame shader). Blur is bounded work per frame; the frame-count cap above
 /// keeps the total bounded.
 pub fn decode_bg_image_frames_with_blur(path: &str, blur_radius: u32) -> Option<Vec<BgFrame>> {
-    let mut frames = decode_bg_image_frames(path)?;
-    if blur_radius > 0 {
-        for f in &mut frames {
-            if !box_blur(&mut f.image, blur_radius) {
-                log::warn!("background-image: insufficient memory budget for blur scratch");
-                return None;
-            }
-        }
-    }
-    Some(frames)
+    decode_bg_image_frames_with_blur_result(path, blur_radius).ok()
 }
 
 fn validate_webp_headers<R: std::io::Read + std::io::Seek>(reader: &mut R) -> std::io::Result<()> {
@@ -1267,5 +1327,32 @@ mod tests {
             "decode_bg_image must reject width {w} (cap {MAX_BG_IMAGE_DIM})"
         );
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn typed_errors_classify_missing_unsupported_and_oversized() {
+        assert_eq!(
+            decode_bg_image_frames_with_blur_result("/nonexistent/kettle-missing.png", 0)
+                .unwrap_err(),
+            BgImageError::NotFound
+        );
+        let dir = tempfile::tempdir().expect("temp dir");
+        let txt = dir.path().join("notes.txt");
+        std::fs::write(&txt, b"plain text, not an image").expect("write text");
+        assert_eq!(
+            decode_bg_image_frames_with_blur_result(txt.to_str().unwrap(), 0).unwrap_err(),
+            BgImageError::UnsupportedFormat
+        );
+        let bad_png = dir.path().join("corrupt.png");
+        std::fs::write(&bad_png, b"\x89PNG\r\n\x1a\nnot-a-valid-png").expect("write bad png");
+        assert_eq!(
+            decode_bg_image_frames_with_blur_result(bad_png.to_str().unwrap(), 0).unwrap_err(),
+            BgImageError::DecodeFailed
+        );
+        let win_tilde = "~\\kettle-nonexistent-win-tilde-check.png";
+        assert_eq!(
+            resolve_bg_path(win_tilde).unwrap_err(),
+            BgImageError::NotFound
+        );
     }
 }
