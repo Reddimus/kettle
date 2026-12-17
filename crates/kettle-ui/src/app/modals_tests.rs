@@ -1338,12 +1338,16 @@ type SpawnedPane = (
 );
 
 /// A real PTY running `argv`, or `None` (with a note) where none can open.
+/// `HISTFILE` is empty so bash keeps no history: its `exec` builtin rewrites
+/// the developer's own `~/.bash_history` before it execs, and on a loaded
+/// disk that write can outlast `wait_for_pane`.
 #[cfg(unix)]
 fn spawn_lone_pane(argv: &[String]) -> Option<SpawnedPane> {
     let (tx, rx) = crossbeam_channel::unbounded();
-    match kettle_core::Terminal::new(
+    match kettle_core::Terminal::new_with_env_and_output(
         argv,
         None,
+        0,
         0,
         80,
         24,
@@ -1352,8 +1356,14 @@ fn spawn_lone_pane(argv: &[String]) -> Option<SpawnedPane> {
         false,
         Default::default(),
         None,
+        "",
+        "",
+        &[("HISTFILE".to_string(), String::new())],
+        false,
+        false,
         tx,
         std::sync::Arc::new(|| {}),
+        None,
     ) {
         Ok(terminal) => Some((terminal, rx)),
         Err(error) => {
