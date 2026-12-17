@@ -7,6 +7,8 @@ condensed to user-visible changes; for the full original notes, run
 
 ## [Unreleased]
 
+## [6.2.0] — 2026-12-16
+
 ### Added
 
 - Windows 11 x64 support returns with a [per-user ZIP installer](docs/INSTALL.md#windows-11-x64),
