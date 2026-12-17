@@ -2301,6 +2301,35 @@ mod activation_cli_tests {
         }
     }
 
+    /// A launch built the way `xdg-terminal-exec` builds one from the desktop
+    /// entry's `X-TerminalArg*` keys sets the title and directory and passes
+    /// the command's own flags through.
+    #[test]
+    fn desktop_entry_terminal_args_parse() {
+        let entry = include_str!("../../../packaging/linux/kettle.desktop");
+        let arg = |key: &str| {
+            entry
+                .lines()
+                .find_map(|line| line.strip_prefix(key)?.strip_prefix('='))
+                .unwrap_or_else(|| panic!("{key} is missing"))
+        };
+        let title = format!("{}Logs", arg("X-TerminalArgTitle"));
+        let dir = format!("{}/tmp", arg("X-TerminalArgDir"));
+        let argv = [
+            "kettle",
+            &title,
+            &dir,
+            arg("X-TerminalArgExec"),
+            "htop",
+            "-d",
+            "5",
+        ];
+        let cli = Cli::try_parse_from(argv).unwrap();
+        assert_eq!(cli.title.as_deref(), Some("Logs"));
+        assert_eq!(cli.working_directory, Some("/tmp".into()));
+        assert_eq!(cli.exec, ["htop", "-d", "5"]);
+    }
+
     #[test]
     fn new_process_escape_hatch_parses() {
         let cli = Cli::try_parse_from(["kettle", "--new-process"]).unwrap();

@@ -31,6 +31,10 @@ condensed to user-visible changes; for the full original notes, run
   live two-cell focused/unfocused cursor preview pill and lets the terminal
   cursor behind Settings update shape, blink, and unfocused style live as you
   adjust cursor preferences.
+- [Open Kettle with Ctrl+Alt+T](docs/INSTALL.md#open-kettle-with-ctrlaltt).
+  The Linux desktop entry now tells `xdg-terminal-exec` how to pass a
+  command, title and directory, so Ubuntu 25.04 and later can use Kettle as
+  the default terminal.
 
 ### Changed
 

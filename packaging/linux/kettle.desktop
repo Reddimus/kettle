@@ -13,5 +13,8 @@ Categories=System;TerminalEmulator;
 Keywords=shell;prompt;command;terminal;tty;console;gpu;tabs;splits;
 Keywords[es]=shell;indicador;comando;terminal;tty;consola;gpu;pestañas;divisiones;paneles;
 MimeType=application/x-terminal-emulator;
+X-TerminalArgExec=-e
+X-TerminalArgTitle=--title=
+X-TerminalArgDir=--working-directory=
 StartupNotify=true
 StartupWMClass=kettle
