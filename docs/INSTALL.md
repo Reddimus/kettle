@@ -176,6 +176,25 @@ the script in that folder with `-Uninstall`.
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Programs\kettle\install.ps1" -Uninstall
 ```
 
+## Open Kettle with Ctrl+Alt+T
+
+On Ubuntu 25.04 and later, Ctrl+Alt+T opens the terminal that
+[`xdg-terminal-exec`](https://github.com/Vladimir-csp/xdg-terminal-exec)
+picks. Put Kettle first in your list:
+
+```sh
+echo kettle.desktop > ~/.config/xdg-terminals.list
+```
+
+This replaces the list. If `~/.config/ubuntu-xdg-terminals.list` exists, it
+takes priority, so put `kettle.desktop` on its first line instead. Apps that
+open commands in your default terminal then use Kettle too.
+
+On other Linux desktops, add a custom keyboard shortcut that runs `kettle`.
+On Windows, open the Kettle Start menu shortcut's file location, then set
+**Properties → Shortcut key**. Pressing `T` there gives Ctrl+Alt+T. If Kettle
+is already running, the shortcut opens a new window.
+
 ## Package managers and Nix
 
 Each release includes a `PKGBUILD` and a Homebrew formula. This snapshot has
