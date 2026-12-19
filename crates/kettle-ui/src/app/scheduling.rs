@@ -663,13 +663,15 @@ impl App {
                 DpiResizeAction::Defer => {}
             }
         }
+        let motion_allowed = self.motion_allowed();
         let (completion_hide_due, completion_hide_wait) = ws
             .mux
             .active_focus()
             .and_then(|pane_id| ws.mux.panes.get(&pane_id))
             .map(|pane| pane.term.poll_completion_hide(now))
             .unwrap_or((false, None));
-        let (bell_redraw, bell_wait) = poll_bell_flash(ws, now, render_hidden);
+        let (bell_redraw, bell_wait) =
+            poll_bell_flash_for_window(ws, now, render_hidden, motion_allowed);
         let update_toast_wait = self.tick_update_toast(ws, now);
         let notification_toast_wait = self.tick_notification_toast(ws, now);
         let osc52_notice_wait = poll_osc52_copy_notices(ws, now, render_hidden);
@@ -879,6 +881,9 @@ impl App {
         let term_anim_finished = std::mem::replace(&mut ws.term_animation_active, term_anim)
             && !term_anim
             && !render_hidden;
+        if term_anim_due || term_anim_finished {
+            ws.reuse_pane_snapshots_once = false;
+        }
         if let Some(renderer) = ws.renderer.as_mut() {
             self.sync_background_motion(renderer, now);
         }
@@ -895,13 +900,14 @@ impl App {
         } else {
             bg_anim_interval_raw
         };
-        let bg_retry_at = (!render_hidden)
-            .then(|| {
-                ws.renderer
-                    .as_ref()
-                    .and_then(|r| r.background_retry_deadline())
-            })
-            .flatten();
+        let bg_retry_at =
+            (!render_hidden && !ws.frame_recovery.has_pending() && ws.dpi_resize.render_allowed())
+                .then(|| {
+                    ws.renderer
+                        .as_ref()
+                        .and_then(|r| r.background_retry_deadline())
+                })
+                .flatten();
         let bg_retry_due = bg_retry_at.is_some_and(|deadline| now >= deadline);
         // Edge-trigger the bg redraw. Request it ONLY when the displayed frame
         // index changes, since requesting it on every `about_to_wait` makes
@@ -960,12 +966,16 @@ impl App {
                 .unwrap_or(true);
         let echo_settle = poll_echo_settle(ws, now);
         let echo_settle_due = echo_settle == crate::typed_echo::SettlePoll::Request;
-        let motion_allowed = self.motion_allowed();
         let scrollbar_ease_before = ws.scrollbar_ease.len();
         if render_hidden {
             ws.scrollbar_ease.clear();
         } else {
-            self.sync_scrollbar_ease(ws, now);
+            if !cached_menu_snapshots {
+                sync_scrollbar_ease_with(ws, self.cfg.scrollbar, motion_allowed, now);
+            }
+            if !motion_allowed {
+                ws.scrollbar_ease.clear();
+            }
         }
         ws.scrollbar_ease.retain(|_, ease| {
             now.saturating_duration_since(ease.started)
@@ -995,19 +1005,13 @@ impl App {
 
         ws.prompt_jump_highlights
             .retain(|pane_id, _| ws.mux.panes.contains_key(pane_id));
-        let visible_panes: Vec<u64> = ws
-            .mux
-            .leaves(ws.mux.active, (0.0, 0.0, 1.0, 1.0))
-            .into_iter()
-            .map(|(id, _)| id)
-            .collect();
+        let mux = &ws.mux;
         let prompt_highlight_drawable = |pane_id: u64| -> bool {
-            visible_panes.contains(&pane_id)
-                && ws.mux.panes.get(&pane_id).is_some_and(|pane| {
-                    pane.term
-                        .term
-                        .try_lock()
-                        .is_ok_and(|term| !term.mode().contains(kettle_core::TermMode::ALT_SCREEN))
+            pane_visible_in_active_tab(mux, pane_id)
+                && mux.panes.get(&pane_id).is_some_and(|pane| {
+                    pane.term.term.try_lock().map_or(true, |term| {
+                        !term.mode().contains(kettle_core::TermMode::ALT_SCREEN)
+                    })
                 })
         };
         let mut prompt_highlight_finished = false;
@@ -1027,12 +1031,20 @@ impl App {
             }
             keep
         });
-        let prompt_highlight_anim = !render_hidden
-            && motion_allowed
-            && ws
-                .prompt_jump_highlights
-                .iter()
-                .any(|(&pane_id, h)| !h.reduce_motion && prompt_highlight_drawable(pane_id));
+        let prompt_anim_wait = (!render_hidden && motion_allowed)
+            .then(|| {
+                ws.prompt_jump_highlights
+                    .iter()
+                    .filter(|&(&pane_id, h)| !h.reduce_motion && prompt_highlight_drawable(pane_id))
+                    .map(|(_, h)| {
+                        crate::window_state::PROMPT_JUMP_HIGHLIGHT_DURATION
+                            .saturating_sub(now.saturating_duration_since(h.started))
+                            .max(std::time::Duration::from_millis(1))
+                    })
+                    .min()
+            })
+            .flatten();
+        let prompt_highlight_anim = prompt_anim_wait.is_some();
         let prompt_static_wait = (!render_hidden)
             .then(|| {
                 ws.prompt_jump_highlights
@@ -1083,8 +1095,29 @@ impl App {
                 || prompt_highlight_finished
                 || prompt_highlight_snapped
                 || scrollbar_ease_finished);
-        let (micro_anim_due, micro_anim_wait) =
+        let (micro_anim_due, mut micro_anim_wait) =
             terminal_animation_tick(micro_anim_active, now, &mut ws.micro_animation_tick_at);
+        if let Some(tick) = micro_anim_wait.as_mut() {
+            if settings_toggle_active {
+                for &(_, _, started) in ws.settings_toggle_anims.values() {
+                    let remaining = crate::window_state::SETTINGS_TOGGLE_ANIM_DURATION
+                        .saturating_sub(now.saturating_duration_since(started))
+                        .max(std::time::Duration::from_millis(1));
+                    *tick = (*tick).min(remaining);
+                }
+            }
+            if scrollbar_ease_active {
+                for ease in ws.scrollbar_ease.values() {
+                    let remaining = crate::window_state::SCROLLBAR_EASE_DURATION
+                        .saturating_sub(now.saturating_duration_since(ease.started))
+                        .max(std::time::Duration::from_millis(1));
+                    *tick = (*tick).min(remaining);
+                }
+            }
+            if let Some(remaining) = prompt_anim_wait {
+                *tick = (*tick).min(remaining);
+            }
+        }
         // At an edge that hides the cursor, a quiet window with nothing else
         // to draw hands its blink to the window server (macOS). The blink
         // redraw requested below becomes the hand-off frame.
@@ -1218,6 +1251,21 @@ impl App {
             wait = Some(wait.map_or(next, |current| current.min(next)));
         }
         if let Some(deadline) = bg_retry_at {
+            let next = if bg_retry_due {
+                SEARCH_WORK_REPOLL
+            } else {
+                deadline
+                    .saturating_duration_since(now)
+                    .max(std::time::Duration::from_millis(1))
+            };
+            wait = Some(wait.map_or(next, |current| current.min(next)));
+        }
+        if self.cfg.reduce_motion == kettle_config::ReduceMotion::Auto
+            && let Some(deadline) = self
+                .system_motion
+                .get()
+                .and_then(|motion| motion.pending_until(now))
+        {
             let next = deadline
                 .saturating_duration_since(now)
                 .max(std::time::Duration::from_millis(1));
@@ -1374,14 +1422,58 @@ impl App {
     }
 }
 
+pub(super) fn tab_any_pane(tab: &crate::mux::Tab, mut predicate: impl FnMut(u64) -> bool) -> bool {
+    fn walk(node: &crate::mux::Node, predicate: &mut impl FnMut(u64) -> bool) -> bool {
+        match node {
+            crate::mux::Node::Leaf(id) => predicate(*id),
+            crate::mux::Node::Split { a, b, .. } => walk(a, predicate) || walk(b, predicate),
+        }
+    }
+    if tab.zoomed {
+        predicate(tab.focus)
+    } else {
+        walk(&tab.root, &mut predicate)
+    }
+}
+
+pub(super) fn pane_visible_in_active_tab(mux: &Mux, pane_id: u64) -> bool {
+    mux.tabs.get(mux.active).is_some_and(|tab| {
+        if tab.zoomed {
+            tab.focus == pane_id
+        } else {
+            tab.root.contains(pane_id)
+        }
+    })
+}
+
 pub(super) fn visible_terminal_animation(mux: &Mux) -> bool {
-    mux.leaves(mux.active, (0.0, 0.0, 1.0, 1.0))
-        .into_iter()
-        .any(|(id, _)| {
+    mux.tabs.get(mux.active).is_some_and(|tab| {
+        tab_any_pane(tab, |id| {
             mux.panes
                 .get(&id)
                 .is_some_and(|pane| pane.term.has_running_animation())
         })
+    })
+}
+
+fn poll_bell_flash_for_window(
+    ws: &mut WindowState,
+    now: std::time::Instant,
+    render_hidden: bool,
+    motion_allowed: bool,
+) -> (bool, Option<std::time::Duration>) {
+    if !motion_allowed {
+        let was_flashing = !ws.bell_flashes.is_empty();
+        ws.bell_flashes.clear();
+        ws.bell_flash_tick_at = None;
+        return (was_flashing && !render_hidden, None);
+    }
+    if !ws.bell_flashes.is_empty() {
+        let mux = &ws.mux;
+        ws.bell_flashes
+            .retain(|&id, _| pane_visible_in_active_tab(mux, id));
+    }
+    poll_bell_flash(ws, now, render_hidden)
 }
 
 pub(super) fn poll_bell_flash(

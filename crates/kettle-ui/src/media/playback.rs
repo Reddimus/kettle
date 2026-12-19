@@ -207,6 +207,7 @@ impl LanePlayback {
             play_feedback: None,
         };
         playback.reopen(session, start_ms, play, now);
+        playback.flash_play(now);
         playback
     }
 
@@ -235,7 +236,14 @@ impl LanePlayback {
         self.ended = false;
         self.failure = None;
         self.touched = now;
-        self.play_feedback = play.then(|| (Button::Play, now + PLAY_FEEDBACK_DURATION));
+        self.play_feedback = None;
+    }
+
+    /// Arm the brief center Play indicator when playback is actively running.
+    pub(crate) fn flash_play(&mut self, now: Instant) {
+        if self.wants_play {
+            self.play_feedback = Some((Button::Play, now + PLAY_FEEDBACK_DURATION));
+        }
     }
 
     pub(crate) fn play_feedback_kind(&self, now: Instant) -> Option<Button> {
@@ -383,7 +391,7 @@ impl LanePlayback {
                 if !self.hidden {
                     session.play();
                     self.wants_play = true;
-                    self.play_feedback = Some((Button::Play, now + PLAY_FEEDBACK_DURATION));
+                    self.flash_play(now);
                 }
                 Toggled::Done
             }
@@ -1048,5 +1056,18 @@ mod tests {
             playback.play_feedback_kind(paused_at + PLAY_FEEDBACK_DURATION),
             None
         );
+        // Reopening for a seek or silent-decoder fallback does not flash; only
+        // explicit resume flashes, and only while playing.
+        let reopened_at = paused_at + PLAY_FEEDBACK_DURATION + std::time::Duration::from_millis(10);
+        let (session, _) = stand();
+        playback.reopen(session, 4000, true, reopened_at);
+        assert_eq!(playback.play_feedback_kind(reopened_at), None);
+        assert_eq!(playback.poll_play_feedback(reopened_at), (false, None));
+        playback.flash_play(reopened_at);
+        assert_eq!(playback.play_feedback_kind(reopened_at), Some(Button::Play));
+        let (session, _) = stand();
+        playback.reopen(session, 5000, false, reopened_at);
+        playback.flash_play(reopened_at);
+        assert_eq!(playback.play_feedback_kind(reopened_at), None);
     }
 }

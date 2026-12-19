@@ -730,7 +730,9 @@ impl App {
                 // layout keep the tab dot and titlebar glyph as their cue.
                 let now = std::time::Instant::now();
                 for id in &bell_panes {
-                    ws.bell_flashes.insert(*id, now);
+                    if pane_visible_in_active_tab(&ws.mux, *id) {
+                        ws.bell_flashes.insert(*id, now);
+                    }
                 }
             }
             if self.cfg.bell.attention()

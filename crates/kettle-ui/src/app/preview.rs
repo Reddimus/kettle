@@ -497,7 +497,7 @@ impl App {
             }
             return self.lanes_changed(ws, false);
         }
-        let at_ms = match playback {
+        let (at_ms, resumed) = match playback {
             Some(playback) => match playback.toggle(now) {
                 crate::media::PlaybackToggled::Done => {
                     if let Some(panel) = ws.preview_panels.get_mut(&pane) {
@@ -505,11 +505,18 @@ impl App {
                     }
                     return self.lanes_changed(ws, false);
                 }
-                crate::media::PlaybackToggled::Open { at_ms } => at_ms,
+                crate::media::PlaybackToggled::Open { at_ms } => (at_ms, true),
             },
-            None => 0,
+            None => (0, false),
         };
         self.open_lane_playback(ws, pane, at_ms, true);
+        if resumed
+            && let Some(playback) = ws.lane_playbacks.get_mut(&pane).filter(|playback| {
+                current.is_some_and(|(item, generation)| playback.serves(item, generation))
+            })
+        {
+            playback.flash_play(std::time::Instant::now());
+        }
     }
 
     /// The lane's sound button, M while it holds the keyboard, and
@@ -1043,7 +1050,7 @@ impl App {
         ws: &mut WindowState,
         now: std::time::Instant,
     ) -> Option<std::time::Duration> {
-        if ws.lane_previews.is_empty() && !self.cfg.video_preview_hover {
+        if ws.lane_previews.is_empty() {
             ws.lane_hover = None;
             return None;
         }
@@ -1059,8 +1066,16 @@ impl App {
         for pane in stale {
             self.end_lane_preview(ws, pane);
         }
+        if ws.lane_previews.is_empty() {
+            ws.lane_hover = None;
+            return None;
+        }
         let hidden = window_is_render_hidden(ws);
-        let hovered = self.hovered_lane_picture(ws);
+        let hovered = if hidden {
+            None
+        } else {
+            self.hovered_lane_picture(ws)
+        };
         let at = ws.native_pointer.map(|pointer| (pointer.x, pointer.y));
         ws.lane_hover = next_hover(ws.lane_hover, hovered, at, now);
         let motion = self.cfg.video_preview_hover && self.motion_allowed();
@@ -1078,8 +1093,10 @@ impl App {
         };
         let mut wake: Option<std::time::Instant> = None;
         let mut redraw = false;
+        let mut a11y_changed = false;
         let mut late = Vec::new();
         for (&pane, preview) in &mut ws.lane_previews {
+            let was_active = preview.active();
             let tick = preview.tick(
                 now,
                 crate::media::PreviewSeen {
@@ -1089,6 +1106,7 @@ impl App {
                 },
             );
             redraw |= tick.redraw;
+            a11y_changed |= preview.active() != was_active;
             if tick.timed_out {
                 late.push(pane);
             }
@@ -1105,6 +1123,7 @@ impl App {
                     crate::window_state::LaneNotice::PreviewTimedOut,
                 );
                 redraw = true;
+                a11y_changed = true;
             }
         }
         // A rest long enough loops the frames a preview the user started
@@ -1128,16 +1147,20 @@ impl App {
                 {
                     wake = earliest(wake, preview.wake());
                     redraw = true;
+                    a11y_changed = true;
                 }
             } else {
                 wake = earliest(wake, Some(due));
             }
         }
-        if redraw {
+        if a11y_changed {
             ws.accessibility_pending = true;
-            if let Some(window) = &ws.window {
-                window.request_redraw();
-            }
+        }
+        if redraw
+            && !hidden
+            && let Some(window) = &ws.window
+        {
+            window.request_redraw();
         }
         wake.map(|at| {
             at.saturating_duration_since(now)
@@ -3117,6 +3140,7 @@ impl App {
         lane.play_feedback = match ws
             .lane_playbacks
             .get(&pane)
+            .filter(|playback| !previewing && playback.serves(item.id, item.generation))
             .and_then(|playback| playback.play_feedback_kind(now))
         {
             Some(crate::media::PlaybackButton::Play) => Some(kettle_render::MediaLanePlay::Play),

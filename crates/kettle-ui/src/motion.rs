@@ -121,7 +121,7 @@ pub(crate) struct SystemMotion {
     /// GNOME's `enable-animations` read with `gsettings`, once neither
     /// portal watch has an answer.
     #[cfg(target_os = "linux")]
-    local: std::sync::OnceLock<gnome_local::LocalWatch>,
+    local: std::sync::Mutex<Option<gnome_local::LocalWatch>>,
     #[cfg(target_os = "linux")]
     wake: kettle_core::Waker,
 }
@@ -143,7 +143,7 @@ impl SystemMotion {
                     "icon-theme",
                 ),
                 animations: std::sync::OnceLock::new(),
-                local: std::sync::OnceLock::new(),
+                local: std::sync::Mutex::new(None),
                 wake,
             }
         }
@@ -160,33 +160,73 @@ impl SystemMotion {
     /// that does not wait for GNOME's answer.
     pub(crate) fn prepare(&self) {
         #[cfg(target_os = "linux")]
-        if matches!(
-            self.watch.reading(),
-            Reading::Unavailable | Reading::Value(0)
-        ) && self.animations().reading() == Reading::Unavailable
         {
-            self.local();
+            let portal = self.watch.reading();
+            if matches!(portal, Reading::Unavailable | Reading::Value(0)) {
+                match self.animations().reading() {
+                    Reading::Unavailable => {
+                        let _ = self.local_reading();
+                    }
+                    Reading::Value(_) => self.drop_local(),
+                    Reading::Pending => {}
+                }
+            } else if matches!(portal, Reading::Value(value) if value != 0) {
+                self.drop_local();
+            }
         }
+    }
+
+    /// Deadline when a pending system-motion read stops waiting without a wake.
+    pub(crate) fn pending_until(&self, now: std::time::Instant) -> Option<std::time::Instant> {
+        #[cfg(target_os = "linux")]
+        {
+            self.local
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_ref()
+                .and_then(|local| local.pending_until(now))
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = now;
+            None
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn drop_local(&self) {
+        let removed = self
+            .local
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        drop(removed);
     }
 
     /// GNOME's own switch, read only in a GNOME session, with the first
     /// `gsettings` on `PATH` that starts, which the reader's thread looks
     /// for.
     #[cfg(target_os = "linux")]
-    fn local(&self) -> &gnome_local::LocalWatch {
-        self.local.get_or_init(|| {
-            if !gnome_local::gnome_like(std::env::var_os("XDG_CURRENT_DESKTOP").as_deref()) {
-                return gnome_local::LocalWatch::unavailable();
-            }
-            let path = std::env::var_os("PATH");
-            gnome_local::LocalWatch::start(
-                move || {
-                    gnome_local::gsettings_candidates(path.as_deref())
-                        .map(|file| file.map(gnome_local::gsettings_get))
-                },
-                self.wake.clone(),
-            )
-        })
+    fn local_reading(&self) -> Reading<bool> {
+        let mut local = self
+            .local
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        local
+            .get_or_insert_with(|| {
+                if !gnome_local::gnome_like(std::env::var_os("XDG_CURRENT_DESKTOP").as_deref()) {
+                    return gnome_local::LocalWatch::unavailable();
+                }
+                let path = std::env::var_os("PATH");
+                gnome_local::LocalWatch::start(
+                    move || {
+                        gnome_local::gsettings_candidates(path.as_deref())
+                            .map(|file| file.map(gnome_local::gsettings_get))
+                    },
+                    self.wake.clone(),
+                )
+            })
+            .reading()
     }
 
     #[cfg(target_os = "linux")]
@@ -239,7 +279,7 @@ impl SystemMotion {
             Preference::linux(
                 self.watch.reading(),
                 || self.animations().reading(),
-                || self.local().reading(),
+                || self.local_reading(),
             )
             .allows()
         }
@@ -355,5 +395,29 @@ mod tests {
         assert!(allowed(kettle_config::ReduceMotion::Off, || panic!(
             "queried"
         )));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn local_watch_pending_until_clears_past_deadline_or_when_unavailable() {
+        use std::time::{Duration, Instant};
+        let before = Instant::now();
+        std::thread::sleep(Duration::from_millis(1));
+        assert_eq!(
+            gnome_local::LocalWatch::unavailable().pending_until(before),
+            None
+        );
+        let now = Instant::now();
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let watch = gnome_local::LocalWatch::start(
+            move || {
+                let _ = held.recv_timeout(Duration::from_secs(10));
+                None::<std::process::Command>
+            },
+            std::sync::Arc::new(|| {}),
+        );
+        let deadline = watch.pending_until(now).expect("pending deadline");
+        assert_eq!(watch.pending_until(deadline), None);
+        let _ = release.send(());
     }
 }
