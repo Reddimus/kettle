@@ -80,10 +80,15 @@ impl IncrRead {
 			return Ok(true);
 		}
 		if !self.mismatch {
-			if self.bounds.is_some() {
-				self.data
-					.try_reserve_exact(value.len())
-					.map_err(|_| Error::unknown("clipboard allocation failed"))?;
+			if let Some((max_bytes, _)) = self.bounds {
+				let needed = self.data.len() + value.len();
+				if needed > self.data.capacity() {
+					let target =
+						self.data.capacity().max(8192).saturating_mul(2).max(needed).min(max_bytes);
+					self.data
+						.try_reserve_exact(target - self.data.len())
+						.map_err(|_| Error::unknown("clipboard allocation failed"))?;
+				}
 			}
 			self.data.extend(value);
 		}

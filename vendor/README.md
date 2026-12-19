@@ -212,15 +212,12 @@ date. Recheck that before upgrading a crate or dropping a patch.
     host reload changes only terminals created afterwards.
 
   Upstream `master` still had all seven of these bugs on 2026-10-16.
-  Three more from the 5.7.0 audit, not yet checked against upstream:
+  Two more from the 5.7.0 audit, not yet checked against upstream:
   - Growing the grid keeps `history_origin` when the synthetic padding it
     scrolls in is not history.
   - The terminfo capability values the terminal reports for XTGETTCAP carry
     a real ESC byte where they start with one, so a decoded `Smulx` enables
     undercurl.
-  - DECSTR (soft reset) resets SGR, insert, origin and application modes,
-    character sets and the saved cursor, and restores cursor visibility and
-    autowrap, keeping contents, history, title and the cursor's position.
 
   Five more from an esctest2 run on 5.7.0 (2026-10-30), each matching
   xterm's `CursorUp`, `CursorDown`, `CursorSave`, DECALN and mode 1048 code:
@@ -847,8 +844,10 @@ replacement for Kettle's `set_ltr_override` and `fallback_coverage` changes.
   handlers mark covered cells refused without allocating), and skips formatting
   in `unhandled()` when debug logging is disabled while capping formatted log
   output to 256 bytes. OSC 8 also refuses an address when the parser reports
-  an ignored C0 byte in its parameters. Other OSC commands still receive the
-  filtered bytes.
+  an ignored C0 byte in its parameters, and joins `;`-separated address chunks
+  as bytes so any non-UTF-8 address takes the same refused-cell path instead of
+  collapsing an invalid chunk to an empty string (`11cd928f9`). Other OSC
+  commands still receive the filtered bytes.
 - Upstream status, checked 2026-09-30: crates.io's newest `vte` is still
   0.15.0, published 2025-02-02. alacritty/vte's `master`, at `abeae765` from
   2026-02-28, has none of the changes above, the OSC log fix included.
@@ -1061,7 +1060,17 @@ them.
   byte, the cap Kettle's Wayland route has, and an image that reaches the
   sentinel is refused; URI lists allow 1 MiB plus one byte. Each acquisition has
   an absolute two-second deadline that correctly typed, nonempty INCR chunks
-  cannot renew.
+  cannot renew. Bounded INCR buffers grow geometrically via `try_reserve_exact`
+  up to `max_bytes` instead of reallocating by the exact chunk length on every
+  segment.
+- Patch: add `get_text_bounded`, `ReadBounds`, and
+  `Error::{LimitExceeded, Timeout}` so text reads enforce a byte ceiling and
+  absolute deadline before collecting clipboard data, enabling
+  `Win32_Globalization` on Windows to size UTF-16 clipboard text with
+  `WideCharToMultiByte` before copying.
+- Patch: rewrite the `wrap_html` header-length expression as the five field
+  lengths plus four ten-digit offsets (the same value) so every `rustfmt`
+  version agrees on its layout.
 - Patch: a pasted PNG is decoded under Kettle's pasted-image limits instead of
   the `image` crate's defaults: 16,384 pixels a side and `max_alloc` of 256 MiB,
   set before the decoder reads the header and charged for the decoded buffer

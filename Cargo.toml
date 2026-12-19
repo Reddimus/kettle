@@ -173,7 +173,7 @@ alacritty_terminal = { path = "vendor/alacritty_terminal-0.26.0" }
 # direction, and a paragraph separator (U+2029, NEL, FS) can end a line's first
 # paragraph early. Upstream dropped the assertion in pop-os/cosmic-text
 # 1e0074c8, which no release carries yet. The local copy also backports the
-# fontdb 0.24 update; `vendor/README.md` records both patches.
+# fontdb 0.24 update, plus LTR-override shaping and fallback cmap caching; see `vendor/README.md`.
 cosmic-text = { path = "vendor/cosmic-text-0.19.0" }
 # portable-pty's ConPTY writer uses a synchronous anonymous-pipe handle.
 # Kettle's bounded priority workers require partial/nonblocking progress so a
@@ -181,10 +181,10 @@ cosmic-text = { path = "vendor/cosmic-text-0.19.0" }
 # replies or pane shutdown. The local extension opts only Kettle's writer into
 # PIPE_NOWAIT while retaining the synchronous handle required by ConPTY.
 portable-pty = { path = "vendor/portable-pty-0.9.0" }
-# vte 0.15.0 has no out-of-band synchronization markers. Kettle needs an
-# unforgeable marker channel inside the existing DEC 2026 byte buffer so
-# extracted graphics controls can replay at their exact wire position without
-# becoming visible before the synchronized update commits.
+# vte 0.15.0 buffers DEC 2026 synchronized updates instead of parsing them as
+# they arrive. The local copy parses updates live, adds terminal query/mode
+# hooks (XTVERSION, DECRQSS, XTGETTCAP, XTMODKEYS, DECSTR, LNM, 2027, 2031),
+# fast ASCII runs, and OSC size bounds; see `vendor/README.md`.
 vte = { path = "vendor/vte-0.15.0" }
 # Match GLES resource binding to the GLSL version emitted by Naga.
 wgpu-hal = { path = "vendor/wgpu-hal-30.0.2" }
