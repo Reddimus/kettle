@@ -27,7 +27,7 @@ Pin the version for a reproducible install:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/Reddimus/kettle/main/scripts/install-online.sh \
-  | KETTLE_VERSION=v6.1.3 sh
+  | KETTLE_VERSION=v6.2.0 sh
 ```
 
 For a custom prefix, use `KETTLE_PREFIX`. The invoking user needs write access:
@@ -242,13 +242,13 @@ recovery. Updating from macOS 3.1.1 requires a manual app replacement once.
 
 ## Verifying a download (SHA-256)
 
-Every release from **v1.3.4** onward ships a `.sha256` sidecar (current latest: v6.1.3)
+Every release from **v1.3.4** onward ships a `.sha256` sidecar (current latest: v6.2.0)
 
 Download the matching archive and sidecar before extracting. For Linux x86_64:
 
 ```sh
-curl -fLO https://github.com/Reddimus/kettle/releases/download/v6.1.3/kettle-linux-x86_64.tar.gz
-curl -fLO https://github.com/Reddimus/kettle/releases/download/v6.1.3/kettle-linux-x86_64.tar.gz.sha256
+curl -fLO https://github.com/Reddimus/kettle/releases/download/v6.2.0/kettle-linux-x86_64.tar.gz
+curl -fLO https://github.com/Reddimus/kettle/releases/download/v6.2.0/kettle-linux-x86_64.tar.gz.sha256
 sha256sum -c kettle-linux-x86_64.tar.gz.sha256
 ```
 
