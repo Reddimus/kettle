@@ -834,6 +834,9 @@ impl App {
     /// copied path or link meets the pane's gate, as a link in its output
     /// would; a file copied in a file manager is on this computer.
     pub(super) fn preview_copied_file(&mut self, ws: &mut WindowState) {
+        if self.ctl_driving {
+            return;
+        }
         let Some(pane) = ws.mux.active_focus() else {
             return;
         };

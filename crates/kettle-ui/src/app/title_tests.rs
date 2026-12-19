@@ -282,12 +282,12 @@ fn remote_generated_title_restores_its_prior_origin_on_exit() {
 #[test]
 fn native_window_title_strips_private_use_glyphs_only() {
     assert_eq!(
-        sanitize_native_window_title("\u{f015} kevim — kettle"),
-        "kevim — kettle"
+        sanitize_native_window_title("\u{f015} alice — kettle"),
+        "alice — kettle"
     );
     assert_eq!(
-        sanitize_native_window_title("\u{f120} SPI-1 — kettle"),
-        "SPI-1 — kettle"
+        sanitize_native_window_title("\u{f120} demo-app — kettle"),
+        "demo-app — kettle"
     );
     assert_eq!(
         sanitize_native_window_title("\u{e795} projects \u{e0b0} kettle"),
@@ -478,14 +478,14 @@ fn pane_title_badges_compose_from_state() {
         true,
         "..ine-server-go",
         false,
-        Some("/home/u/Repos/SPI-1/flight-event-line-server-go"),
+        Some("/home/u/Repos/demo-app/flight-event-line-server-go"),
         Some("/home/u"),
     );
     assert_eq!(parts.prefix, "[RO] [agent] ");
     assert_eq!(parts.title, "flight-event-line-server-go");
     assert_eq!(
         parts.path.as_deref(),
-        Some("~/Repos/SPI-1/flight-event-line-server-go")
+        Some("~/Repos/demo-app/flight-event-line-server-go")
     );
 }
 
@@ -693,7 +693,7 @@ fn a_remote_shells_title_shows_without_losing_the_name_to_come_back_to() {
     // Enter a remote context: the manual name is stashed.
     let ctx = kettle_remote::RemoteContext::Ssh {
         host: "buildbox".into(),
-        user: Some("kevim".into()),
+        user: Some("alice".into()),
         options: kettle_remote::SshOptions::default(),
     };
     apply_remote_title_transition(
@@ -715,9 +715,9 @@ fn a_remote_shells_title_shows_without_losing_the_name_to_come_back_to() {
         &mut placeholder,
         &mut origin,
         &mut before_remote,
-        Some("kevim@buildbox:~/work"),
+        Some("alice@buildbox:~/work"),
     );
-    assert_eq!(title, "kevim@buildbox:~/work", "the remote title shows");
+    assert_eq!(title, "alice@buildbox:~/work", "the remote title shows");
     // ...without disturbing either thing the restore depends on.
     assert_eq!(
         origin,
@@ -787,12 +787,12 @@ fn window_title_formats_and_falls_back() {
     assert_eq!(
         window_title_with_home(
             dflt,
-            "..PI-1/platform",
-            "/home/k/Repos/SPI-1/platform",
+            "..-app/platform",
+            "/home/k/Repos/demo-app/platform",
             Some("/home/k"),
             1
         ),
-        "~/Repos/SPI-1/platform — kettle",
+        "~/Repos/demo-app/platform — kettle",
         "truncated cwd-rendered shell titles recover the full cwd for the OS title"
     );
     // Custom templates can use {tab} and {cwd}.
@@ -804,12 +804,12 @@ fn window_title_formats_and_falls_back() {
     assert_eq!(
         window_title_with_home(
             t,
-            "...PI-1/platform",
-            "/home/k/Repos/SPI-1/platform",
+            "...-app/platform",
+            "/home/k/Repos/demo-app/platform",
             Some("/home/k"),
             2
         ),
-        "[2] ~/Repos/SPI-1/platform (~/Repos/SPI-1/platform)"
+        "[2] ~/Repos/demo-app/platform (~/Repos/demo-app/platform)"
     );
     for title in ["", "kettle"] {
         assert_eq!(

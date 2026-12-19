@@ -26,7 +26,8 @@ use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Instant;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use super::uri_list::{self, UriList};
 use crate::clipboard::{PasteContent, PasteImage, PasteRefusal, PasteWant};
@@ -192,6 +193,7 @@ impl<O: Offered, S: Owned> Channel<O, S> {
 pub(crate) struct Transfer<'a> {
     pub(crate) flush: &'a dyn Fn() -> Result<()>,
     pub(crate) deadline: Instant,
+    pub(crate) cancelled: &'a AtomicBool,
 }
 
 impl Transfer<'_> {
@@ -204,12 +206,19 @@ impl Transfer<'_> {
         mime: &'static str,
         max: usize,
     ) -> Result<Vec<u8>> {
+        if self.cancelled.load(Ordering::Acquire) {
+            return Err(selection_closed());
+        }
         let (mut reader, writer) = UnixStream::pair()?;
         offer.receive(mime, writer.as_fd());
         (self.flush)()?;
         drop(writer);
-        read_bounded(&mut reader, max, self.deadline)
+        read_bounded(&mut reader, max, self.deadline, self.cancelled)
     }
+}
+
+fn selection_closed() -> Error {
+    Error::new(ErrorKind::NotConnected, "selection closed")
 }
 
 fn too_large() -> Error {
@@ -334,29 +343,38 @@ pub(crate) fn paste<O: Offered>(
     PasteContent::Text(Err(arboard::Error::ContentNotAvailable))
 }
 
+const CANCEL_POLL_SLICE: Duration = Duration::from_millis(25);
+
 /// Read to end of file within `max` bytes and `deadline`. A source that
-/// stops writing costs the caller the deadline and no more.
+/// stops writing costs the caller the deadline and no more; setting
+/// `cancelled` ends a waiting read promptly.
 pub(crate) fn read_bounded(
     reader: &mut UnixStream,
     max: usize,
     deadline: Instant,
+    cancelled: &AtomicBool,
 ) -> Result<Vec<u8>> {
     let timed_out = || Error::new(ErrorKind::TimedOut, "selection read timed out");
     let mut bytes = Vec::new();
     let mut chunk = [0u8; 16 * 1024];
     loop {
+        if cancelled.load(Ordering::Acquire) {
+            return Err(selection_closed());
+        }
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
             return Err(timed_out());
         }
         // Wait with poll, not a receive timeout: setting one fails on some
         // systems once the writer has closed, with its data still to read.
+        // Cap each slice so shutdown cancels a stalled read promptly.
         let mut poll = libc::pollfd {
             fd: reader.as_raw_fd(),
             events: libc::POLLIN,
             revents: 0,
         };
-        let wait = i32::try_from(left.as_millis().max(1)).unwrap_or(i32::MAX);
+        let wait_ms = left.min(CANCEL_POLL_SLICE).as_millis().max(1);
+        let wait = i32::try_from(wait_ms).unwrap_or(i32::MAX);
         // SAFETY: one initialized pollfd for a descriptor `reader` keeps open.
         match unsafe { libc::poll(&mut poll, 1, wait) } {
             0 => continue,

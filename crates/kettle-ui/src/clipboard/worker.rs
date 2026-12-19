@@ -1,6 +1,6 @@
 //! One serialized, bounded worker for blocking native selection operations.
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, bounded};
@@ -71,8 +71,10 @@ struct Request {
 
 #[derive(Clone)]
 pub(super) struct TextWorker {
-    requests: Sender<Request>,
+    requests: Arc<Mutex<Option<Sender<Request>>>>,
     primary: PrimaryProbe,
+    #[cfg(any(target_os = "linux", test))]
+    thread: Arc<Mutex<Option<std::thread::JoinHandle<()>>>>,
 }
 
 impl TextWorker {
@@ -81,7 +83,7 @@ impl TextWorker {
     ) -> Result<Self> {
         let (requests, incoming) = bounded::<Request>(1);
         let (ready, initialized) = bounded(1);
-        std::thread::Builder::new()
+        let thread = std::thread::Builder::new()
             .name("kettle-clipboard".into())
             .spawn(move || {
                 let mut provider = match create() {
@@ -136,7 +138,35 @@ impl TextWorker {
         let primary = initialized
             .recv_timeout(READ_TIMEOUT)
             .map_err(|_| arboard::Error::Timeout)??;
-        Ok(Self { requests, primary })
+        #[cfg(not(any(target_os = "linux", test)))]
+        let _ = thread;
+        Ok(Self {
+            requests: Arc::new(Mutex::new(Some(requests))),
+            primary,
+            #[cfg(any(target_os = "linux", test))]
+            thread: Arc::new(Mutex::new(Some(thread))),
+        })
+    }
+
+    /// Close the request channel and wait for the worker thread to exit.
+    /// Used only on Wayland after `Selection::close`; macOS and Windows
+    /// arboard workers stay detached because OS clipboard reads may stall.
+    #[cfg(any(target_os = "linux", test))]
+    pub(super) fn shut_down(&self) {
+        drop(
+            self.requests
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take(),
+        );
+        let thread = self
+            .thread
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(thread) = thread {
+            let _ = thread.join();
+        }
     }
 
     /// Queues `operation` and returns where its reply comes, made into a `T`
@@ -151,7 +181,14 @@ impl TextWorker {
     ) -> Result<(Receiver<T>, Arc<()>)> {
         let (sender, result): (Sender<T>, _) = bounded(1);
         let interest = Arc::new(());
-        self.requests
+        let sender_slot = self
+            .requests
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(requests) = sender_slot.as_ref() else {
+            return Err(arboard::Error::ClipboardNotSupported);
+        };
+        requests
             .try_send(Request {
                 operation,
                 deadline,
@@ -166,6 +203,7 @@ impl TextWorker {
                     arboard::Error::ClipboardNotSupported
                 }
             })?;
+        drop(sender_slot);
         Ok((result, interest))
     }
 
@@ -202,7 +240,11 @@ impl TextWorker {
     /// The requests waiting behind the one being served.
     #[cfg(test)]
     pub(super) fn queued(&self) -> usize {
-        self.requests.len()
+        self.requests
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .map_or(0, Sender::len)
     }
 
     pub(super) fn supports_primary(&self) -> bool {
@@ -290,5 +332,15 @@ fn paste_reply(reply: Result<Reply>) -> PasteContent {
         Ok(Reply::Paste(content)) => content,
         Ok(_) => PasteContent::Text(Err(arboard::Error::ContentNotAvailable)),
         Err(error) => PasteContent::Text(Err(error)),
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl<F> super::Clipboard<F> {
+    /// Stop the Wayland clipboard worker and wait for it to exit.
+    pub(crate) fn shut_down(&mut self) {
+        if let Some(worker) = self.worker.take() {
+            worker.shut_down();
+        }
     }
 }

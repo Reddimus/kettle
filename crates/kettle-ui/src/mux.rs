@@ -3193,6 +3193,7 @@ impl Mux {
         for (i, st) in s.tabs.iter().enumerate() {
             if !st.root.within_split_depth() {
                 log::warn!("session restore: split depth exceeds the session limit");
+                skipped += s.tabs.len() - i;
                 break;
             }
             let Some(tab_leaves) = st
@@ -3203,6 +3204,7 @@ impl Mux {
                     "session restore: stopping at tab {i} — would exceed the \
                      {MAX_RESTORE_PANES}-pane restore cap (session may be corrupt or crafted)"
                 );
+                skipped += s.tabs.len() - i;
                 break;
             };
             // Track every pane id this tab's tree spawns so
@@ -4378,6 +4380,9 @@ impl Mux {
             match root.remove_leaf(focus) {
                 Ok(n) | Err(Some(n)) => {
                     tab.root = n;
+                    if matches!(tab.root, Node::Leaf(_)) && !tab.scaled_zoom_owner {
+                        tab.zoomed = false;
+                    }
                     // Only repair focus when it's no longer a leaf in the
                     // collapsed tree, the same guard `reap_tabs` has. Closing
                     // always removes the focused leaf, so this normally fires;
@@ -4924,6 +4929,9 @@ impl Mux {
                     // `close_focused`.
                     Ok(n) | Err(Some(n)) => {
                         tabs[ti].root = n;
+                        if matches!(tabs[ti].root, Node::Leaf(_)) && !tabs[ti].scaled_zoom_owner {
+                            tabs[ti].zoomed = false;
+                        }
                         if !tabs[ti].root.contains(tabs[ti].focus) {
                             tabs[ti].focus =
                                 neighbor_if_focused.unwrap_or_else(|| tabs[ti].root.first_leaf());

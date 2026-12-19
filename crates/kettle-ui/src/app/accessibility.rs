@@ -831,6 +831,7 @@ impl App {
             settings.footer_note.hash(&mut hasher);
             settings.active_category.hash(&mut hasher);
             settings.focused_row.hash(&mut hasher);
+            settings.scroll_offset.hash(&mut hasher);
             settings.search_query.hash(&mut hasher);
             settings.search_paused.hash(&mut hasher);
             settings.search_focused.hash(&mut hasher);
@@ -898,6 +899,15 @@ impl App {
                 component.to_bits().hash(&mut hasher);
             }
             hash_accessible_menu_rows(&menu.rows, &mut hasher);
+            menu.picker_footer.is_some().hash(&mut hasher);
+            if let Some(footer) = menu.picker_footer.as_ref() {
+                std::mem::discriminant(&footer.follow).hash(&mut hasher);
+                footer.editing.hash(&mut hasher);
+                footer.dark_theme.hash(&mut hasher);
+                footer.light_theme.hash(&mut hasher);
+                footer.fixed_theme.hash(&mut hasher);
+                footer.minimum_contrast.to_bits().hash(&mut hasher);
+            }
         }
         overlay.palette_query.hash(&mut hasher);
         if let Some(status) = palette_profile_accessibility_status(overlay, ws, &self.ui_text) {
@@ -907,8 +917,11 @@ impl App {
         overlay.global_search_query.hash(&mut hasher);
         overlay.theme_picker_query.hash(&mut hasher);
         overlay.ssh_query.hash(&mut hasher);
+        overlay.ssh_status.hash(&mut hasher);
         // Modal text inputs expose their caret and selection.
         if let Some(field) = overlay.text_field.as_ref() {
+            field.prefix.hash(&mut hasher);
+            field.placeholder.hash(&mut hasher);
             field.text.hash(&mut hasher);
             field.cursor_byte.hash(&mut hasher);
             field.selection.hash(&mut hasher);
@@ -1319,22 +1332,32 @@ impl App {
                 &self.ui_text,
                 &projection,
             ) {
+                ws.notification_toast_focus = None;
+                self.update_toast_focus = None;
+                self.config_notice_focus = false;
                 self.update_ime_cursor_area(ws);
                 return;
             }
             if handle_accessibility_action(ws, &request, &rows, change, |ws, cat, fld, dir| {
                 self.settings_adjust(ws, &cats, cat, fld, dir);
             }) {
+                ws.notification_toast_focus = None;
+                self.update_toast_focus = None;
+                self.config_notice_focus = false;
                 self.update_ime_cursor_area(ws);
                 return;
             }
         }
         if let Some(dialog) = ws.confirm_dialog.as_ref() {
-            match confirmation_accessibility_action(
+            let action = confirmation_accessibility_action(
                 request.target_node,
                 request.action,
                 dialog.stop_count(),
-            ) {
+            );
+            ws.notification_toast_focus = None;
+            self.update_toast_focus = None;
+            self.config_notice_focus = false;
+            match action {
                 Some(ConfirmAccessibilityAction::Focus(index)) => {
                     if let Some(dialog) = ws.confirm_dialog.as_mut() {
                         dialog.focus_idx = index;
@@ -1358,7 +1381,22 @@ impl App {
             return;
         }
         ws.tab_focus = None;
+        if !matches!(
+            request.target_node,
+            ACCESSIBILITY_NOTIFICATION_STATUS_ID
+                | ACCESSIBILITY_NOTIFICATION_SHOW_ID
+                | ACCESSIBILITY_NOTIFICATION_DISMISS_ID
+        ) {
+            ws.notification_toast_focus = None;
+        }
+        if !matches!(
+            request.target_node,
+            ACCESSIBILITY_UPDATE_DETAILS_ID | ACCESSIBILITY_UPDATE_DISMISS_ID
+        ) {
+            self.update_toast_focus = None;
+        }
         if dismiss_launcher_menu_accessibility(ws, &request) {
+            self.config_notice_focus = false;
             self.reset_blink_phase(ws);
             ws.accessibility_pending = true;
             if let Some(window) = &ws.window {
@@ -1368,7 +1406,8 @@ impl App {
         }
         // Focus on the config notice lets Enter and Escape answer it; focus
         // anywhere else hands those keys back to the terminal.
-        self.config_notice_focus = request.action == AccessibilityAction::Focus
+        self.config_notice_focus = self.config_notice.is_some()
+            && request.action == AccessibilityAction::Focus
             && (0..=2).any(|part| request.target_node == persistent_notice_id(None, part));
         if !self.pointer_modal_open(ws) {
             for (pane, toast) in self.persistent_notices(ws) {
@@ -1538,7 +1577,6 @@ impl App {
         if self.notification_toast_action(ws, &request) {
             return;
         }
-        ws.notification_toast_focus = None;
         if matches!(
             request.target_node,
             ACCESSIBILITY_UPDATE_DETAILS_ID | ACCESSIBILITY_UPDATE_DISMISS_ID
@@ -1559,7 +1597,6 @@ impl App {
             }
             return;
         }
-        self.update_toast_focus = None;
         if let Some(pane) = ws
             .mux
             .tab_pane_ids(ws.mux.active)
@@ -2062,8 +2099,8 @@ pub(super) fn ssh_row_a11y_key(
 }
 
 /// The key that changes a Settings row of `control` as its Change button
-/// does: Space for a switch, a choice or a text row. `None` for any other
-/// value row: a number there steps with the arrows, and Space leaves it.
+/// does: Space toggles a switch, cycles a choice, or starts editing a number
+/// or text row. `None` for any other value row.
 pub(super) fn settings_change_key(control: kettle_render::SettingsControl) -> Option<&'static str> {
     use kettle_render::SettingsControl;
     match control {
@@ -2811,11 +2848,16 @@ const MODAL_KIND_SETTINGS_SECTION: u64 = 16;
 pub(super) const MODAL_KIND_SETTINGS_CATEGORIES: u64 = 17;
 /// The Settings dialog's Reset button, for the selected row.
 pub(super) const MODAL_KIND_SETTINGS_RESET: u64 = 15;
+const MODAL_KIND_PANE_STATUS: u64 = 19;
 
 // Two modal kinds sharing a number would give two nodes one AccessKit id.
 const _: () = {
     let kinds = [
+        1,
+        2,
+        3,
         MODAL_KIND_PALETTE,
+        5,
         MODAL_KIND_LAYOUTS,
         MODAL_KIND_GLOBAL_SEARCH,
         MODAL_KIND_SSH,
@@ -2828,6 +2870,7 @@ const _: () = {
         MODAL_KIND_SETTINGS_RESET,
         MODAL_KIND_SETTINGS_SECTION,
         MODAL_KIND_SETTINGS_CATEGORIES,
+        MODAL_KIND_PANE_STATUS,
     ];
     let mut i = 0;
     while i < kinds.len() {
@@ -3555,7 +3598,7 @@ pub(super) fn modal_accessibility_projection(
     }
 
     for (index, status) in overlay.pane_statuses.iter().enumerate() {
-        let id = accessibility_modal_id(18, index);
+        let id = accessibility_modal_id(MODAL_KIND_PANE_STATUS, index);
         let mut node = Node::new(if status.target.is_some() {
             Role::Tooltip
         } else {
@@ -3930,9 +3973,8 @@ pub(super) fn modal_accessibility_projection(
             let id = accessibility_settings_change_id(row);
             let mut button = Node::new(Role::Button);
             button.set_label(tr.settings_a11y_change(&row.label));
-            // Space does the same to a switch, a choice or a text row. A
-            // number steps with the arrows, not Space, and another value row
-            // may be a number, so it names no key.
+            // Space does the same to a switch, a choice, a number (opens
+            // inline editing), or a text row. Any other value row names no key.
             if let Some(key) = settings_change_key(row.control) {
                 button.set_keyboard_shortcut(key);
             }

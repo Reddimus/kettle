@@ -79,7 +79,7 @@ pub(super) fn check_file_link(path: &std::path::Path) -> FileLinkCheck {
     if program {
         let name = path
             .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
+            .map(|name| truncate_display_name(&name.to_string_lossy(), 48))
             .unwrap_or_default();
         FileLinkCheck::Program(name)
     } else {
@@ -480,14 +480,18 @@ pub(super) fn link_status_target(target: &str) -> String {
 /// `max_cols` columns keeps its start and end around an ellipsis, so the
 /// warning beside it stays readable.
 pub(super) fn link_display_name(uri: &str, max_cols: usize) -> String {
-    use unicode_width::UnicodeWidthChar as _;
     let name = kettle_core::links::local_file_path(uri)
         .and_then(|path| {
             path.file_name()
                 .map(|name| name.to_string_lossy().into_owned())
         })
         .unwrap_or_else(|| uri.to_string());
-    let shown = link_status_target(&name).chars().collect::<Vec<_>>();
+    truncate_display_name(&name, max_cols)
+}
+
+fn truncate_display_name(name: &str, max_cols: usize) -> String {
+    use unicode_width::UnicodeWidthChar as _;
+    let shown = link_status_target(name).chars().collect::<Vec<_>>();
     let width = |chars: &[char]| chars.iter().map(|c| c.width().unwrap_or(0)).sum::<usize>();
     if width(&shown) <= max_cols {
         return shown.into_iter().collect();

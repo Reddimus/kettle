@@ -8,6 +8,8 @@
 //! memory.
 
 use std::sync::Arc;
+#[cfg(any(target_os = "linux", test))]
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crossbeam_channel::{Receiver, Sender, TrySendError};
 
@@ -60,6 +62,10 @@ struct CopyRequest {
 pub(crate) struct CopyService {
     work: Sender<CopyRequest>,
     done: Receiver<CopyDone>,
+    #[cfg(any(target_os = "linux", test))]
+    stop: Arc<AtomicBool>,
+    #[cfg(any(target_os = "linux", test))]
+    thread: std::thread::JoinHandle<()>,
 }
 
 /// Whether a copy was taken.
@@ -82,10 +88,18 @@ impl CopyService {
         let (work, requests) = crossbeam_channel::bounded::<CopyRequest>(1);
         let (finished, done) = crossbeam_channel::bounded(2);
         let mut set = set;
-        std::thread::Builder::new()
+        #[cfg(any(target_os = "linux", test))]
+        let stop = Arc::new(AtomicBool::new(false));
+        #[cfg(any(target_os = "linux", test))]
+        let stopped = Arc::clone(&stop);
+        let thread = std::thread::Builder::new()
             .name("kettle-preview-copy".into())
             .spawn(move || {
                 for request in requests {
+                    #[cfg(any(target_os = "linux", test))]
+                    if stopped.load(Ordering::Acquire) {
+                        return;
+                    }
                     let copied = set(&request.content);
                     let done = CopyDone {
                         window: request.window,
@@ -104,7 +118,16 @@ impl CopyService {
                 }
             })
             .ok()?;
-        Some(Self { work, done })
+        #[cfg(not(any(target_os = "linux", test)))]
+        let _ = thread;
+        Some(Self {
+            work,
+            done,
+            #[cfg(any(target_os = "linux", test))]
+            stop,
+            #[cfg(any(target_os = "linux", test))]
+            thread,
+        })
     }
 
     /// The thread on the platform clipboard.
@@ -168,6 +191,15 @@ impl CopyService {
     /// The copies that ended since this was last asked.
     pub(crate) fn take_done(&self) -> Vec<CopyDone> {
         self.done.try_iter().collect()
+    }
+
+    /// Stop accepting copies and wait for the worker thread to exit.
+    #[cfg(any(target_os = "linux", test))]
+    pub(crate) fn shut_down(self) {
+        self.stop.store(true, Ordering::Release);
+        drop(self.work);
+        drop(self.done);
+        let _ = self.thread.join();
     }
 }
 
@@ -302,5 +334,27 @@ mod tests {
                 _ => std::thread::sleep(std::time::Duration::from_millis(5)),
             }
         }
+    }
+
+    #[test]
+    fn shutting_down_the_copy_service_joins_the_worker_thread() {
+        let dropped = Arc::new(AtomicBool::new(false));
+        struct Flag(Arc<AtomicBool>);
+        impl Drop for Flag {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Release);
+            }
+        }
+        let flag = Flag(Arc::clone(&dropped));
+        let service = CopyService::start(
+            move |_| {
+                let _ = &flag;
+                true
+            },
+            no_wake(),
+        )
+        .unwrap();
+        service.shut_down();
+        assert!(dropped.load(Ordering::Acquire));
     }
 }

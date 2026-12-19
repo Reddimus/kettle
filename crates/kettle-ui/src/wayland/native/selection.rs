@@ -19,13 +19,14 @@
 use std::io::{Error, ErrorKind, Result};
 use std::os::fd::BorrowedFd;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
 use wayland_client::protocol::{
     wl_data_device, wl_data_device_manager, wl_data_offer, wl_data_source,
 };
-use wayland_client::{Connection, QueueHandle};
+use wayland_client::{Connection, Proxy, QueueHandle};
 use wayland_protocols::wp::primary_selection::zv1::client::{
     zwp_primary_selection_device_manager_v1::ZwpPrimarySelectionDeviceManagerV1,
     zwp_primary_selection_device_v1::ZwpPrimarySelectionDeviceV1,
@@ -79,21 +80,24 @@ struct Inner {
     connection: Option<Connection>,
     queue: Option<QueueHandle<super::State>>,
     manager: Option<wl_data_device_manager::WlDataDeviceManager>,
-    device: Option<wl_data_device::WlDataDevice>,
+    device: Option<(wl_data_device::WlDataDevice, u32)>,
     primary_manager: Option<ZwpPrimarySelectionDeviceManagerV1>,
-    primary_device: Option<ZwpPrimarySelectionDeviceV1>,
-    serial: Option<u32>,
+    primary_device: Option<(ZwpPrimarySelectionDeviceV1, u32)>,
     clipboard: Channel<wl_data_offer::WlDataOffer, wl_data_source::WlDataSource>,
     primary: Channel<ZwpPrimarySelectionOfferV1, ZwpPrimarySelectionSourceV1>,
     next: u64,
 }
 
-pub(crate) struct Selection(Mutex<Inner>);
+#[derive(Default)]
+pub(crate) struct Selection {
+    inner: Mutex<Inner>,
+    closed: AtomicBool,
+}
 
 /// The process's one selection state, shared by the bridge and the worker.
 pub(crate) fn shared() -> &'static Selection {
     static SELECTION: OnceLock<Selection> = OnceLock::new();
-    SELECTION.get_or_init(|| Selection(Mutex::new(Inner::default())))
+    SELECTION.get_or_init(Selection::default)
 }
 
 fn no_bridge() -> Error {
@@ -110,11 +114,11 @@ impl Selection {
     /// A selection state of a test's own, apart from the process's.
     #[cfg(test)]
     pub(super) fn detached() -> Self {
-        Self(Mutex::new(Inner::default()))
+        Self::default()
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
-        self.0
+        self.inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
@@ -123,6 +127,7 @@ impl Selection {
         let mut inner = self.lock();
         inner.connection = Some(connection);
         inner.queue = Some(queue);
+        self.closed.store(false, Ordering::Release);
     }
 
     pub(super) fn set_manager(&self, manager: wl_data_device_manager::WlDataDeviceManager) {
@@ -143,12 +148,36 @@ impl Selection {
     ) {
         let mut inner = self.lock();
         if let Some(device) = device {
-            inner.device = Some(device.clone());
+            inner.device = Some((device.clone(), serial));
         }
         if let Some(primary) = primary {
-            inner.primary_device = Some(primary.clone());
+            inner.primary_device = Some((primary.clone(), serial));
         }
-        inner.serial = Some(serial);
+    }
+
+    /// Clear cached devices (and their paired serials) when their seat is removed.
+    pub(super) fn remove_devices(
+        &self,
+        device: Option<&wl_data_device::WlDataDevice>,
+        primary: Option<&ZwpPrimarySelectionDeviceV1>,
+    ) {
+        let mut inner = self.lock();
+        if let Some(removed) = device
+            && inner
+                .device
+                .as_ref()
+                .is_some_and(|(current, _)| current.id() == removed.id())
+        {
+            inner.device = None;
+        }
+        if let Some(removed) = primary
+            && inner
+                .primary_device
+                .as_ref()
+                .is_some_and(|(current, _)| current.id() == removed.id())
+        {
+            inner.primary_device = None;
+        }
     }
 
     /// The compositor's new CLIPBOARD offer (or none), replacing the last one.
@@ -177,7 +206,8 @@ impl Selection {
         self.lock().primary.cancelled(id);
     }
 
-    pub(super) fn close(&self) {
+    pub(crate) fn close(&self) {
+        self.closed.store(true, Ordering::Release);
         let mut inner = self.lock();
         inner.clipboard.close();
         inner.primary.close();
@@ -185,6 +215,8 @@ impl Selection {
         inner.manager = None;
         inner.primary_device = None;
         inner.primary_manager = None;
+        inner.queue = None;
+        inner.connection = None;
     }
 
     /// Whether the bridge is connected and has a data device manager.
@@ -207,7 +239,7 @@ impl Selection {
             let inner = self.lock();
             (inner.clipboard.held(), inner.connection.clone())
         };
-        transfer(connection, deadline, |transfer| {
+        self.transfer(connection, deadline, |transfer| {
             offer::load_text(held, max, transfer)
         })
     }
@@ -224,7 +256,7 @@ impl Selection {
             }
             (inner.primary.held(), inner.connection.clone())
         };
-        transfer(connection, deadline, |transfer| {
+        self.transfer(connection, deadline, |transfer| {
             offer::load_text(held, max, transfer)
         })
     }
@@ -240,7 +272,7 @@ impl Selection {
             let inner = self.lock();
             (inner.clipboard.held(), inner.connection.clone())
         };
-        transfer(connection, deadline, |transfer| {
+        self.transfer(connection, deadline, |transfer| {
             offer::paste(held, want, text_max, transfer)
         })
     }
@@ -251,7 +283,7 @@ impl Selection {
             let inner = self.lock();
             (inner.clipboard.held(), inner.connection.clone())
         };
-        transfer(connection, deadline, |transfer| {
+        self.transfer(connection, deadline, |transfer| {
             offer::local_files(held, transfer)
         })
     }
@@ -259,11 +291,10 @@ impl Selection {
     /// Own the CLIPBOARD selection with `text`, authorized by the latest input.
     pub(crate) fn store(&self, text: String) -> Result<()> {
         let mut inner = self.lock();
-        let (Some(manager), Some(queue), Some(device), Some(serial)) = (
+        let (Some(manager), Some(queue), Some((device, serial))) = (
             inner.manager.clone(),
             inner.queue.clone(),
             inner.device.clone(),
-            inner.serial,
         ) else {
             return Err(no_input());
         };
@@ -283,11 +314,10 @@ impl Selection {
     /// Own the PRIMARY selection with `text`, authorized by the latest input.
     pub(crate) fn store_primary(&self, text: String) -> Result<()> {
         let mut inner = self.lock();
-        let (Some(manager), Some(queue), Some(device), Some(serial)) = (
+        let (Some(manager), Some(queue), Some((device, serial))) = (
             inner.primary_manager.clone(),
             inner.queue.clone(),
             inner.primary_device.clone(),
-            inner.serial,
         ) else {
             return Err(no_input());
         };
@@ -303,6 +333,27 @@ impl Selection {
         drop(inner);
         flush(&connection.ok_or_else(no_bridge)?)
     }
+
+    /// Run one read against the compositor. A selection this client owns needs
+    /// no connection, so a missing bridge fails only a read that would use it.
+    fn transfer<T>(
+        &self,
+        connection: Option<Connection>,
+        deadline: Instant,
+        run: impl FnOnce(&Transfer<'_>) -> T,
+    ) -> T {
+        let send = || {
+            if self.closed.load(Ordering::Acquire) {
+                return Err(no_bridge());
+            }
+            flush(connection.as_ref().ok_or_else(no_bridge)?)
+        };
+        run(&Transfer {
+            flush: &send,
+            deadline,
+            cancelled: &self.closed,
+        })
+    }
 }
 
 fn no_input() -> Error {
@@ -312,26 +363,39 @@ fn no_input() -> Error {
     )
 }
 
-/// Run one read against the compositor. A selection this client owns needs
-/// no connection, so a missing bridge fails only a read that would use it.
-fn transfer<T>(
-    connection: Option<Connection>,
-    deadline: Instant,
-    run: impl FnOnce(&Transfer<'_>) -> T,
-) -> T {
-    let send = || flush(connection.as_ref().ok_or_else(no_bridge)?);
-    run(&Transfer {
-        flush: &send,
-        deadline,
-    })
+const MAX_SEND_THREADS: usize = 8;
+static SEND_THREADS: AtomicUsize = AtomicUsize::new(0);
+
+struct SendSlot(&'static AtomicUsize);
+
+impl SendSlot {
+    fn acquire(counter: &'static AtomicUsize) -> Option<Self> {
+        counter
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |active| {
+                (active < MAX_SEND_THREADS).then_some(active + 1)
+            })
+            .ok()
+            .map(|_| Self(counter))
+    }
+}
+
+impl Drop for SendSlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 /// Answer a `send` request: write `text` to the requester's descriptor on a
 /// short-lived thread, giving up after a few seconds if it stops reading.
 pub(super) fn send(text: Arc<str>, fd: std::os::fd::OwnedFd) {
+    let Some(slot) = SendSlot::acquire(&SEND_THREADS) else {
+        log::warn!("clipboard: too many selection transfers in flight; dropping request");
+        return;
+    };
     let spawned = std::thread::Builder::new()
         .name("kettle-wayland-send".into())
         .spawn(move || {
+            let _slot = slot;
             use std::io::Write;
             let deadline = Instant::now() + std::time::Duration::from_secs(5);
             let mut file = std::fs::File::from(fd);
@@ -393,7 +457,7 @@ mod tests {
 
     #[test]
     fn an_empty_selection_is_not_found_and_store_needs_input() {
-        let selection = Selection(Mutex::new(Inner::default()));
+        let selection = Selection::default();
         let deadline = Instant::now() + std::time::Duration::from_millis(50);
         assert_eq!(
             selection.load(8, deadline).unwrap_err().kind(),
@@ -408,7 +472,7 @@ mod tests {
 
     #[test]
     fn without_the_primary_protocol_primary_is_unavailable_and_clipboard_is_untouched() {
-        let selection = Selection(Mutex::new(Inner::default()));
+        let selection = Selection::default();
         let deadline = Instant::now() + std::time::Duration::from_millis(50);
         assert!(!selection.primary_available());
         assert_eq!(
@@ -433,5 +497,17 @@ mod tests {
             PasteContent::Text(Err(arboard::Error::ContentNotAvailable))
         ));
         assert_eq!(selection.files(deadline), None);
+    }
+
+    #[test]
+    fn send_slots_cap_concurrent_writers_and_release_on_drop() {
+        static ACTIVE: AtomicUsize = AtomicUsize::new(0);
+        let held: Vec<_> = (0..MAX_SEND_THREADS)
+            .map(|_| SendSlot::acquire(&ACTIVE).expect("slot"))
+            .collect();
+        assert!(SendSlot::acquire(&ACTIVE).is_none());
+        drop(held);
+        assert!(SendSlot::acquire(&ACTIVE).is_some());
+        assert_eq!(ACTIVE.load(Ordering::Acquire), 0);
     }
 }

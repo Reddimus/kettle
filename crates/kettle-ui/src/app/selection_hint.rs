@@ -88,7 +88,12 @@ impl App {
         ws: &mut WindowState,
         now: Instant,
     ) -> Option<Instant> {
-        if self.selection_hint.used && self.selection_hint.owner.is_none() {
+        if self.selection_hint.used
+            && self
+                .selection_hint
+                .owner
+                .is_none_or(|(window, _)| window != ws.seq)
+        {
             return None;
         }
         let eligible = ws.selection_hint_plain && ws.selecting && ws.selection_dragged;

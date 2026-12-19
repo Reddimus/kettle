@@ -272,6 +272,9 @@ impl Clipboard {
         if text_backend(handle.as_raw()) != TextBackend::Native {
             return;
         }
+        if clipboard.as_ref().is_some_and(|c| c.worker.is_some()) {
+            return;
+        }
         if let Some(worker) = wayland::clipboard() {
             let clipboard = clipboard.get_or_insert_with(|| Self {
                 arboard: None,

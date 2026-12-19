@@ -3206,31 +3206,13 @@ impl App {
             return;
         }
         if take_window_close_request(&mut self.pending_window_closes, seq) {
-            if self.quick_terminal.model.window == Some(seq) {
-                self.quick_terminal.model = Default::default();
-                self.quick_terminal.slide = None;
-                self.quick_terminal.track = None;
-                self.quick_terminal.focus_check = None;
-            }
             self.close_window_notifications(seq);
-            // A dying window that is the torn window or the manual-follow
-            // capture holder takes its drag with it. Abandon eagerly (clears
-            // the latched preview on the still-mapped target and restores
-            // opacity) instead of leaving stale tracking for the heuristics to
-            // trip over.
-            if self
-                .torn_drag
-                .as_ref()
-                .is_some_and(|t| t.seq == seq || t.carrier == seq)
-            {
-                self.abandon_torn_drag(None);
-            }
+            self.teardown_closed_window(seq);
             if let Some((name, theme)) = cancel_theme_preview(&mut ws) {
                 self.set_runtime_theme_state(&ws, name, theme);
             }
             drop(ws);
             self.hoover_mapped_groups();
-            self.window_focus_order.retain(|known| *known != seq);
             if self.windows.is_empty() {
                 event_loop.exit();
             } else if self.focused_seq == seq
@@ -3254,6 +3236,30 @@ impl App {
         self.windows.insert(seq, ws);
         self.window_focus_order
             .retain(|seq| self.windows.contains_key(seq));
+    }
+
+    /// Clear app-wide state owned by a mapped window whose close was just taken.
+    pub(super) fn teardown_closed_window(&mut self, seq: u64) {
+        self.selection_hint.dismiss(seq);
+        if self.quick_terminal.model.window == Some(seq) {
+            self.quick_terminal.model = Default::default();
+            self.quick_terminal.slide = None;
+            self.quick_terminal.track = None;
+            self.quick_terminal.focus_check = None;
+        }
+        // A dying window that is the torn window or the manual-follow
+        // capture holder takes its drag with it. Abandon eagerly (clears
+        // the latched preview on the still-mapped target and restores
+        // opacity) instead of leaving stale tracking for the heuristics to
+        // trip over.
+        if self
+            .torn_drag
+            .as_ref()
+            .is_some_and(|t| t.seq == seq || t.carrier == seq)
+        {
+            self.abandon_torn_drag(None);
+        }
+        self.window_focus_order.retain(|known| *known != seq);
     }
 
     pub(super) fn focus_or_open_window(

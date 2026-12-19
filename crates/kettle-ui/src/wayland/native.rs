@@ -97,7 +97,6 @@ impl Bridge {
         let backend = unsafe { Backend::from_foreign_display(raw.display.as_ptr().cast()) };
         let connection = Connection::from_backend(backend);
         let queue = connection.new_event_queue::<State>();
-        selection::shared().attach(connection.clone(), queue.handle());
         let registry = connection.display().get_registry(&queue.handle(), ());
         connection.flush().ok()?;
         let (stop, stopped) = UnixStream::pair().ok()?;
@@ -110,6 +109,7 @@ impl Bridge {
             .name("kettle-wayland".into())
             .spawn(move || read_events(read, stopped, wake))
             .ok()?;
+        selection::shared().attach(connection.clone(), queue.handle());
         Some(Self {
             reader: Some(reader),
             stop,
@@ -492,6 +492,10 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
                 }
                 state.gestures.0.remove(&name);
                 state.primary.0.remove(&name);
+                selection::shared().remove_devices(
+                    state.drag.device(name),
+                    state.primary_selection.device(name),
+                );
                 state.drag.remove_seat(name);
                 state.primary_selection.remove_seat(name);
             }

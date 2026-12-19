@@ -257,7 +257,10 @@ pub fn wheel_route(steps: WheelSteps, mode: TermMode, shift: bool, read_only: bo
         }
         return WheelRoute::Report(buttons);
     }
-    if !shift && let Some(keys) = alternate_scroll_key(steps.lines, mode) {
+    if !shift
+        && !read_only
+        && let Some(keys) = alternate_scroll_key(steps.lines, mode)
+    {
         return WheelRoute::Keys(keys);
     }
     WheelRoute::Scrollback(steps.lines)
@@ -4451,6 +4454,10 @@ mod tests {
         );
         assert_eq!(
             wheel_route(notch(1.0, 1.0), alt, true, false),
+            WheelRoute::Scrollback(3)
+        );
+        assert_eq!(
+            wheel_route(notch(1.0, 1.0), alt, false, true),
             WheelRoute::Scrollback(3)
         );
         assert_eq!(

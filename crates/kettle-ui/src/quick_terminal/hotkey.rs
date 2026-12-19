@@ -276,6 +276,9 @@ mod macos {
         kind: u32,
     }
     const SIGNATURE: u32 = u32::from_be_bytes(*b"Kttl");
+    // CarbonEvents.h: kEventHotKeyPressed = 5, kEventHotKeyReleased = 6.
+    const K_EVENT_HOT_KEY_PRESSED: u32 = 5;
+    const K_EVENT_HOT_KEY_RELEASED: u32 = 6;
     #[link(name = "Carbon", kind = "framework")]
     unsafe extern "C" {
         fn GetApplicationEventTarget() -> Ref;
@@ -335,7 +338,7 @@ mod macos {
         // SAFETY: Registration owns this stable Box until the handler is removed.
         let callback = unsafe { &*data.cast::<Callback>() };
         // SAFETY: Carbon supplied a live EventRef to this callback.
-        if unsafe { GetEventKind(event) } == 9 {
+        if unsafe { GetEventKind(event) } == K_EVENT_HOT_KEY_RELEASED {
             callback.held.set(false);
         } else if !callback.held.replace(true) {
             let _ = callback.proxy.send_event(UserEvent::ToggleQuickTerminal);
@@ -360,11 +363,11 @@ mod macos {
             let events = [
                 EventType {
                     class: u32::from_be_bytes(*b"keyb"),
-                    kind: 6,
+                    kind: K_EVENT_HOT_KEY_PRESSED,
                 },
                 EventType {
                     class: u32::from_be_bytes(*b"keyb"),
-                    kind: 9,
+                    kind: K_EVENT_HOT_KEY_RELEASED,
                 },
             ];
             // SAFETY: called on the UI thread, with stable callback data and correctly sized output pointers.

@@ -94,7 +94,7 @@ pub(crate) fn expand_home_path(raw: &str, home: Option<&Path>) -> Option<PathBuf
         .strip_prefix("~/")
         .or_else(|| trimmed.strip_prefix("~\\"))
     {
-        return Some(home?.join(rest));
+        return Some(home?.join(rest.trim_start_matches(['/', '\\'])));
     }
     Some(PathBuf::from(trimmed))
 }
@@ -808,6 +808,14 @@ mod tests {
         assert_eq!(
             expand_home_path("~\\Pictures\\bg.png", Some(home)),
             Some(PathBuf::from("/Users/tester/Pictures\\bg.png"))
+        );
+        assert_eq!(
+            expand_home_path("~//etc/passwd", Some(home)),
+            Some(home.join("etc/passwd"))
+        );
+        assert_eq!(
+            expand_home_path(r"~\\\server\share", Some(home)),
+            Some(home.join(r"server\share"))
         );
         assert_eq!(expand_home_path("   ", Some(home)), None);
         assert_eq!(

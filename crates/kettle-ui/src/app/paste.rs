@@ -51,6 +51,10 @@ impl App {
                 .persistent_notices(ws)
                 .into_iter()
                 .map(|(_, notice)| notice)
+                .chain(
+                    self.notification_toast_projection(ws)
+                        .map(|view| view.overlay),
+                )
                 .collect(),
             receipt,
             completion,
