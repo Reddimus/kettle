@@ -102,18 +102,22 @@ fn stopped(stop: &mpsc::Receiver<()>) -> bool {
 
 fn ready(pipe: &std::process::ChildStdout) -> std::io::Result<bool> {
     use std::os::fd::AsRawFd as _;
-    let mut poll = libc::pollfd {
-        fd: pipe.as_raw_fd(),
-        events: libc::POLLIN,
-        revents: 0,
-    };
-    // SAFETY: poll is writable storage for one pollfd, and pipe keeps its
-    // descriptor open during the call.
-    let result = unsafe { libc::poll(&mut poll, 1, 0) };
-    if result < 0 {
-        Err(std::io::Error::last_os_error())
-    } else {
-        Ok(result != 0)
+    loop {
+        let mut poll = libc::pollfd {
+            fd: pipe.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: poll is writable storage for one pollfd, and pipe keeps its
+        // descriptor open during the call.
+        let result = unsafe { libc::poll(&mut poll, 1, 0) };
+        if result >= 0 {
+            return Ok(result != 0);
+        }
+        let error = std::io::Error::last_os_error();
+        if error.kind() != std::io::ErrorKind::Interrupted {
+            return Err(error);
+        }
     }
 }
 
@@ -154,7 +158,11 @@ pub(crate) fn read(command: &mut Command, deadline: Instant, stop: &mpsc::Receiv
                 return None;
             }
             if ready(&pipe).ok()? {
-                let count = pipe.read(&mut buffer).ok()?;
+                let count = match pipe.read(&mut buffer) {
+                    Ok(count) => count,
+                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(_) => return None,
+                };
                 if count != 0 {
                     if output.len() + count > MAX_OUTPUT {
                         return None;
@@ -330,6 +338,12 @@ impl LocalWatch {
             ON => Reading::Value(true),
             _ => Reading::Unavailable,
         }
+    }
+
+    /// Deadline when an unanswered first read stops counting as pending.
+    pub(crate) fn pending_until(&self, now: Instant) -> Option<Instant> {
+        (self.state.load(Ordering::Acquire) == PENDING && now < self.pending_until)
+            .then_some(self.pending_until)
     }
 }
 

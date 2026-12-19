@@ -309,6 +309,25 @@ fn webp_lossy_frame_larger_than_its_canvas_is_refused_before_allocation() {
 }
 
 #[test]
+fn webp_exif_chunk_claiming_four_gib_is_refused_without_allocation() {
+    let mut bytes = [b"RIFF".as_slice(), &u32::MAX.to_le_bytes(), b"WEBP"].concat();
+    bytes.extend(vp8x(0x08, 1, 1));
+    bytes.extend(
+        [
+            b"VP8 ".as_slice(),
+            &0u32.to_le_bytes(),
+            b"EXIF",
+            &0xffff_fffeu32.to_le_bytes(),
+        ]
+        .concat(),
+    );
+    assert_eq!(bytes.len(), 46);
+    let (result, largest) = measured(bytes, 1, 1);
+    assert!(result.is_err());
+    assert!(largest < SMALL, "allocated {largest} bytes");
+}
+
+#[test]
 fn webp_animation_frame_must_match_its_bitstream() {
     // Larger than the frame, with no alpha plane: allocated before compared.
     let (result, largest) = measured(

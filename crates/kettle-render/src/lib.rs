@@ -763,6 +763,10 @@ pub struct Renderer {
     tab_close_buffer: TextBuffer,
     search_segment_buffers: Vec<TextBuffer>,
     search_segment_texts: Vec<String>,
+    /// Selection span and baked colour currently shaped into
+    /// `search_segment_buffers[1]`, so changing selection, theme, or reveal
+    /// alpha reshapes the editor segment.
+    search_editor_selection: Option<(usize, usize, GColor)>,
     /// Glyph boundaries of the query painted last frame, as (query byte,
     /// window x). Empty while the search lane is closed.
     search_editor_stops: Vec<(usize, f32)>,
@@ -1144,6 +1148,7 @@ impl Renderer {
                     .values_mut()
                     .for_each(media_lane::LaneText::invalidate);
                 self.search_segment_texts.iter_mut().for_each(String::clear);
+                self.search_editor_selection = None;
             }
         }
         // Ensure one text buffer per pane.
@@ -2926,6 +2931,19 @@ impl Renderer {
             // line as tall as the row, placed at the row's top, is centered.
             let segment_metrics = Metrics::new(metrics.font_size, row_h.max(metrics.font_size));
             let linear = self.config.format.is_srgb();
+            let editor_cols = search_bar_columns(geometry.editor.2, cw).max(1);
+            let (_, skip) = search_editor_body(search, editor_cols);
+            let editor_bg = search::search_segment_fill(
+                theme,
+                accent,
+                Some(SearchControl::Editor),
+                search.focused,
+                None,
+                linear,
+                &mut self.chrome_colors,
+            );
+            let (editor_sel_fill, editor_sel_ink) = self.chrome_colors.selection(theme, editor_bg);
+            let editor_sel_alpha = overlay.motion.search.alpha();
             let mut editor_left = geometry.editor.0 + cw;
             let mut editor_clusters = Vec::new();
             for (index, segment) in search_bar_segments(search, geometry, cw)
@@ -2933,9 +2951,22 @@ impl Renderer {
                 .enumerate()
             {
                 let shaped = segment.shaped_text();
-                let text_changed = self.search_segment_texts[index] != shaped;
-                if text_changed {
+                let is_editor = segment.control == Some(SearchControl::Editor);
+                let selection = if is_editor {
+                    search::clamped_editor_selection(&segment.text, search.selection, skip).map(
+                        |(start, end)| (start, end, run_color(editor_sel_ink, editor_sel_alpha)),
+                    )
+                } else {
+                    None
+                };
+                let text_differs = self.search_segment_texts[index] != shaped;
+                let text_changed =
+                    text_differs || (is_editor && self.search_editor_selection != selection);
+                if text_differs {
                     self.search_segment_texts[index] = shaped.into_owned();
+                }
+                if is_editor {
+                    self.search_editor_selection = selection;
                 }
                 shape_search_segment(
                     &mut self.font_system,
@@ -2944,6 +2975,7 @@ impl Renderer {
                     segment_metrics,
                     Family::Name(&family),
                     text_changed,
+                    selection,
                 );
                 if segment.control == Some(SearchControl::Editor) {
                     editor_left = segment.left;
@@ -2994,8 +3026,6 @@ impl Renderer {
 
             // The visible query's clusters and caret positions, in query bytes
             // and window pixels. The UI hit-tests clicks against the same lists.
-            let editor_cols = search_bar_columns(geometry.editor.2, cw).max(1);
-            let (_, skip) = search_editor_body(search, editor_cols);
             let clusters = editor_clusters;
             let stops = cluster_stops(&clusters);
             self.search_editor_clusters = clusters
@@ -3019,6 +3049,7 @@ impl Renderer {
             let inside = |x: f32| x.max(lowest).min(highest);
             // The selection goes under the caret, so a caret at either end of
             // it stays whole.
+            let mut search_selection_spans = Vec::new();
             if let Some((a, b)) = search.selection {
                 let (start, end) = if a <= b { (a, b) } else { (b, a) };
                 for (left, right) in cluster_spans(
@@ -3028,12 +3059,13 @@ impl Renderer {
                 ) {
                     let (left, right) = (inside(editor_left + left), inside(editor_left + right));
                     if right > left {
+                        search_selection_spans.push((left, right));
                         quads.push(rect(
                             left,
                             geometry.editor.1 + 2.0,
                             right - left,
                             (geometry.editor.3 - 4.0).max(1.0),
-                            theme.selection_background,
+                            editor_sel_fill,
                             1.0,
                         ));
                     }
@@ -3062,12 +3094,21 @@ impl Renderer {
                 } else {
                     stop
                 };
+                let caret_x = inside(center) - 1.0;
+                let on_selection = search_selection_spans
+                    .iter()
+                    .any(|&(left, right)| (caret_x + 2.0).min(right) - caret_x.max(left) > 1.0);
+                let caret_ink = if on_selection {
+                    editor_sel_ink
+                } else {
+                    self.chrome_colors.text(theme.foreground, editor_bg)
+                };
                 quads.push(rect(
-                    inside(center) - 1.0,
+                    caret_x,
                     geometry.editor.1 + ((geometry.editor.3 - ch) * 0.5).max(0.0),
                     2.0,
                     ch.min(geometry.editor.3),
-                    theme.foreground,
+                    caret_ink,
                     1.0,
                 ));
             }
@@ -3075,19 +3116,69 @@ impl Renderer {
 
         reveal_quads(&mut quads[search_quads_start..], overlay.motion.search);
 
+        // A closing field must not overwrite buffers a rendered search bar will draw.
         let field_layout = overlay
             .text_field
             .as_ref()
-            .filter(|_| !confirm_live)
+            .filter(|_| {
+                !confirm_live
+                    && !(overlay.motion.text_field.closing && !search_segment_places.is_empty())
+            })
             .map(|field| {
+                let picker = overlay
+                    .context_menu
+                    .as_ref()
+                    .is_some_and(|menu| menu.picker_header_height > 0.0);
+                let (field_bg, slot_ink) = if let Some(set) =
+                    overlay.settings.as_ref().filter(|set| !set.search_focused)
+                {
+                    let accent = self.ui_accent(cfg, theme);
+                    let palette = settings::settings_colors(
+                        theme,
+                        accent,
+                        self.config.format.is_srgb(),
+                        &mut self.chrome_colors,
+                    );
+                    let bg = if set.hover == Some(SettingsHover::Value(set.focused_row)) {
+                        settings::settings_pressable(palette.well)
+                    } else if set.rows.get(set.focused_row).is_some_and(|row| {
+                        matches!(
+                            row.control,
+                            SettingsControl::Value
+                                | SettingsControl::Text
+                                | SettingsControl::Number
+                        )
+                    }) {
+                        palette.well
+                    } else {
+                        theme.background
+                    };
+                    let ink = settings::settings_text_color(
+                        set,
+                        settings::SettingsTextKind::Value(set.focused_row),
+                        &palette,
+                        theme,
+                        &mut self.chrome_colors,
+                    );
+                    (bg, Some(ink))
+                } else if overlay.settings.is_none() && !picker {
+                    // Standalone input bars sit on `push_input_bar`'s fill, not `theme.background`.
+                    let bg = self.chrome_colors.text(theme.palette[8], theme.foreground);
+                    (bg, Some(self.chrome_colors.text(theme.foreground, bg)))
+                } else {
+                    (theme.background, None)
+                };
+                let (sel_fill, sel_ink) = self.chrome_colors.selection(theme, field_bg);
+                let sel_color = run_color(sel_ink, overlay.motion.text_field.alpha());
                 let cw = self.overlay_text_cell_width();
-                let layout = text_field::prepare_text_field(
+                let layout = text_field::prepare_text_field_with_selection(
                     &mut self.font_system,
                     &mut self.search_segment_buffers[1],
                     field,
                     cw,
                     metrics,
                     &family,
+                    Some(sel_color),
                 );
                 let cw = text_field_cell_width(field, cw, metrics.line_height);
                 let (prefix, hint) = text_field::text_field_labels(field, cw);
@@ -3110,7 +3201,10 @@ impl Renderer {
                 for text in &mut self.search_segment_texts {
                     text.clear();
                 }
-                layout
+                self.search_editor_selection = None;
+                let sel_key = search::clamped_editor_selection(&field.text, field.selection, 0)
+                    .map(|(start, end)| (start, end, sel_color));
+                (layout, picker, slot_ink, sel_fill, sel_ink, sel_key)
             });
 
         let tab_row_h = tabbar.tab_row_height();
@@ -4299,10 +4393,13 @@ impl Renderer {
         } else {
             self.ime_text.clear();
         }
-        let focus_origin = panes.iter().find(|p| p.focused).map(|p| p.terminal);
-        let ime_geometry = focus_origin
+        let focus_pane = panes.iter().find(|p| p.focused);
+        let focus_origin = focus_pane.map(|p| p.terminal);
+        let ime_geometry = focus_pane
             .zip(overlay.ime_preedit.as_ref())
             .map(|(pane, preedit)| {
+                let pane_bg = color::pane_background(theme, &pane.snap.colors);
+                let (ime_fill, ime_ink) = self.chrome_colors.selection(theme, pane_bg);
                 let shaped_width = self
                     .ime_buffer
                     .layout_runs()
@@ -4310,18 +4407,18 @@ impl Renderer {
                     .fold(0.0_f32, f32::max);
                 let rect = ime_preedit_rect(
                     preedit,
-                    pane_grid_origin(pane, (pad_x, pad_y)),
+                    pane_grid_origin(pane.terminal, (pad_x, pad_y)),
                     (cw, ch),
                     (shaped_width, metrics.line_height),
                 );
                 let bounds = push_ime_preedit_quads(
                     &mut ime_q,
                     rect,
-                    pane,
-                    theme.selection_background,
+                    pane.terminal,
+                    ime_fill,
                     cfg.search_background.unwrap_or(theme.palette[3]),
                 );
-                (rect, bounds)
+                (rect, bounds, ime_ink)
             });
 
         // Assemble text areas (panes + tab bar + search).
@@ -4429,7 +4526,7 @@ impl Renderer {
                         bottom: (ay + ah).floor() as i32,
                     },
                     default_color: {
-                        let ink = palette.text_for(i, toast.hovered);
+                        let ink = palette.text_for(i, toast.hovered, toast.pressed);
                         GColor::rgba(ink.r, ink.g, ink.b, (alpha * 255.0).round() as u8)
                     },
                     custom_glyphs: &[],
@@ -6002,14 +6099,14 @@ impl Renderer {
                     custom_glyphs: &[],
                 });
             }
-            if let Some((rect, bounds)) = ime_geometry {
+            if let Some((rect, bounds, ime_ink)) = ime_geometry {
                 ime_areas.push(TextArea {
                     buffer: &self.ime_buffer,
                     left: rect.0,
                     top: rect.1,
                     scale: 1.0,
                     bounds,
-                    default_color: GColor::rgb(fg.r, fg.g, fg.b),
+                    default_color: gc(ime_ink),
                     custom_glyphs: &[],
                 });
             }
@@ -6350,7 +6447,7 @@ impl Renderer {
                 layout.search_rect,
                 theme.background,
                 1.0,
-                if set.search_focused { acc } else { control },
+                if set.search_focused { focus } else { control },
                 1.0,
                 4.0,
             );
@@ -6409,7 +6506,8 @@ impl Renderer {
                     );
                 }
             }
-            for chevron in settings::settings_chevrons(set, &layout, theme, &mut self.chrome_colors)
+            for chevron in
+                settings::settings_chevrons(set, &layout, &palette, theme, &mut self.chrome_colors)
             {
                 header_icons::push_header_icon(
                     &mut menu_q,
@@ -6487,30 +6585,10 @@ impl Renderer {
 
         let field_quads_start = menu_q.len();
         let field_areas_start = menu_areas.len();
-        if let (Some(field), Some(layout)) = (&overlay.text_field, &field_layout) {
-            let settings_ink =
-                if let Some(set) = overlay.settings.as_ref().filter(|set| !set.search_focused) {
-                    let accent = self.ui_accent(cfg, theme);
-                    let palette = settings::settings_colors(
-                        theme,
-                        accent,
-                        self.config.format.is_srgb(),
-                        &mut self.chrome_colors,
-                    );
-                    Some(settings::settings_text_color(
-                        set,
-                        settings::SettingsTextKind::Value(set.focused_row),
-                        &palette,
-                        theme,
-                        &mut self.chrome_colors,
-                    ))
-                } else {
-                    None
-                };
-            let picker = overlay
-                .context_menu
-                .as_ref()
-                .is_some_and(|menu| menu.picker_header_height > 0.0);
+        if let (Some(field), Some((layout, picker, slot_ink, sel_fill, sel_ink, _))) =
+            (&overlay.text_field, &field_layout)
+        {
+            let (picker, slot_ink, sel_fill, sel_ink) = (*picker, *slot_ink, *sel_fill, *sel_ink);
             if overlay.settings.is_none() && !picker {
                 push_input_bar(
                     &mut menu_q,
@@ -6521,17 +6599,21 @@ impl Renderer {
                 );
             }
             for &(x, y, w, h) in &layout.selection {
-                menu_q.push(rect(x, y, w, h, theme.selection_background, 1.0));
+                menu_q.push(rect(x, y, w, h, sel_fill, 1.0));
             }
             let (x, y, w, h) = layout.caret;
-            menu_q.push(rect(
-                x,
-                y,
-                w,
-                h,
-                settings_ink.unwrap_or(theme.foreground),
-                1.0,
-            ));
+            let on_selection = layout
+                .selection
+                .iter()
+                .any(|&(sx, _, sw, _)| (x + w).min(sx + sw) - x.max(sx) > w * 0.5);
+            let caret_ink = if on_selection {
+                sel_ink
+            } else {
+                slot_ink.unwrap_or_else(|| {
+                    overlays::text_field_slot_color(picker, 1, theme, fg, &mut self.chrome_colors)
+                })
+            };
+            menu_q.push(rect(x, y, w, h, caret_ink, 1.0));
             let cw =
                 text_field_cell_width(field, self.overlay_text_cell_width(), metrics.line_height);
             let slots = text_field_rects(field, cw);
@@ -6548,7 +6630,7 @@ impl Renderer {
                         bottom: (slot.1 + slot.3) as i32,
                     },
                     default_color: {
-                        let color = settings_ink.unwrap_or_else(|| {
+                        let color = slot_ink.unwrap_or_else(|| {
                             overlays::text_field_slot_color(
                                 picker,
                                 index,
@@ -7008,6 +7090,10 @@ impl Renderer {
             // list changes, so the text-area identity alone cannot detect new
             // labels or descriptions.
             prepared_text_areas_damage_key(&menu_areas).hash(&mut h);
+            field_layout
+                .as_ref()
+                .and_then(|(_, _, _, _, _, key)| *key)
+                .hash(&mut h);
             menu_level_areas.len().hash(&mut h);
             for areas in &menu_level_areas {
                 prepared_text_areas_damage_key(areas).hash(&mut h);

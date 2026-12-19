@@ -23,7 +23,7 @@ kettle --record-dir /tmp/kettle-records
 KETTLE_RECORD_DIR=/tmp/kettle-records kettle
 ```
 
-Persistently, in your config file (`<config-dir>/kettle/config`):
+Persistently, in your config file (`<config-dir>/config`):
 
 ```ini
 record = on

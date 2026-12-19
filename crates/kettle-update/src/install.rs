@@ -2535,9 +2535,8 @@ fn handoff_helper(
     if size == pending.helper_size && hash == pending.helper_sha256 {
         return Ok((staged, rollback));
     }
-    if !rollback
-        && !replacement
-            .is_some_and(|entry| size == entry.replacement_size && hash == entry.replacement_sha256)
+    if !replacement
+        .is_some_and(|entry| size == entry.replacement_size && hash == entry.replacement_sha256)
     {
         return Err(UpdateError::Transaction(
             "installed executable changed before update retry".into(),
@@ -12899,6 +12898,41 @@ mod tests {
             assert!(!pending_rollback_due(prefix, &recorded));
             assert!(recover(recorded, &pending_test_key()).is_err());
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_rollback_handoff_rejects_tampered_executable() {
+        let root = test_tempdir();
+        let prefix = root.path();
+        let pending = seed_windows_pending(prefix, MAX_PENDING_ATTEMPTS);
+        let exe = prefix.join("kettle.exe");
+        let mut tx = Transaction::begin_with_transaction_id(
+            prefix,
+            &pending.target_version,
+            &pending.transaction_id,
+        )
+        .unwrap();
+        let reject = |label| {
+            let error = handoff_helper(prefix, &pending, true).err().expect(label);
+            assert!(
+                error.to_string().contains("installed executable changed"),
+                "{label}: {error}"
+            );
+        };
+        tx.install_bytes(Path::new("kettle.com"), b"shim", None)
+            .unwrap();
+        fs::write(&exe, b"tampered").unwrap();
+        assert!(pending_rollback_due(prefix, &pending));
+        assert!(pending_executable(prefix, &pending).is_none());
+        reject("reject tampered executable with no recorded replacement");
+
+        fs::copy(prefix.join(&pending.helper), &exe).unwrap();
+        tx.install_bytes(Path::new("kettle.exe"), b"target", None)
+            .unwrap();
+        assert!(pending_executable(prefix, &pending).is_some());
+        fs::write(&exe, b"tampered").unwrap();
+        reject("reject tampered executable with mismatched replacement");
     }
 
     #[cfg(windows)]

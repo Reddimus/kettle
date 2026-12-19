@@ -106,6 +106,12 @@ deferred, and what closes it.
   that does not rely on the sharing check, such as copying the data into a new
   private file and replacing the original through a held handle, with a
   Windows test that keeps a `WRITE_DAC`-only handle open across the call.
+- **`scripts/install.ps1` deduplication and shipped test/fault-injection seams.**
+  The 6,160-line Windows installer duplicates C# and PowerShell helpers and
+  ships `$IntegrationTestRoot` and `KETTLE_INSTALLER_*` hooks. Deferred because
+  a full rewrite should land in its own Windows-tested change. Close by merging
+  the duplicated C#/PowerShell helpers and removing or stripping those hooks
+  from the packaged script.
 
 ## Terminal and protocol
 
@@ -221,3 +227,9 @@ deferred, and what closes it.
   before the 30-second stall limit, so the server can misclassify it as
   stalled. Close with a nonblocking or cancellable writer and native Windows
   tests for a one-byte slow reader and an unread pipe.
+- **Non-sRGB GPU swapchain rendering mismatch.** The `quad`, `outline`,
+  `rounded_surface`, `starfield`, and `imgpipe` pipelines assume an sRGB
+  swapchain, so non-sRGB GPU swapchains render with mismatched color encoding.
+  Deferred because almost all supported GPUs expose an sRGB swapchain. Close by
+  branching on `is_srgb` or rendering via an `Rgba8UnormSrgb` intermediate
+  target.

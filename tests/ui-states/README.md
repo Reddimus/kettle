@@ -104,6 +104,17 @@ fonts): Appearance gains a Font family row between Minimum contrast and Font
 size. They were recompressed the same lossless way, with identical decoded
 pixels. The PR description shows each before and after.
 
+The eight `settings` captures were then replaced by PR #1195 from the Linux CI
+job in
+[run 50426065240](https://github.com/Reddimus/kettle/actions/runs/50426065240),
+artifact `ui-states-50426065240-1` (merge commit
+`757ebb3eaf1ada45add0fdb4f28b810aa48c160b`, head `4b6503bb5`), in the same
+environment (Weston 14.0.2 headless/GL, Mesa `26.2.4-1ubuntu1~26.04.1`
+llvmpipe, the eight bundled fonts): Appearance adds `‹`/`›` stepper chevrons on
+numeric rows (Font size, Background opacity, Window padding) and includes the
+two-cell focused/unfocused cursor preview pill. They were recompressed the same
+lossless way (PNG filter 0, zlib level 9), with identical decoded pixels.
+
 The states pin these visible arrangements:
 
 | State | Expected content |
@@ -112,7 +123,7 @@ The states pin these visible arrangements:
 | `palette-empty` | Up to 12 rows grouped under headings, Tabs first, with shortcut hints and a description where it fits |
 | `palette-query` | Commands matching `split`: word-start and contiguous matches only, bound directions first, with descriptions where they fit |
 | `palette-nomatch` | Empty-result message with the query retained |
-| `settings` | Appearance controls, including Minimum contrast and Font family, with 3:1 control outlines, responsive navigation and a footer whose hint groups are separated by "·" |
+| `settings` | Appearance controls, including Minimum contrast, Font family, `‹`/`›` steppers on numeric rows, and the two-cell cursor preview pill, with 3:1 control outlines, responsive navigation and a footer whose hint groups are separated by "·" |
 | `search-matches` | Match highlight, count and search controls |
 | `search-nomatch` | Search query and no-match state |
 | `tabs` | Three tabs with one active tab |

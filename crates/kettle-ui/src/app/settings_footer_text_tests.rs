@@ -493,7 +493,7 @@ fn the_codex_startup_files_are_offered_before_the_first_pane_and_on_reload() {
         .expect("first pane");
     assert!(built < offered && offered < first);
     let load = src
-        .split_once("fn load_reloaded_config(&mut self) -> bool {")
+        .split_once("fn load_reloaded_config(&mut self) -> Option<bool> {")
         .expect("load_reloaded_config")
         .1
         .split_once("\n    fn apply_reloaded_config(")
@@ -544,7 +544,7 @@ fn the_claude_code_plugin_is_offered_before_the_first_pane_and_on_reload() {
         .expect("first pane");
     assert!(built < offered && offered < first);
     let load = src
-        .split_once("fn load_reloaded_config(&mut self) -> bool {")
+        .split_once("fn load_reloaded_config(&mut self) -> Option<bool> {")
         .expect("load_reloaded_config")
         .1
         .split_once("\n    fn apply_reloaded_config(")
@@ -601,7 +601,7 @@ fn the_claude_code_plugin_is_offered_before_the_first_pane_and_on_reload() {
 fn agent_display_reloads_widen_the_live_policy_once() {
     let src = super::production_source();
     let load = src
-        .split_once("fn load_reloaded_config(&mut self) -> bool {")
+        .split_once("fn load_reloaded_config(&mut self) -> Option<bool> {")
         .expect("load_reloaded_config")
         .1
         .split_once("\n    fn apply_reloaded_config(")

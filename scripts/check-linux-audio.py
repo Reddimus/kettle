@@ -116,7 +116,10 @@ def main():
             raise
         finally:
             if process.poll() is None:
-                os.killpg(process.pid, signal.SIGKILL)
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
                 process.wait(timeout=10)
         (args.out_dir / f'{name}.log').write_bytes(output)
         text = output.decode(errors='replace')

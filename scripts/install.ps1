@@ -62,14 +62,19 @@ if ($PSBoundParameters.ContainsKey('IntegrationTestRoot') -and
     [string]::IsNullOrWhiteSpace($IntegrationTestRoot)) {
     throw 'The integration test root cannot be empty.'
 }
+if ($Uninstall -and $RefreshIntegration) {
+    throw '-Uninstall and -RefreshIntegration cannot be combined.'
+}
+if (($Uninstall -or $RefreshIntegration) -and
+    ($MigrateLegacyPermissions -or $WithShellIntegration -or $NoPath)) {
+    throw '-Uninstall and -RefreshIntegration cannot be combined with -MigrateLegacyPermissions, -WithShellIntegration, or -NoPath.'
+}
 
 $nativeFileSystem = 'KettleInstaller.NativeFileSystemV1' -as [type]
 if ($nativeFileSystem) {
-    $snapshotType = $nativeFileSystem.GetNestedType('ProfileSnapshot')
-    if (-not $snapshotType -or -not $snapshotType.GetProperty('Published') -or
-        $nativeFileSystem.GetMethod('PublishProfile').ReturnType -ne [void] -or
-        -not $nativeFileSystem.GetMethod('RollbackFileHash') -or
-        -not $nativeFileSystem.GetMethod('MatchesUpdateFile')) {
+    $revision = $nativeFileSystem.GetField('Revision')
+    if (-not $revision -or -not $revision.IsLiteral -or
+        $revision.GetRawConstantValue() -ne 2) {
         throw 'Restart PowerShell to load the current Kettle installer.'
     }
 } else {
@@ -90,12 +95,16 @@ namespace KettleInstaller
 {
     public static class NativeFileSystemV1
     {
+        public const int Revision = 2;
         private const uint GENERIC_READ = 0x80000000;
         private const uint GENERIC_WRITE = 0x40000000;
         private const int GENERIC_WRITE_ACCESS = 0x40000000;
         private const uint DELETE = 0x00010000;
         private const uint READ_CONTROL = 0x00020000;
         private const uint WRITE_DAC = 0x00040000;
+        private const uint FILE_READ_DATA = 0x00000001;
+        private const uint FILE_LIST_DIRECTORY = 0x00000001;
+        private const uint FILE_WRITE_DATA = 0x00000002;
         private const uint FILE_READ_ATTRIBUTES = 0x00000080;
         private const int FILE_DELETE_CHILD = 0x00000040;
         private const uint FILE_SHARE_READ = 0x00000001;
@@ -132,6 +141,9 @@ namespace KettleInstaller
         private const int GENERIC_ALL_ACCESS = 0x10000000;
         private const int FILE_BASIC_INFORMATION = 0;
         private const int FILE_DISPOSITION_INFORMATION = 4;
+        private const int FILE_DISPOSITION_INFORMATION_EX = 21;
+        private const int FILE_DISPOSITION_FLAG_DELETE = 0x00000001;
+        private const int FILE_DISPOSITION_FLAG_POSIX_SEMANTICS = 0x00000002;
         private const int FILE_RENAME_INFORMATION_EX = 22;
         private const int FILE_RENAME_FLAG_REPLACE_IF_EXISTS = 0x00000001;
         private const int FILE_RENAME_FLAG_POSIX_SEMANTICS = 0x00000002;
@@ -646,6 +658,54 @@ namespace KettleInstaller
                 this.handle = handle;
             }
 
+            public bool Retire()
+            {
+                SafeFileHandle owned = handle;
+                if (owned == null)
+                {
+                    return false;
+                }
+                SafeFileHandle deletion = ReOpenFile(
+                    owned,
+                    DELETE,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                    FILE_FLAG_OPEN_REPARSE_POINT);
+                if (deletion.IsInvalid)
+                {
+                    deletion.Dispose();
+                    return false;
+                }
+                using (deletion)
+                {
+                    IntPtr disposition = Marshal.AllocHGlobal(4);
+                    try
+                    {
+                        Marshal.WriteInt32(
+                            disposition,
+                            FILE_DISPOSITION_FLAG_DELETE |
+                                FILE_DISPOSITION_FLAG_POSIX_SEMANTICS);
+                        if (SetFileInformationByHandle(
+                            deletion,
+                            FILE_DISPOSITION_INFORMATION_EX,
+                            disposition,
+                            4))
+                        {
+                            return true;
+                        }
+                        Marshal.WriteInt32(disposition, 1);
+                        return SetFileInformationByHandle(
+                            deletion,
+                            FILE_DISPOSITION_INFORMATION,
+                            disposition,
+                            4);
+                    }
+                    finally
+                    {
+                        Marshal.FreeHGlobal(disposition);
+                    }
+                }
+            }
+
             public void Dispose()
             {
                 SafeFileHandle owned = handle;
@@ -1135,81 +1195,88 @@ namespace KettleInstaller
             }
         }
 
-        public static void ProtectPermanentDirectory(string path)
+        private static SafeFileHandle OpenProtectableObject(
+            string path,
+            bool directory)
         {
             SafeFileHandle handle = OpenNoFollow(
                 path,
-                FILE_READ_ATTRIBUTES | READ_CONTROL | WRITE_DAC,
-                FILE_SHARE_READ | FILE_SHARE_WRITE,
-                FILE_FLAG_BACKUP_SEMANTICS);
+                (directory ? FILE_LIST_DIRECTORY : FILE_READ_DATA) |
+                    FILE_READ_ATTRIBUTES | READ_CONTROL | WRITE_DAC,
+                0,
+                directory ? FILE_FLAG_BACKUP_SEMANTICS : 0);
             try
             {
                 ByHandleFileInformation information = Information(handle, path);
-                if ((information.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0 ||
-                    (information.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0)
+                bool isDirectory =
+                    (information.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+                bool isReparse =
+                    (information.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+                if (directory)
                 {
-                    throw new IOException(
-                        "Cannot protect a non-directory Kettle path: " + path);
+                    if (!isDirectory || isReparse)
+                    {
+                        throw new IOException(
+                            "Cannot protect a non-directory Kettle path: " + path);
+                    }
                 }
-                RequireCurrentUserOwner(handle, path);
-                if (!SetKernelObjectSecurity(
-                    handle.DangerousGetHandle(),
-                    DACL_SECURITY_INFORMATION,
-                    ProtectedObjectDescriptor(true)))
-                {
-                    throw new Win32Exception(
-                        Marshal.GetLastWin32Error(),
-                        "Cannot protect Kettle directory " + path);
-                }
-                RequireProtectedObjectSecurity(
-                    handle,
-                    path,
-                    true,
-                    "The permanent Kettle directory");
-            }
-            finally
-            {
-                handle.Dispose();
-            }
-        }
-
-        public static void ProtectPermanentFile(string path)
-        {
-            SafeFileHandle handle = OpenNoFollow(
-                path,
-                FILE_READ_ATTRIBUTES | READ_CONTROL | WRITE_DAC,
-                FILE_SHARE_READ | FILE_SHARE_WRITE,
-                0);
-            try
-            {
-                ByHandleFileInformation information = Information(handle, path);
-                if ((information.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0 ||
-                    (information.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 ||
-                    information.NumberOfLinks != 1)
+                else if (isDirectory || isReparse || information.NumberOfLinks != 1)
                 {
                     throw new IOException(
                         "Cannot protect a non-ordinary Kettle file: " + path);
                 }
                 RequireCurrentUserOwner(handle, path);
+                return handle;
+            }
+            catch
+            {
+                handle.Dispose();
+                throw;
+            }
+        }
+
+        private static void ProtectPermanentObject(
+            string path,
+            bool directory,
+            string kind)
+        {
+            using (SafeFileHandle handle = OpenProtectableObject(path, directory))
+            {
                 if (!SetKernelObjectSecurity(
                     handle.DangerousGetHandle(),
                     DACL_SECURITY_INFORMATION,
-                    ProtectedObjectDescriptor(false)))
+                    ProtectedObjectDescriptor(directory)))
                 {
                     throw new Win32Exception(
                         Marshal.GetLastWin32Error(),
-                        "Cannot protect Kettle file " + path);
+                        "Cannot protect Kettle " + kind + " " + path);
                 }
                 RequireProtectedObjectSecurity(
                     handle,
                     path,
-                    false,
-                    "The permanent Kettle file");
+                    directory,
+                    "The permanent Kettle " + kind);
             }
-            finally
-            {
-                handle.Dispose();
-            }
+        }
+
+        public static void ValidatePermanentDirectory(string path)
+        {
+            using (OpenProtectableObject(path, true)) { }
+        }
+
+        public static void ValidatePermanentFile(string path)
+        {
+            using (OpenProtectableObject(path, false)) { }
+        }
+
+        public static void ProtectPermanentDirectory(string path)
+        {
+            ProtectPermanentObject(path, true, "directory");
+        }
+
+        public static void ProtectPermanentFile(string path)
+        {
+            ProtectPermanentObject(path, false, "file");
         }
 
         public static void RequirePermanentFileSecurity(string path)
@@ -1243,6 +1310,13 @@ namespace KettleInstaller
 
         public static DirectoryChainGuard LockRealDirectoryChain(string path)
         {
+            return LockRealDirectoryChain(path, false);
+        }
+
+        public static DirectoryChainGuard LockRealDirectoryChain(
+            string path,
+            bool createMissing)
+        {
             string full = Path.GetFullPath(path);
             string root = Path.GetPathRoot(full);
             if (String.IsNullOrEmpty(root))
@@ -1274,6 +1348,19 @@ namespace KettleInstaller
                 foreach (string component in relative)
                 {
                     current = Path.Combine(current, component);
+                    if (createMissing && !Directory.Exists(current))
+                    {
+                        if (!CreateDirectoryW(current, IntPtr.Zero))
+                        {
+                            int error = Marshal.GetLastWin32Error();
+                            if (error != ERROR_ALREADY_EXISTS)
+                            {
+                                throw new Win32Exception(
+                                    error,
+                                    "Cannot create directory " + current);
+                            }
+                        }
+                    }
                     handles[opened++] = LockRealDirectory(current);
                 }
                 DirectoryChainGuard guard = new DirectoryChainGuard(
@@ -1411,6 +1498,53 @@ namespace KettleInstaller
             return LockTrustedDirectoryChainInner(path, false, true);
         }
 
+        private static bool HasSameFileIdentity(
+            ByHandleFileInformation expected,
+            string path)
+        {
+            SafeFileHandle linked = CreateFileW(
+                path,
+                FILE_READ_ATTRIBUTES,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                IntPtr.Zero,
+                OPEN_EXISTING,
+                FILE_FLAG_OPEN_REPARSE_POINT,
+                IntPtr.Zero);
+            if (linked.IsInvalid)
+            {
+                int error = Marshal.GetLastWin32Error();
+                linked.Dispose();
+                if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND)
+                {
+                    return false;
+                }
+                throw new Win32Exception(
+                    error,
+                    "Cannot verify installer lock path " + path);
+            }
+            using (linked)
+            {
+                ByHandleFileInformation current = Information(linked, path);
+                return (current.FileAttributes & (FILE_ATTRIBUTE_DIRECTORY |
+                        FILE_ATTRIBUTE_REPARSE_POINT)) == 0 &&
+                    current.NumberOfLinks == 1 &&
+                    current.VolumeSerialNumber == expected.VolumeSerialNumber &&
+                    current.FileIndexHigh == expected.FileIndexHigh &&
+                    current.FileIndexLow == expected.FileIndexLow;
+            }
+        }
+
+        public static void AssertUnmappedDeletableFile(string path)
+        {
+            using (OpenNoFollow(
+                path,
+                FILE_WRITE_DATA | DELETE,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                0))
+            {
+            }
+        }
+
         public static InstallerFileLock AcquireExclusiveFileLock(string path)
         {
             SafeFileHandle handle = OpenProtectedFile(path, coordinationFile: true);
@@ -1439,6 +1573,12 @@ namespace KettleInstaller
                     throw new Win32Exception(
                         Marshal.GetLastWin32Error(),
                         "Close Kettle and finish any other update before retrying: " + path);
+                }
+                if (!HasSameFileIdentity(information, path))
+                {
+                    throw new IOException(
+                        "Close Kettle and retry: installer lock file was replaced or removed: " +
+                        path);
                 }
                 if (acl.Count != 1 && !SetKernelObjectSecurity(
                     handle.DangerousGetHandle(),
@@ -2447,7 +2587,15 @@ function ConvertTo-KettleInstallPath {
     if ($Path -cnotmatch '^[A-Za-z]:[\\/](?![\\/])') {
         throw "$Context must be an absolute local drive path."
     }
-    $rawParts = @($Path.Substring(3).Split([char[]]@('\', '/')))
+    $trimmed = if (
+        $Path.Length -gt 3 -and
+        ($Path.EndsWith('\') -or $Path.EndsWith('/'))
+    ) {
+        $Path.Substring(0, $Path.Length - 1)
+    } else {
+        $Path
+    }
+    $rawParts = @($trimmed.Substring(3).Split([char[]]@('\', '/')))
     if ($rawParts.Count -eq 0) {
         throw "$Context must not be a filesystem root."
     }
@@ -2475,7 +2623,7 @@ function ConvertTo-KettleInstallPath {
         }
     }
     try {
-        $full = [System.IO.Path]::GetFullPath($Path).TrimEnd('\', '/')
+        $full = [System.IO.Path]::GetFullPath($trimmed).TrimEnd('\', '/')
     } catch {
         throw "$Context is not a valid absolute Windows path."
     }
@@ -2559,19 +2707,12 @@ function Get-KettleProfileDocument {
     param(
         [Parameter(Mandatory = $true)]
         [string] $Path,
+        [Parameter(Mandatory = $true)]
         [AllowEmptyCollection()]
         [byte[]] $Bytes
     )
 
-    [byte[]] $profileBytes = @()
-    if ($PSBoundParameters.ContainsKey('Bytes')) {
-        $profileBytes = $Bytes
-    } elseif (Test-Path -LiteralPath $Path) {
-        $profileBytes = [KettleInstaller.NativeFileSystemV1]::ReadBoundedRegularFile(
-            $Path,
-            4MB
-        )
-    }
+    [byte[]] $profileBytes = $Bytes
     $offset = 0
     $preamble = New-Object byte[] 0
     if (
@@ -2779,14 +2920,12 @@ function Invoke-KettleProfileIntegration {
     )
 
     $profileDir = Split-Path $ProfilePath -Parent
-    if (-not (Test-Path -LiteralPath $profileDir)) {
-        if ($Remove) {
-            return $false
-        }
-        [void][System.IO.Directory]::CreateDirectory($profileDir)
+    if ($Remove -and -not (Test-Path -LiteralPath $profileDir)) {
+        return $false
     }
     $chain = [KettleInstaller.NativeFileSystemV1]::LockRealDirectoryChain(
-        $profileDir
+        $profileDir,
+        (-not $Remove)
     )
     try {
         for ($attempt = 0; $attempt -lt 4; $attempt++) {
@@ -3813,7 +3952,32 @@ function Invoke-KettlePackageTransactionCleanup {
                     [void]$expected.Add($record.relative)
                 }
             }
-            foreach ($item in Get-ChildItem -LiteralPath $tree -Force -Recurse) {
+            $rootItems = @(
+                Get-ChildItem -LiteralPath $tree -Force -ErrorAction Stop
+            )
+            if ($rootItems.Count -gt 128) {
+                throw 'Installer transaction cleanup exceeded its 128-entry limit.'
+            }
+            $items = @()
+            foreach ($rootItem in $rootItems) {
+                $items += $rootItem
+                if (
+                    ($rootItem.Attributes -band
+                        [System.IO.FileAttributes]::ReparsePoint) -eq 0 -and
+                    $rootItem.PSIsContainer -and
+                    $rootItem.Name -ceq 'shell-integration'
+                ) {
+                    $shellItems = @(
+                        Get-ChildItem -LiteralPath $rootItem.FullName -Force `
+                            -ErrorAction Stop
+                    )
+                    if ($shellItems.Count -gt 4) {
+                        throw 'Installer transaction cleanup exceeded its shell-integration limit.'
+                    }
+                    $items += $shellItems
+                }
+            }
+            foreach ($item in $items) {
                 if (
                     ($item.Attributes -band
                         [System.IO.FileAttributes]::ReparsePoint) -ne 0
@@ -4397,10 +4561,7 @@ function Invoke-KettlePackageTransaction {
             $transactionLock = $null
             throw $publicationError
         }
-        if (
-            $null -ne $journal -and
-            (Test-Path -LiteralPath (Join-Path $transactionRoot 'journal.json'))
-        ) {
+        if (Test-Path -LiteralPath $transactionRoot) {
             try {
                 $transactionLock.Dispose()
                 $transactionLock = $null
@@ -4652,10 +4813,37 @@ function Assert-KettleUpdateArtifactDirectory {
             $Directory.FullName
         )
     try {
-        $files = @(
-            Get-ChildItem -LiteralPath $Directory.FullName -Recurse -Force `
+        $rootItems = @(
+            Get-ChildItem -LiteralPath $Directory.FullName -Force `
                 -ErrorAction Stop
         )
+        if ($Seen.Value + $rootItems.Count -gt 128) {
+            throw 'The managed install tree exceeds its 128-entry limit.'
+        }
+        $files = @()
+        foreach ($rootItem in $rootItems) {
+            $files += $rootItem
+            if (
+                ($rootItem.Attributes -band
+                    [System.IO.FileAttributes]::ReparsePoint) -eq 0 -and
+                $rootItem.PSIsContainer -and
+                $rootItem.Name -ceq 'shell-integration' -and
+                (-not $isBackup -or $orphanBackup -or
+                    ($backupEntries.Keys -clike 'shell-integration/*'))
+            ) {
+                $shellItems = @(
+                    Get-ChildItem -LiteralPath $rootItem.FullName -Force `
+                        -ErrorAction Stop
+                )
+                if ($shellItems.Count -gt 4) {
+                    throw 'The managed shell-integration directory exceeds four entries.'
+                }
+                if ($Seen.Value + $rootItems.Count + $shellItems.Count -gt 128) {
+                    throw 'The managed install tree exceeds its 128-entry limit.'
+                }
+                $files += $shellItems
+            }
+        }
         foreach ($item in $files) {
             $Seen.Value++
             if ($Seen.Value -gt 128) {
@@ -5158,7 +5346,7 @@ function Invoke-KettleManagedInstallTreeRemoval {
     # Keep the saved helper usable until only ownership and locks remain.
     # Before commit, a verified ZIP can undo even a partially moved set.
     Assert-KettleInstallOwnership -Path $Path
-    Remove-KettleIntegration
+    Remove-KettleIncompleteRegistration
     $transactionRoot = $Path + '.install-transaction'
     [KettleInstaller.NativeFileSystemV1]::CreatePrivateDirectory($transactionRoot)
     $guard = [KettleInstaller.NativeFileSystemV1]::LockPrivateDirectory($transactionRoot)
@@ -5188,6 +5376,12 @@ function Invoke-KettleManagedInstallTreeRemoval {
                 Where-Object { $_.Name -cnotin $lockNames }).Count -ne 0) {
                 throw 'The install root changed during uninstall.'
             }
+            foreach ($name in @('kettle.exe', 'kettle.com')) {
+                [KettleInstaller.NativeFileSystemV1]::AssertUnmappedDeletableFile(
+                    (Join-Path $backup $name)
+                )
+            }
+            Remove-KettleIntegration
             $journal.schema = 3
             $journal.phase = 'committed'
             $journal.published = $ownershipFiles.Count
@@ -5214,13 +5408,15 @@ function Protect-KettleLegacyManagedTree {
 
     Assert-KettleInstallOwnership -Path $Path
     Assert-KettleManagedInstallTree -Path $Path
-    [KettleInstaller.NativeFileSystemV1]::ProtectPermanentDirectory($Path)
     $rootItems = @(
         Get-ChildItem -LiteralPath $Path -Force -ErrorAction Stop
     )
     if ($rootItems.Count -gt 128) {
         throw 'Legacy Kettle permission migration exceeded its root entry limit.'
     }
+    $directories = New-Object 'System.Collections.Generic.List[string]'
+    $files = New-Object 'System.Collections.Generic.List[string]'
+    $directories.Add($Path)
     foreach ($item in $rootItems) {
         if (
             ($item.Attributes -band
@@ -5232,9 +5428,7 @@ function Protect-KettleLegacyManagedTree {
             if ($item.Name -cne 'shell-integration') {
                 throw "Legacy Kettle permission migration found an unmanaged directory: $($item.Name)"
             }
-            [KettleInstaller.NativeFileSystemV1]::ProtectPermanentDirectory(
-                $item.FullName
-            )
+            $directories.Add($item.FullName)
             $shellItems = @(
                 Get-ChildItem -LiteralPath $item.FullName -Force `
                     -ErrorAction Stop
@@ -5251,18 +5445,30 @@ function Protect-KettleLegacyManagedTree {
                 ) {
                     throw "Legacy Kettle permission migration found an unmanaged shell entry: $($shellItem.Name)"
                 }
-                [KettleInstaller.NativeFileSystemV1]::ProtectPermanentFile(
-                    $shellItem.FullName
-                )
+                $files.Add($shellItem.FullName)
             }
             continue
         }
         if (-not (Test-KettleManagedRootFileName -Name $item.Name)) {
             throw "Legacy Kettle permission migration found an unmanaged file: $($item.Name)"
         }
-        [KettleInstaller.NativeFileSystemV1]::ProtectPermanentFile(
-            $item.FullName
+        $files.Add($item.FullName)
+    }
+    foreach ($directory in $directories) {
+        [KettleInstaller.NativeFileSystemV1]::ValidatePermanentDirectory(
+            $directory
         )
+    }
+    foreach ($file in $files) {
+        [KettleInstaller.NativeFileSystemV1]::ValidatePermanentFile($file)
+    }
+    foreach ($directory in $directories) {
+        [KettleInstaller.NativeFileSystemV1]::ProtectPermanentDirectory(
+            $directory
+        )
+    }
+    foreach ($file in $files) {
+        [KettleInstaller.NativeFileSystemV1]::ProtectPermanentFile($file)
     }
 }
 
@@ -5461,20 +5667,25 @@ function Assert-KettleShortcutOwnership {
     }
 }
 
-function Remove-KettleIntegration {
+function Remove-KettleIncompleteRegistration {
     if ($portable) { return }
     # An incomplete registration needs the live shortcut and ownership files
     # to be recognized again, so retire it before either can disappear.
-    if ($null -ne $existingRegistration -and -not $existingRegistration.DisplayName) {
+    if ($null -ne $script:existingRegistration -and -not $script:existingRegistration.DisplayName) {
         Remove-Item -LiteralPath $uninstallKey -Force
-        $existingRegistration = $null
+        $script:existingRegistration = $null
     }
+}
+
+function Remove-KettleIntegration {
+    if ($portable) { return }
+    Remove-KettleIncompleteRegistration
     if (Test-Path -LiteralPath $shortcutPath) {
         Assert-KettleShortcutOwnership
         [KettleInstaller.NativeFileSystemV1]::DeleteOrdinaryLeaf($shortcutPath)
         Write-Output "  removed Start menu shortcut"
     }
-    if ($existingRegistration.PathAdded -eq 1 -and (Invoke-KettleUserPathEdit -Remove)) {
+    if ($null -ne $script:existingRegistration -and $script:existingRegistration.PathAdded -eq 1 -and (Invoke-KettleUserPathEdit -Remove)) {
         Write-Output "  removed $Prefix from user PATH"
     }
     if (
@@ -5484,8 +5695,9 @@ function Remove-KettleIntegration {
     ) {
         Write-Output "  removed kettle.ps1 snippet from `$PROFILE"
     }
-    if ($null -ne $existingRegistration) {
+    if ($null -ne $script:existingRegistration) {
         Remove-Item -LiteralPath $uninstallKey -Force
+        $script:existingRegistration = $null
         Write-Output "  removed Add/Remove Programs entry"
     }
 }
@@ -5605,19 +5817,26 @@ if (-not $portable) {
 }
 
 $addProfile = $WithShellIntegration -and -not ($portable -or $Uninstall -or $RefreshIntegration)
-if (($removeProfile -or $addProfile) -and
-    (Test-Path -LiteralPath $profilePath -PathType Leaf)) {
-    $chain = [KettleInstaller.NativeFileSystemV1]::LockRealDirectoryChain((Split-Path $profilePath -Parent))
-    try {
-        $snapshot = [KettleInstaller.NativeFileSystemV1]::CaptureProfile($profilePath, 4MB)
-        try {
-            $document = Get-KettleProfileDocument -Path $profilePath -Bytes $snapshot.Bytes
-            [void](Get-KettleManagedProfileBlock -Text $document.Text)
-        } finally {
-            $snapshot.Dispose()
+if ($removeProfile -or $addProfile) {
+    $profileDir = Split-Path $profilePath -Parent
+    Assert-KettleInstallPathChain -Path $profileDir
+    [KettleInstaller.NativeFileSystemV1]::ValidateFixedDrive($profileDir)
+    if (Test-Path -LiteralPath $profilePath) {
+        if (-not (Test-Path -LiteralPath $profilePath -PathType Leaf)) {
+            throw "PowerShell profile path is not an ordinary file: $profilePath"
         }
-    } finally {
-        $chain.Dispose()
+        $chain = [KettleInstaller.NativeFileSystemV1]::LockRealDirectoryChain($profileDir)
+        try {
+            $snapshot = [KettleInstaller.NativeFileSystemV1]::CaptureProfile($profilePath, 4MB)
+            try {
+                $document = Get-KettleProfileDocument -Path $profilePath -Bytes $snapshot.Bytes
+                [void](Get-KettleManagedProfileBlock -Text $document.Text)
+            } finally {
+                $snapshot.Dispose()
+            }
+        } finally {
+            $chain.Dispose()
+        }
     }
 }
 
@@ -5631,6 +5850,8 @@ if ($Uninstall) {
         try {
             $prefixChain.Verify()
             Assert-KettleInstallOwnership -Path $Prefix
+            $runningRetired = $false
+            $updateRetired = $false
             $updateLock =
                 [KettleInstaller.NativeFileSystemV1]::AcquireExclusiveFileLock(
                     (Join-Path $Prefix '.kettle-update.lock')
@@ -5655,18 +5876,24 @@ if ($Uninstall) {
                     }
                     Remove-KettleManagedRustAtomicTemporarySet -Prefix $Prefix
                     Invoke-KettleManagedInstallTreeRemoval -Path $Prefix
+                    $runningRetired = $runningLock.Retire()
                 } finally {
                     $runningLock.Dispose()
                 }
+                $updateRetired = $updateLock.Retire()
             } finally {
                 $updateLock.Dispose()
             }
-            [KettleInstaller.NativeFileSystemV1]::DeleteOrdinaryLeaf(
-                (Join-Path $Prefix '.kettle-running.lock')
-            )
-            [KettleInstaller.NativeFileSystemV1]::DeleteOrdinaryLeaf(
-                (Join-Path $Prefix '.kettle-update.lock')
-            )
+            if (-not $runningRetired) {
+                [KettleInstaller.NativeFileSystemV1]::DeleteOrdinaryLeaf(
+                    (Join-Path $Prefix '.kettle-running.lock')
+                )
+            }
+            if (-not $updateRetired) {
+                [KettleInstaller.NativeFileSystemV1]::DeleteOrdinaryLeaf(
+                    (Join-Path $Prefix '.kettle-update.lock')
+                )
+            }
             $prefixChain.Verify()
         } finally {
             $prefixChain.Dispose()
@@ -5786,21 +6013,7 @@ try {
             throw 'The install prefix is not a real directory.'
         }
         Assert-KettleNoPendingUpdate -Prefix $Prefix
-        $existingSecurity = $null
-        try {
-            $existingSecurity =
-                [KettleInstaller.NativeFileSystemV1]::LockPermanentDirectoryChain(
-                    $Prefix
-                )
-        } catch {
-            if (-not $MigrateLegacyPermissions) {
-                throw (
-                    'Existing install root does not have Kettle''s protected ' +
-                    'owner/DACL. Re-run this trusted installer with ' +
-                    '-MigrateLegacyPermissions after reviewing the tree. ' +
-                    "Validation detail: $($_.Exception.Message)"
-                )
-            }
+        if ($MigrateLegacyPermissions) {
             if ($sourceMode -eq 'installed') {
                 throw (
                     'Refusing to migrate permissions from the helper inside ' +
@@ -5810,9 +6023,35 @@ try {
             }
             Protect-KettleLegacyManagedTree -Path $Prefix
             Write-Output "  migrated legacy install root and file ACLs"
-        } finally {
-            if ($null -ne $existingSecurity) {
-                $existingSecurity.Dispose()
+        } else {
+            $existingSecurity = $null
+            $existingShellSecurity = $null
+            try {
+                $existingSecurity =
+                    [KettleInstaller.NativeFileSystemV1]::LockPermanentDirectoryChain(
+                        $Prefix
+                    )
+                $existingShell = Join-Path $Prefix 'shell-integration'
+                if (Test-Path -LiteralPath $existingShell) {
+                    $existingShellSecurity =
+                        [KettleInstaller.NativeFileSystemV1]::LockPermanentDirectoryChain(
+                            $existingShell
+                        )
+                }
+            } catch {
+                throw (
+                    'Existing install root does not have Kettle''s protected ' +
+                    'owner/DACL. Re-run this trusted installer with ' +
+                    '-MigrateLegacyPermissions after reviewing the tree. ' +
+                    "Validation detail: $($_.Exception.Message)"
+                )
+            } finally {
+                if ($null -ne $existingShellSecurity) {
+                    $existingShellSecurity.Dispose()
+                }
+                if ($null -ne $existingSecurity) {
+                    $existingSecurity.Dispose()
+                }
             }
         }
     } else {
@@ -6085,13 +6324,11 @@ foreach ($publishedEntry in $packagePlan) {
         (Join-Path $Prefix $publishedEntry.Relative.Replace('/', '\'))
     )
 }
-if (
-    $null -ne $shellIntegrationDst -and
-    (Test-Path -LiteralPath $shellIntegrationDst -PathType Container)
-) {
+$publishedShell = Join-Path $Prefix 'shell-integration'
+if (Test-Path -LiteralPath $publishedShell -PathType Container) {
     $publishedShellSecurity =
         [KettleInstaller.NativeFileSystemV1]::LockPermanentDirectoryChain(
-            $shellIntegrationDst
+            $publishedShell
         )
     $publishedShellSecurity.Dispose()
 }

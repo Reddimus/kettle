@@ -80,6 +80,7 @@ pub(crate) struct SurfaceMotion {
     confirm_shown: Option<ConfirmDialogOverlay>,
     search_shown: Option<SearchOverlay>,
     media_viewer_shown: Option<(MediaLanePanel, Rect4)>,
+    field_owner: Option<FieldOwner>,
     /// The horizontal tab strip's reflow when a tab opens or closes.
     pub(crate) tabs: TabMotion,
 }
@@ -152,51 +153,58 @@ impl SurfaceMotion {
         } else {
             None
         };
-        if self.menu.is_closing()
-            && !menu_open
-            && let Some(shown) = self.menu_shown.take()
-        {
-            overlay.context_menu = Some(shown.menu);
-            overlay.context_menu_parents = shown.parents;
-            if overlay.text_field.is_none() && shown.field.is_some() {
-                overlay.text_field = shown.field;
-                field_owner = Some(FieldOwner::Menu);
+        if self.menu.is_closing() && !menu_open {
+            if let Some(shown) = self.menu_shown.take() {
+                overlay.context_menu = Some(shown.menu);
+                overlay.context_menu_parents = shown.parents;
+                if overlay.text_field.is_none() && shown.field.is_some() {
+                    overlay.text_field = shown.field;
+                    field_owner = Some(FieldOwner::Menu);
+                }
+            } else {
+                self.menu.snap();
             }
         }
-        if self.settings.is_closing()
-            && !settings_open
-            && let Some((settings, field)) = self.settings_shown.take()
-        {
-            overlay.settings = Some(settings);
-            if overlay.text_field.is_none() && field.is_some() {
-                overlay.text_field = field;
-                field_owner = Some(FieldOwner::Settings);
+        if self.settings.is_closing() && !settings_open {
+            if let Some((settings, field)) = self.settings_shown.take() {
+                overlay.settings = Some(settings);
+                if overlay.text_field.is_none() && field.is_some() {
+                    overlay.text_field = field;
+                    field_owner = Some(FieldOwner::Settings);
+                }
+            } else {
+                self.settings.snap();
             }
         }
         if self.confirm.is_closing() && overlay.confirm_dialog.is_none() {
-            overlay.confirm_dialog = self.confirm_shown.take();
+            if let Some(confirm) = self.confirm_shown.take() {
+                overlay.confirm_dialog = Some(confirm);
+            } else {
+                self.confirm.snap();
+            }
         }
-        if self.search.is_closing()
-            && overlay.search.is_none()
-            && let Some(mut search) = self.search_shown.take()
-        {
-            // The scrollbar's match ticks go with the matches.
-            search.match_ticks.clear();
-            overlay.search = Some(search);
+        if self.search.is_closing() && overlay.search.is_none() {
+            if let Some(mut search) = self.search_shown.take() {
+                // The scrollbar's match ticks go with the matches.
+                search.match_ticks.clear();
+                overlay.search = Some(search);
+            } else {
+                self.search.snap();
+            }
         }
-        if self.media_viewer.is_closing()
-            && !viewer_open
-            && let Some((lane, rect)) = self.media_viewer_shown.take()
-        {
-            // When the viewer was pinned into a lane for the same pane, do not
-            // replay the closing modal over the freshly pinned lane.
-            if !overlay.media_lanes.iter().any(|l| l.pane == lane.pane) {
+        if self.media_viewer.is_closing() && !viewer_open {
+            if let Some((lane, rect)) = self.media_viewer_shown.take()
+                && !overlay.media_lanes.iter().any(|l| l.pane == lane.pane)
+            {
                 overlay.media_lanes.push(lane);
                 overlay.media_viewer_rect = Some(rect);
             } else {
+                // When nothing was kept or the viewer was pinned into a lane
+                // for the same pane, do not replay the closing modal.
                 self.media_viewer.snap();
             }
         }
+        self.field_owner = if motion { field_owner } else { None };
 
         let reveal = |transition: Transition, travel: (f32, f32)| {
             let shown = transition.shown(now);
@@ -227,6 +235,7 @@ impl SurfaceMotion {
     /// the frame is done with it. Nothing is kept without `motion`.
     pub(crate) fn keep(&mut self, overlay: &mut Overlay, motion: bool) {
         if !motion {
+            self.field_owner = None;
             self.menu_shown = None;
             self.settings_shown = None;
             self.confirm_shown = None;
@@ -234,23 +243,22 @@ impl SurfaceMotion {
             self.media_viewer_shown = None;
             return;
         }
-        let picker = overlay
-            .context_menu
-            .as_ref()
-            .is_some_and(|menu| menu.picker_header_height > 0.0);
+        let field_owner = self.field_owner.take();
         self.menu_shown = overlay.context_menu.take().map(|menu| MenuShown {
             menu,
             parents: std::mem::take(&mut overlay.context_menu_parents),
-            field: if picker {
-                overlay.text_field.take()
-            } else {
-                None
-            },
+            field: (field_owner == Some(FieldOwner::Menu))
+                .then(|| overlay.text_field.take())
+                .flatten(),
         });
-        self.settings_shown = overlay
-            .settings
-            .take()
-            .map(|settings| (settings, overlay.text_field.take()));
+        self.settings_shown = overlay.settings.take().map(|settings| {
+            (
+                settings,
+                (field_owner == Some(FieldOwner::Settings))
+                    .then(|| overlay.text_field.take())
+                    .flatten(),
+            )
+        });
         self.confirm_shown = overlay.confirm_dialog.take();
         self.search_shown = overlay.search.take();
         self.media_viewer_shown = (!self.media_viewer_fullscreen)
@@ -306,6 +314,7 @@ impl SurfaceMotion {
             transition.snap();
         }
         self.tabs.drawn.clear();
+        self.field_owner = None;
         self.menu_shown = None;
         self.settings_shown = None;
         self.confirm_shown = None;
@@ -365,6 +374,7 @@ impl TabMotion {
 
     /// Forget the strip: it is hidden, vertical, or not drawn.
     pub(crate) fn forget(&mut self) {
+        self.transition.snap();
         self.drawn.clear();
     }
 
@@ -403,7 +413,7 @@ impl TabMotion {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum FieldOwner {
     Menu,
     Settings,
@@ -796,5 +806,87 @@ mod tests {
         assert!(!surfaces.is_active());
         let closed = draw(&mut surfaces, Overlay::default(), &at(t0, true, None));
         assert!(!closed.menu);
+    }
+
+    #[test]
+    fn closing_picker_does_not_steal_settings_text_field() {
+        let t0 = Instant::now();
+        let mut surfaces = SurfaceMotion::default();
+        let key = Some(MenuKey::Palette);
+        draw(&mut surfaces, with_menu(true), &at(t0, true, key));
+        let t1 = t0 + OPEN;
+        surfaces.poll(t1, true);
+        draw(&mut surfaces, with_menu(true), &at(t1, true, key));
+
+        let mut settings_field = field();
+        settings_field.text = "settings".into();
+        let mut overlay = Overlay {
+            settings: Some(SettingsOverlay::default()),
+            text_field: Some(settings_field),
+            ..Overlay::default()
+        };
+        surfaces.apply(&mut overlay, &at(t1, true, None));
+        assert!(overlay.context_menu.is_some());
+        assert_eq!(overlay.motion.text_field, overlay.motion.settings);
+        surfaces.keep(&mut overlay, true);
+        assert!(surfaces.field_owner.is_none());
+        assert!(
+            surfaces
+                .menu_shown
+                .as_ref()
+                .is_some_and(|m| m.field.is_none())
+        );
+        assert_eq!(
+            surfaces
+                .settings_shown
+                .as_ref()
+                .and_then(|(_, f)| f.as_ref())
+                .map(|f| f.text.as_str()),
+            Some("settings")
+        );
+        let closing = draw(
+            &mut surfaces,
+            Overlay::default(),
+            &at(t1 + FRAME, true, None),
+        );
+        assert!(closing.settings && closing.field);
+    }
+
+    #[test]
+    fn forget_and_empty_closing_transitions_snap_immediately() {
+        let t0 = Instant::now();
+        let mut tabs = TabMotion::default();
+        tabs.remember([(1, (0.0, 0.0, 100.0, 20.0)), (2, (100.0, 0.0, 100.0, 20.0))].into_iter());
+        tabs.sync(3, t0, true);
+        assert!(tabs.transition.is_active());
+        tabs.forget();
+        assert!(!tabs.transition.is_active());
+
+        for opened in [
+            with_menu(false),
+            Overlay {
+                settings: Some(SettingsOverlay::default()),
+                ..Overlay::default()
+            },
+            Overlay {
+                confirm_dialog: Some(ConfirmDialogOverlay::default()),
+                ..Overlay::default()
+            },
+            Overlay {
+                media_viewer_rect: Some((0.0, 0.0, 100.0, 100.0)),
+                media_lanes: vec![lane(Some("Pin"), (0.0, 0.0, 100.0, 100.0))],
+                ..Overlay::default()
+            },
+        ] {
+            let mut surfaces = SurfaceMotion::default();
+            draw(&mut surfaces, opened, &at(t0, true, Some(MenuKey::Context)));
+            surfaces.snap();
+            let closed = draw(
+                &mut surfaces,
+                Overlay::default(),
+                &at(t0 + FRAME, true, None),
+            );
+            assert!(!closed.menu && !closed.settings && !surfaces.is_active());
+        }
     }
 }

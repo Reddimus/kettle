@@ -191,9 +191,10 @@ takes priority, so put `kettle.desktop` on its first line instead. Apps that
 open commands in your default terminal then use Kettle too.
 
 On other Linux desktops, add a custom keyboard shortcut that runs `kettle`.
-On Windows, open the Kettle Start menu shortcut's file location, then set
-**Properties → Shortcut key**. Pressing `T` there gives Ctrl+Alt+T. If Kettle
-is already running, the shortcut opens a new window.
+On Windows, create a separate desktop shortcut to `kettle.exe` (leaving the
+installer's Start menu shortcut untouched) and set **Properties → Shortcut
+key**. Pressing `T` there gives Ctrl+Alt+T. If Kettle is already running, the
+shortcut opens a new window.
 
 ## Package managers and Nix
 

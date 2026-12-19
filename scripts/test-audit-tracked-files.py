@@ -211,6 +211,21 @@ class TrackedFileAuditTests(unittest.TestCase):
             self.assertEqual(report["errors"], [])
             self.assertEqual(report["warnings"], [])
 
+    def test_escaping_local_markdown_link_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            write_lf(base / "outside.md", "# Outside\n")
+            root = base / "repo"
+            root.mkdir()
+            write_lf(root / "README.md", "[escape](../outside.md)\n")
+            initialize_repository(root)
+
+            report = AUDIT.audit(root)
+
+            self.assertIn(
+                "README.md: unresolved local link ../outside.md", report["errors"]
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

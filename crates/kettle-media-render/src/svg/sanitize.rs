@@ -741,16 +741,11 @@ fn write_with_styles(document: &Document<'_>, generated: bool) -> Result<String,
             }
             let plain_href = plain(node, "href").and_then(fragment).is_some();
             // CSS, the element's `style` last, replaces presentation
-            // attributes: the last value of each property is written.
-            let mut applied: Vec<css::Applied> = Vec::new();
-            let styles = match &sheets {
+            // attributes: both style sheets already return one value per property.
+            let mut applied = match &sheets {
                 Sheets::External(sheets) => sheets.applied(node)?,
                 Sheets::Generated(sheets) => sheets.applied(node)?,
             };
-            for (property, value) in styles {
-                applied.retain(|(name, _)| *name != property);
-                applied.push((property, value));
-            }
             // The size this element's text computes to: a relative size in a
             // generated diagram resolves against its parent's.
             let parent_size = sizes.last().copied().unwrap_or(DEFAULT_FONT_SIZE);

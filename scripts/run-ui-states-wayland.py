@@ -319,23 +319,25 @@ class Native:
         for raw in children:
             pid = int(raw)
             handle = self.smoke.StableProcessHandle.open(pid)
-            if not handle.matches_current() or self.smoke._linux_process_parent(pid) != weston.proc.pid:
-                handle.close()
-                raise RuntimeError('Weston child identity/parent changed')
-            executable = os.readlink(f'/proc/{pid}/exe')
-            # fork precedes exec of the shell client. Do not mistake that
-            # brief, still-Weston executable for a ready desktop-shell client.
-            if Path(executable).name == 'weston' and len(children) == 1:
-                handle.close()
-                return False
-            record = {'name': 'weston-client', 'pid': pid, 'identity': handle.identity,
-                      'executable': executable, 'parent': weston.proc.pid}
-            if any(previous.identity == handle.identity for previous, _ in self.weston_clients):
-                handle.close()
-            else:
-                self.records.append(record)
-                self.weston_clients.append((handle, record))
-                save(self.directory / 'processes.json', self.records)
+            owned = False
+            try:
+                if not handle.matches_current() or self.smoke._linux_process_parent(pid) != weston.proc.pid:
+                    raise RuntimeError('Weston child identity/parent changed')
+                executable = os.readlink(f'/proc/{pid}/exe')
+                # fork precedes exec of the shell client. Do not mistake that
+                # brief, still-Weston executable for a ready desktop-shell client.
+                if Path(executable).name == 'weston' and len(children) == 1:
+                    return False
+                record = {'name': 'weston-client', 'pid': pid, 'identity': handle.identity,
+                          'executable': executable, 'parent': weston.proc.pid}
+                if not any(previous.identity == handle.identity for previous, _ in self.weston_clients):
+                    self.records.append(record)
+                    self.weston_clients.append((handle, record))
+                    owned = True
+                    save(self.directory / 'processes.json', self.records)
+            finally:
+                if not owned:
+                    handle.close()
             if Path(executable).name != 'weston-desktop-shell':
                 unexpected = True
             record['ps_before_cleanup'] = self.ps(pid)

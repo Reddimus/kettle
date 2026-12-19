@@ -282,6 +282,7 @@ fn settings_reset_segments_share_an_outline_and_switches_keep_four_logical_pixel
     for control in [
         SettingsControl::Value,
         SettingsControl::Choice,
+        SettingsControl::Number,
         SettingsControl::Toggle(false),
     ] {
         set.rows[0].control = control;
@@ -389,6 +390,7 @@ fn settings_new_control_surfaces_and_inks_meet_their_adjacent_backgrounds() {
                     SettingsControl::Value,
                     SettingsControl::Text,
                     SettingsControl::Choice,
+                    SettingsControl::Number,
                     SettingsControl::Toggle(true),
                 ] {
                     for disabled in [false, true] {
@@ -396,8 +398,12 @@ fn settings_new_control_surfaces_and_inks_meet_their_adjacent_backgrounds() {
                         set.rows[0].control = control;
                         set.rows[0].disabled = disabled;
                         set.rows[0].unavailable = true;
-                        let well =
-                            matches!(control, SettingsControl::Value | SettingsControl::Text);
+                        let well = matches!(
+                            control,
+                            SettingsControl::Value
+                                | SettingsControl::Text
+                                | SettingsControl::Number
+                        );
                         let switch = matches!(control, SettingsControl::Toggle(_));
                         let ink = settings_text_color(
                             &set,

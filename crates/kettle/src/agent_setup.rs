@@ -1192,8 +1192,9 @@ fn kettle_status(found: Result<bool, &kettle_ctl::CtlError>) -> &'static str {
 /// plugin and, when it did not, what is known of why. `saved` is the saved
 /// setting and `previews` whether the Kettle this shell reaches has its
 /// agent previews on, when one answered: a Kettle started with them off
-/// offers new panes nothing, whatever is saved. A policy managed remotely
-/// is not visible to Kettle.
+/// offers new panes nothing, whatever is saved. Kettle reads cached remote
+/// policy, but not an uncached remote policy, a helper command, or
+/// `--managed-settings`.
 fn claude_status_text(
     status: kettle_ui::ClaudeStatus,
     saved: bool,
@@ -1216,8 +1217,8 @@ fn claude_status_text(
         }
         (false, false, true) => {
             "this pane started without Kettle's plugin; new panes get it (Claude Code \
-             previews is on in your saved settings), unless a policy your organization \
-             manages remotely, which Kettle cannot see, forbids it"
+             previews is on in your saved settings), unless an uncached remote policy, \
+             a helper command, or --managed-settings forbids it"
         }
         (false, false, false) => {
             "this pane started without Kettle's plugin; turn on Settings, Agents, Claude Code \
@@ -2872,8 +2873,8 @@ update|upgrade
 
     /// The Claude Code line names the plugin in this pane, a local policy
     /// that forbids it, the saved setting, a Kettle running with its
-    /// previews off, and that a remotely managed policy is not visible to
-    /// Kettle.
+    /// previews off, and notes policy sources Kettle cannot see (uncached
+    /// remote policy, helper commands, or `--managed-settings`).
     #[test]
     fn the_claude_line_names_the_plugin_policy_and_setting() {
         let status = |in_pane, forbidden| kettle_ui::ClaudeStatus {

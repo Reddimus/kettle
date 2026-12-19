@@ -113,10 +113,16 @@ fn undercurl_phase_spans_a_two_cell_period_instead_of_resetting_every_cell() {
     // OFFSETS table is a real symmetric wave, not an arbitrary jump.
     assert_eq!(col0[0], base_y_for_test());
     assert_eq!(col1[0], base_y_for_test());
+    assert!(
+        col0.iter()
+            .chain(&col1)
+            .all(|&top| top >= Y && top + 1.0 <= Y + CH),
+        "undercurl must stay inside its row"
+    );
 }
 
 fn base_y_for_test() -> f32 {
-    Y + CH - 2.0
+    Y + CH - 3.0
 }
 
 #[test]

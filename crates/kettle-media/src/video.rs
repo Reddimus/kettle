@@ -119,6 +119,12 @@ impl std::fmt::Debug for Playback {
 /// A session's frames in presentation order, each exactly the opened size in
 /// straight RGBA. One thread takes them while the session plays.
 pub trait FrameSource: Send {
+    /// An interrupt for a source that can block on another process. Ending a
+    /// session calls it before the worker returns or exits.
+    fn cancellation(&self) -> Option<std::sync::Arc<dyn Fn() + Send + Sync>> {
+        None
+    }
+
     /// Write the next frame into `rgba`, exactly its size, and return its
     /// time in ms of the video; `Ok(None)` once the video has ended. A
     /// decoder with a clock of its own pauses while `gate` does, and every

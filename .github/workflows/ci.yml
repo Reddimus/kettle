@@ -139,6 +139,12 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo build --locked --workspace --all-targets
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Core crate clippy without workspace feature unification
+        if: runner.os == 'Linux'
+        run: cargo clippy --locked -p kettle-core --all-targets -- -D warnings
+      - name: Fuzz workspace fmt and clippy
+        if: runner.os == 'Linux'
+        run: just fuzz-check
       - run: cargo test --locked --workspace --no-fail-fast
       - name: OpenGL 3.3 glyph atlas bindings
         if: runner.os == 'Linux'

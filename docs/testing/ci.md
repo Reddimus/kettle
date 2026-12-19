@@ -74,6 +74,9 @@ macOS adds these checks inside `build`:
 - Required Kettle-owned agent CLI probes; unavailable third-party clients skip.
 - Hidden zsh job-control fixtures and negative controls.
 - Offscreen GPU-info, menu, and PNG checks on the runner's Metal adapter.
+- UI-state geometry via
+  `capture-ui-states.py --geometry-only --geometry-height 640` (`en`/`es`,
+  dark/light themes, and default/narrow sizes; artifacts uploaded).
 
 The Windows `build` job also runs the following checks.
 

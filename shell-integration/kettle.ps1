@@ -161,6 +161,7 @@ if (-not $global:__kettle_prompt_installed) {
         # Return B with the prompt so it lands where input begins.
         return "$rendered$esc]133;B$bel"
     }
+    $global:__kettle_prompt_installed = $true
 
     function global:__kettle_completion_field([string]$Value, [int]$Limit) {
         Set-StrictMode -Off
@@ -578,7 +579,7 @@ if (-not $global:__kettle_prompt_installed) {
 
     # Leave custom Enter handlers intact.
     if (Get-Module -ListAvailable PSReadLine) {
-        & {
+        try {
             $enterHandler = Get-PSReadLineKeyHandler -Bound |
                 Where-Object { $_.Key -eq 'Enter' } |
                 Select-Object -First 1
@@ -620,7 +621,8 @@ if (-not $global:__kettle_prompt_installed) {
             $backtabHandler = Get-PSReadLineKeyHandler -Bound |
                 Where-Object { $_.Key -eq 'Shift+Tab' } |
                 Select-Object -First 1
-            if ($env:KETTLE_COMPLETION_OVERLAY -eq '1' -and
+            if ($env:TERM_PROGRAM -eq 'kettle' -and
+                $env:KETTLE_COMPLETION_OVERLAY -eq '1' -and
                 [string]::IsNullOrEmpty($env:TMUX) -and
                 [string]::IsNullOrEmpty($env:STY) -and
                 $null -ne $tabHandler -and
@@ -637,9 +639,7 @@ if (-not $global:__kettle_prompt_installed) {
                     }
                 }
             }
-        }
+        } catch {}
     }
-
-    $global:__kettle_prompt_installed = $true
 }
 }

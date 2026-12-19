@@ -450,7 +450,7 @@ script-fixture-self-test: quick-terminal-portal-self-test vm-launcher-test
 # clipboard.
 [unix]
 stress-live *scenarios:
-    cargo build --locked -p kettle -p kettle-media-worker
+    cargo build --locked --target-dir target -p kettle -p kettle-media-worker
     python3 scripts/check-stress-live.py --kettle target/debug/kettle --out-dir target/diagnostics/stress-live {{scenarios}}
 
 # Pin the eligibility rule in macos-compare.sh's embedded scorer: Kettle-only
@@ -1060,9 +1060,9 @@ split-repro *ARGS:
 # Exercise shell editing across Unix job control without an authenticated client.
 [unix]
 job-control-smoke: release
-    python3 scripts/check-job-control-smoke.py --kettle "${CARGO_TARGET_DIR:-./target}/release/kettle" --background
-    python3 scripts/check-job-control-smoke.py --kettle "${CARGO_TARGET_DIR:-./target}/release/kettle" --alternate --background
-    python3 scripts/check-job-control-smoke.py --kettle "${CARGO_TARGET_DIR:-./target}/release/kettle" --negative-controls
+    python3 scripts/check-job-control-smoke.py --kettle ./target/release/kettle --background
+    python3 scripts/check-job-control-smoke.py --kettle ./target/release/kettle --alternate --background
+    python3 scripts/check-job-control-smoke.py --kettle ./target/release/kettle --negative-controls
 
 # Reproduce app-level zoom keybind matching without compositor key injection.
 # Captures dispatch_keybind/ui_geometry under target/diagnostics/zoom-keybind-*.

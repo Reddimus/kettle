@@ -294,8 +294,9 @@ sizes, and native full screen is undone on close only if the viewer entered
 it. The interaction follows YouTube's split between
 [window-adaptive sizing and Theater mode](https://support.google.com/youtube/answer/6052392?hl=en)
 and its [player keyboard controls](https://support.google.com/youtube/answer/7631406?hl=en):
-K, Space, T, F and Esc in the focused viewer. It opens paused, keeps controls
-visible and leaves terminal input ownership alone.
+K, Space, T, F and Esc in the focused viewer. It opens paused and keeps
+controls visible; the centered overlay viewer owns window input, while a pinned
+lane leaves keyboard input with the terminal until focused.
 
 Video frames use an aspect-preserving fit that can upscale; still images keep
 the native-pixel cap. The controls follow the bottom of the fitted picture and

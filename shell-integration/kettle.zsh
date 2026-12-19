@@ -119,8 +119,9 @@ kettle_completion_show() {
 }
 
 kettle_completion_clear() {
+  emulate -L zsh
   typeset -gi __kettle_completion_generation
-  (( __kettle_completion_generation++ ))
+  (( ++__kettle_completion_generation ))
   print -rn -- $'\e]777;kettle-completion;1;clear;'"$__kettle_completion_generation"$'\a'
 }
 __kettle_correlation_begin() {
@@ -199,13 +200,18 @@ __kettle_correlation_install() {
   done
   typeset -g __kettle_correlation_snapshot="$(__kettle_correlation_inventory)"
 }
-typeset -g __kettle_pending_token='' __kettle_command_token='' __kettle_active_token=''
-typeset -g __kettle_correlation_snapshot=''
-typeset -gi __kettle_correlation_enabled=0
-if __kettle_correlation_install; then __kettle_correlation_enabled=1; fi
+(( ${+__kettle_pending_token} )) || typeset -g __kettle_pending_token=''
+(( ${+__kettle_command_token} )) || typeset -g __kettle_command_token=''
+(( ${+__kettle_active_token} )) || typeset -g __kettle_active_token=''
+(( ${+__kettle_correlation_snapshot} )) || typeset -g __kettle_correlation_snapshot=''
+if (( ! ${+__kettle_correlation_enabled} )); then
+  typeset -gi __kettle_correlation_enabled=0
+  if __kettle_correlation_install; then __kettle_correlation_enabled=1; fi
+fi
 autoload -Uz add-zsh-hook
 __kettle_precmd() {
   local command_status=$?
+  emulate -L zsh
   __kettle_command_token=''
   __kettle_pending_token=''
   __kettle_correlation_enabled=0
@@ -236,6 +242,6 @@ __kettle_preexec() {
 }
 add-zsh-hook precmd __kettle_precmd
 add-zsh-hook preexec __kettle_preexec
-if [[ "$PS1" != *$'%{\e]133;B\a%}' ]]; then
-  PS1="$PS1"$'%{\e]133;B\a%}'
+if [[ "${PS1-}" != *$'%{\e]133;B\a%}' ]]; then
+  PS1="${PS1-}"$'%{\e]133;B\a%}'
 fi

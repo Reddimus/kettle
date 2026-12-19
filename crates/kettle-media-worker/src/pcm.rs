@@ -325,19 +325,30 @@ impl Speaker for PulseSpeaker {
         (!self.failed).then(|| self.output.take_free()).flatten()
     }
     fn enqueue(&mut self, index: usize, samples: &[f32]) -> Result<(), ()> {
+        if self.failed {
+            return Err(());
+        }
         self.output.enqueue(index, samples).map_err(drop)
     }
     fn start(&mut self) -> Result<(), ()> {
+        if self.failed {
+            return Err(());
+        }
         self.output.start().map_err(drop)
     }
     fn pause(&mut self) -> Result<(), ()> {
         self.output.pause().map_err(drop)
     }
-    fn set_muted(&mut self, muted: bool) {
+    fn set_muted(&mut self, muted: bool) -> Result<(), ()> {
+        if self.failed {
+            return Err(());
+        }
         if self.output.set_muted(muted).is_err() {
             let _ = self.output.pause();
             self.failed = true;
+            return Err(());
         }
+        Ok(())
     }
     fn played(&self) -> Option<(f64, Instant)> {
         (!self.failed).then(|| self.output.played()).flatten()

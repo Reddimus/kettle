@@ -281,8 +281,11 @@ Recordings and session logs share one bounded persistence transport with
 nonblocking admission. A full queue closes that capture explicitly, drains
 what was accepted and reports the overload (the GUI shows
 `[REC INCOMPLETE]`), because a marker written into a full queue could not be
-guaranteed. The worker owns opening, flushing and destroying the files, so no
-event loop, exec lifecycle or parser does filesystem I/O. A short write is
+guaranteed. In the GUI, the worker owns opening, flushing and destroying the
+files, so no event loop or parser does filesystem I/O. `kettle exec --record`
+instead opens the file and flushes its header synchronously at startup before
+creating the PTY so it fails closed on setup errors (see
+[Session recording](../RECORDING.md)). A short write is
 truncated back to the last complete record, keeping a valid NDJSON prefix.
 GUI development recording subscribes to the same output fan-out as redraw and
 close drains, so it cannot steal output from Lua or skip a pane's final bytes.

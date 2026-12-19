@@ -1,12 +1,13 @@
 //! Global hotkeys with scoped native registrations; no accessibility permission.
 use crate::app::UserEvent;
 use kettle_config::keybinds::Trigger;
-#[cfg(any(unix, test))]
+#[cfg(any(unix, windows, test))]
 use kettle_config::keybinds::{Key, Mods};
 use winit::event_loop::EventLoopProxy;
 
-// Carbon virtual key codes are physical US positions. X11 uses keysyms and
-// resolves them against the server's current keyboard mapping at registration.
+// Carbon virtual key codes are physical US positions. X11 (keysyms) and
+// Windows (VkKeyScanW) resolve character keys against the active keyboard
+// layout at registration.
 #[cfg(any(target_os = "macos", test))]
 fn carbon_trigger(mut trigger: Trigger) -> Trigger {
     if let Key::Char(symbol) = trigger.key
@@ -115,6 +116,70 @@ fn carbon_mods(mods: Mods) -> u32 {
     value
 }
 
+#[cfg(any(windows, test))]
+fn win32_named_vk(key: Key) -> Option<u32> {
+    Some(match key {
+        Key::Backspace => 0x08,
+        Key::Tab => 0x09,
+        Key::Enter => 0x0d,
+        Key::Escape => 0x1b,
+        Key::PageUp => 0x21,
+        Key::PageDown => 0x22,
+        Key::End => 0x23,
+        Key::Home => 0x24,
+        Key::Left => 0x25,
+        Key::Up => 0x26,
+        Key::Right => 0x27,
+        Key::Down => 0x28,
+        Key::Delete => 0x2e,
+        Key::Menu => 0x5d,
+        Key::F(n @ 1..=24) => 0x70 + u32::from(n - 1),
+        _ => return None,
+    })
+}
+
+#[cfg(any(windows, test))]
+fn win32_vk_scan(scan: i16) -> Option<(u32, Mods)> {
+    if scan == -1 {
+        return None;
+    }
+    let raw = scan as u16;
+    let vk = raw & 0x00ff;
+    let shift = (raw >> 8) as u8;
+    // Reject missing VKs and non-MOD_* shift bits (Hankaku / reserved).
+    if vk == 0 || vk == 0xff || shift & !0x07 != 0 {
+        return None;
+    }
+    let mut mods = Mods::empty();
+    if shift & 0x01 != 0 {
+        mods |= Mods::SHIFT;
+    }
+    if shift & 0x02 != 0 {
+        mods |= Mods::CTRL;
+    }
+    if shift & 0x04 != 0 {
+        mods |= Mods::ALT;
+    }
+    Some((u32::from(vk), mods))
+}
+
+#[cfg(any(windows, test))]
+fn win32_mods(mods: Mods) -> u32 {
+    // MOD_NOREPEAT (0x4000) keeps held-key auto-repeat from re-toggling.
+    let mut value = 0x4000;
+    for (modifier, bit) in [
+        (Mods::ALT, 0x0001),
+        (Mods::CTRL, 0x0002),
+        (Mods::SHIFT, 0x0004),
+        (Mods::SUPER, 0x0008),
+    ] {
+        if mods.contains(modifier) {
+            value |= bit;
+        }
+    }
+    value
+}
+
 #[cfg(any(all(unix, not(target_os = "macos")), test))]
 fn x11_keysym(key: Key) -> Option<u32> {
     Some(match key {
@@ -209,9 +274,11 @@ fn x11_modifier_mask(
 
 #[cfg(target_os = "macos")]
 pub(crate) use macos::Registration;
+#[cfg(windows)]
+pub(crate) use win32::Registration;
 #[cfg(all(unix, not(target_os = "macos")))]
 pub(crate) use x11::Registration;
-#[cfg(not(any(unix, target_os = "macos")))]
+#[cfg(not(any(unix, windows)))]
 pub(crate) struct Registration;
 
 pub(crate) fn register(
@@ -219,20 +286,20 @@ pub(crate) fn register(
     proxy: EventLoopProxy<UserEvent>,
     wayland: bool,
 ) -> Result<Option<Registration>, String> {
-    if wayland || cfg!(windows) {
+    if wayland {
         static LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         if !LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
             log::info!(
-                "quick-terminal-hotkey is not registered on Wayland or Windows; bind `kettle quick-terminal` in desktop shortcut settings"
+                "quick-terminal-hotkey is not registered on Wayland without the portal; bind `kettle quick-terminal` in desktop shortcut settings"
             );
         }
         return Ok(None);
     }
-    #[cfg(any(target_os = "macos", unix))]
+    #[cfg(any(unix, windows))]
     {
         Registration::new(trigger, proxy).map(Some)
     }
-    #[cfg(not(any(target_os = "macos", unix)))]
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = (trigger, proxy);
         Ok(None)
@@ -276,6 +343,9 @@ mod macos {
         kind: u32,
     }
     const SIGNATURE: u32 = u32::from_be_bytes(*b"Kttl");
+    // CarbonEvents.h: kEventHotKeyPressed = 5, kEventHotKeyReleased = 6.
+    const K_EVENT_HOT_KEY_PRESSED: u32 = 5;
+    const K_EVENT_HOT_KEY_RELEASED: u32 = 6;
     #[link(name = "Carbon", kind = "framework")]
     unsafe extern "C" {
         fn GetApplicationEventTarget() -> Ref;
@@ -335,7 +405,7 @@ mod macos {
         // SAFETY: Registration owns this stable Box until the handler is removed.
         let callback = unsafe { &*data.cast::<Callback>() };
         // SAFETY: Carbon supplied a live EventRef to this callback.
-        if unsafe { GetEventKind(event) } == 9 {
+        if unsafe { GetEventKind(event) } == K_EVENT_HOT_KEY_RELEASED {
             callback.held.set(false);
         } else if !callback.held.replace(true) {
             let _ = callback.proxy.send_event(UserEvent::ToggleQuickTerminal);
@@ -360,11 +430,11 @@ mod macos {
             let events = [
                 EventType {
                     class: u32::from_be_bytes(*b"keyb"),
-                    kind: 6,
+                    kind: K_EVENT_HOT_KEY_PRESSED,
                 },
                 EventType {
                     class: u32::from_be_bytes(*b"keyb"),
-                    kind: 9,
+                    kind: K_EVENT_HOT_KEY_RELEASED,
                 },
             ];
             // SAFETY: called on the UI thread, with stable callback data and correctly sized output pointers.
@@ -600,6 +670,116 @@ mod x11 {
     }
 }
 
+#[cfg(windows)]
+mod win32 {
+    use super::*;
+    use std::sync::mpsc;
+    use windows::Win32::{
+        Foundation::{LPARAM, WPARAM},
+        System::Threading::GetCurrentThreadId,
+        UI::{
+            Input::KeyboardAndMouse::{
+                HOT_KEY_MODIFIERS, RegisterHotKey, UnregisterHotKey, VkKeyScanW,
+            },
+            WindowsAndMessaging::{
+                GetMessageW, MSG, PM_NOREMOVE, PeekMessageW, PostThreadMessageW, WM_HOTKEY, WM_QUIT,
+            },
+        },
+    };
+
+    const HOTKEY_ID: i32 = 1;
+
+    pub(crate) struct Registration {
+        thread_id: u32,
+        worker: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl Registration {
+        pub fn new(trigger: Trigger, proxy: EventLoopProxy<UserEvent>) -> Result<Self, String> {
+            let (vk, required_mods) = match trigger.key {
+                Key::Char(ch) => {
+                    let unit =
+                        u16::try_from(ch as u32).map_err(|_| "unsupported Windows hotkey")?;
+                    // Query the UI thread's active keyboard layout before spawning the worker.
+                    // SAFETY: VkKeyScanW takes a UTF-16 code unit and has no preconditions.
+                    win32_vk_scan(unsafe { VkKeyScanW(unit) })
+                        .ok_or("key is absent from the Windows keyboard layout")?
+                }
+                key => (
+                    win32_named_vk(key).ok_or("unsupported Windows hotkey")?,
+                    Mods::empty(),
+                ),
+            };
+            let mods = HOT_KEY_MODIFIERS(win32_mods(trigger.mods | required_mods));
+            let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<u32, String>>(1);
+            let worker = std::thread::Builder::new()
+                .name("quick-hotkey".into())
+                .spawn(move || {
+                    // SAFETY: querying the calling thread's ID has no preconditions.
+                    let thread_id = unsafe { GetCurrentThreadId() };
+                    let mut msg = MSG::default();
+                    // Create this thread's message queue before publishing `thread_id` so an
+                    // immediate drop never races ahead of queue initialization.
+                    // SAFETY: `msg` is a valid writable `MSG` on the calling thread.
+                    unsafe {
+                        let _ = PeekMessageW(&mut msg, None, WM_HOTKEY, WM_HOTKEY, PM_NOREMOVE);
+                    }
+                    // SAFETY: thread-owned registration (`hwnd = None`); unregistered before exit.
+                    if let Err(error) = unsafe { RegisterHotKey(None, HOTKEY_ID, mods, vk) } {
+                        let _ = ready_tx.send(Err(format!("RegisterHotKey: {error}")));
+                        return;
+                    }
+                    if ready_tx.send(Ok(thread_id)).is_ok() {
+                        loop {
+                            // SAFETY: `msg` is a valid writable `MSG` for this thread's queue.
+                            if unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 <= 0 {
+                                break;
+                            }
+                            if msg.message == WM_HOTKEY
+                                && msg.wParam.0 == HOTKEY_ID as usize
+                                && proxy.send_event(UserEvent::ToggleQuickTerminal).is_err()
+                            {
+                                break;
+                            }
+                        }
+                    }
+                    // SAFETY: `HOTKEY_ID` was registered on this thread above and stays owned here.
+                    unsafe {
+                        let _ = UnregisterHotKey(None, HOTKEY_ID);
+                    }
+                })
+                .map_err(|error| error.to_string())?;
+            match ready_rx.recv() {
+                Ok(Ok(thread_id)) => Ok(Self {
+                    thread_id,
+                    worker: Some(worker),
+                }),
+                Ok(Err(error)) => {
+                    let _ = worker.join();
+                    Err(error)
+                }
+                Err(_) => {
+                    let _ = worker.join();
+                    Err("Windows hotkey worker exited before registering".into())
+                }
+            }
+        }
+    }
+
+    impl Drop for Registration {
+        fn drop(&mut self) {
+            if let Some(worker) = self.worker.take() {
+                // Windows cannot recycle `thread_id` while `worker` holds its thread handle open.
+                // SAFETY: `thread_id` identifies `worker`, whose queue exists before `new` returns.
+                unsafe {
+                    let _ = PostThreadMessageW(self.thread_id, WM_QUIT, WPARAM(0), LPARAM(0));
+                }
+                let _ = worker.join();
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -719,5 +899,21 @@ mod tests {
         let option_a = kettle_config::parse_quick_terminal_hotkey("alt+a").unwrap();
         assert_eq!(carbon_key(carbon_trigger(option_a).key), Some(0));
         assert_eq!(carbon_mods(option_a.mods), 1 << 11);
+        assert_eq!(win32_named_vk(cmd_escape.key), Some(0x1b));
+        assert_eq!(win32_named_vk(ctrl_menu.key), Some(0x5d));
+        assert_eq!(win32_named_vk(Key::F(1)), Some(0x70));
+        assert_eq!(win32_named_vk(Key::F(24)), Some(0x87));
+        assert_eq!(win32_named_vk(Key::F(0)), None);
+        assert_eq!(win32_named_vk(Key::F(25)), None);
+        assert_eq!(win32_named_vk(Key::Char('a')), None);
+        assert_eq!(win32_vk_scan(0x00bb), Some((0xbb, Mods::empty())));
+        assert_eq!(win32_vk_scan(0x01c0), Some((0xc0, Mods::SHIFT)));
+        assert_eq!(win32_vk_scan(0x06bb), Some((0xbb, Mods::CTRL | Mods::ALT)));
+        assert_eq!(win32_vk_scan(-1), None);
+        assert_eq!(win32_vk_scan(0x0100), None);
+        assert_eq!(win32_vk_scan(0x0841), None);
+        assert_eq!(win32_mods(ctrl_grave.mods), 0x4002);
+        assert_eq!(win32_mods(cmd_escape.mods), 0x4008);
+        assert_eq!(win32_mods(option_a.mods | Mods::SHIFT), 0x4005);
     }
 }

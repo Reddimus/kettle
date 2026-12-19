@@ -26,7 +26,7 @@ best_developer_dir=
 while IFS= read -r developer_dir; do
   [[ -x "$developer_dir/usr/bin/xcodebuild" ]] || continue
   version=$("$developer_dir/usr/bin/xcodebuild" -version 2>/dev/null \
-    | awk 'NR == 1 && $1 == "Xcode" { print $2 }')
+    | awk 'NR == 1 && $1 == "Xcode" { print $2 }' || true)
   [[ $version =~ ^[0-9]+([.][0-9]+)*$ ]] || continue
   major=${version%%.*}
   (( major == required_major )) || continue

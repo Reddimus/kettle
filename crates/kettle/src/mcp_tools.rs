@@ -80,7 +80,8 @@ fn show_tool_spec() -> Value {
             the call and a shelf entry; other modes use the shelf. Clicking opens it in the \
             media viewer. Tested diagram families: flowchart, sequence, state, class, \
             ER, gantt, pie, mindmap, gitGraph, timeline, journey and quadrant. Give exactly one \
-            of path or mermaid. Returns delivery status and metadata, not the image contents.",
+            of path or mermaid. Returns delivery status and metadata, not the image contents. \
+            Requires a macOS or Linux media worker.",
         "inputSchema": {
             "type": "object",
             "properties": {

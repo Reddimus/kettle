@@ -18,7 +18,7 @@ SPEC.loader.exec_module(AUDIO)
 class LinuxCheckTests(unittest.TestCase):
     def test_installer_checker_never_opens_source_binary_for_writing(self):
         source = (ROOT / 'check-linux-installers.sh').read_text()
-        setup = source[source.index('normal_binary='):source.index('# Keep the alias')]
+        setup = source[source.index('cargo_hardlink_alias=""'):source.index('# Keep the alias')]
         start = source.index('echo "linux-installer check: spaced recording prefix/install/uninstall OK"')
         restore = source[start:source.index('# Exercise the release-tarball layout', start)]
         with tempfile.TemporaryDirectory() as raw:

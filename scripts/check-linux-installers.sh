@@ -34,14 +34,19 @@ if [ ! -x target/media-worker/kettle-media-worker ]; then
 fi
 
 tmp_root=$(mktemp -d /tmp/kettle-install-smoke.XXXXXX)
+cargo_hardlink_alias=""
+cleanup() {
+  if [ -n "${cargo_hardlink_alias}" ]; then
+    rm -f -- "${cargo_hardlink_alias}"
+  fi
+  rm -rf "${tmp_root}"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 normal_binary="${tmp_root}/kettle-release"
 cp target/release/kettle "${normal_binary}"
 cargo_hardlink_alias="target/release/.kettle-installer-hardlink-smoke.$$"
-cleanup() {
-  rm -f -- "${cargo_hardlink_alias}"
-  rm -rf "${tmp_root}"
-}
-trap cleanup EXIT INT TERM
 
 # Keep the alias beside the binary: WSL may place /tmp and the checkout on
 # different filesystems, while hardlinks necessarily stay within one device.

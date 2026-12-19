@@ -121,10 +121,10 @@ pub(super) fn take_orphaned_scaled_zoom_font(ws: &mut WindowState) -> Option<f32
 
 impl App {
     fn restore_scaled_zoom_font(&mut self, ws: &mut WindowState) {
-        for tab in &mut ws.mux.tabs {
+        if let Some(tab) = ws.mux.tabs.get_mut(ws.mux.active) {
             tab.scaled_zoom_owner = false;
         }
-        if let Some(prev) = ws.scaled_zoom_prev_font_size.take()
+        if let Some(prev) = take_orphaned_scaled_zoom_font(ws)
             && let Some(r) = ws.renderer.as_mut()
         {
             r.set_font_size(prev);
@@ -148,31 +148,27 @@ impl App {
     pub(super) fn toggle_zoom_with_scale(&mut self, ws: &mut WindowState, scale: Option<f32>) {
         ws.mux.toggle_zoom();
         let now_zoomed = ws.mux.is_zoomed();
-        if let Some(r) = ws.renderer.as_mut() {
-            if now_zoomed {
-                if let Some(factor) = scale {
-                    // Baseline off the LIVE renderer size, not
-                    // `self.cfg.font_size`. Increase/DecreaseFontSize only
-                    // call `r.set_font_size` (they never write
-                    // `cfg.font_size`), so a prior manual zoom left the
-                    // config value stale — scaling from it would otherwise
-                    // discard the user's manual zoom on restore.
-                    let cur = r.font_size();
-                    if ws.scaled_zoom_prev_font_size.is_none() {
-                        ws.scaled_zoom_prev_font_size = Some(cur);
-                        for (index, tab) in ws.mux.tabs.iter_mut().enumerate() {
-                            tab.scaled_zoom_owner = index == ws.mux.active;
-                        }
-                    }
-                    let new_size = (cur * factor).clamp(6.0, 96.0);
-                    r.set_font_size(new_size);
+        if now_zoomed {
+            if let Some(factor) = scale
+                && let Some(r) = ws.renderer.as_mut()
+            {
+                // Baseline off the LIVE renderer size, not
+                // `self.cfg.font_size`. Increase/DecreaseFontSize only
+                // call `r.set_font_size` (they never write
+                // `cfg.font_size`), so a prior manual zoom left the
+                // config value stale — scaling from it would otherwise
+                // discard the user's manual zoom on restore.
+                let base = *ws
+                    .scaled_zoom_prev_font_size
+                    .get_or_insert_with(|| r.font_size());
+                if let Some(tab) = ws.mux.tabs.get_mut(ws.mux.active) {
+                    tab.scaled_zoom_owner = true;
                 }
-            } else if let Some(prev) = ws.scaled_zoom_prev_font_size.take() {
-                for tab in &mut ws.mux.tabs {
-                    tab.scaled_zoom_owner = false;
-                }
-                r.set_font_size(prev);
+                let new_size = (base * factor).clamp(6.0, 96.0);
+                r.set_font_size(new_size);
             }
+        } else {
+            self.restore_scaled_zoom_font(ws);
         }
         // Grid and pixel geometry must be derived after any scaled-zoom font
         // change. Resizing first would leave the PTY at the previous cell
@@ -379,6 +375,10 @@ impl App {
 
     /// Move an open Settings overlay to the row that edits config `key`.
     pub(super) fn focus_settings_key(&mut self, ws: &mut WindowState, key: &str) {
+        if ws.settings_text_edit.is_some() {
+            ws.settings_text_edit = None;
+            super::modals::cancel_active_ime_composition(ws);
+        }
         let categories = crate::settings::categories(&self.gpu_choices, &self.font_choices);
         if let Some(nav) = ws.settings_nav.as_mut() {
             nav.focus_key(&categories, key);
@@ -409,6 +409,8 @@ impl App {
             action,
             Action::ScrollPageUp
                 | Action::ScrollPageDown
+                | Action::ScrollPageUpHalf
+                | Action::ScrollPageDownHalf
                 | Action::ScrollLineUp
                 | Action::ScrollLineDown
                 | Action::ScrollToTop
@@ -1240,7 +1242,7 @@ impl App {
                 {
                     Ok(true) => {
                         self.resize_all(ws);
-                        self.save_session(ws);
+                        self.fire_tab_add_event(ws);
                     }
                     Ok(false) => {
                         log::debug!("undo_close_tab: ring is empty, nothing to restore");
@@ -1257,7 +1259,7 @@ impl App {
                     log::error!("duplicate_tab failed: {e}");
                 } else {
                     self.resize_all(ws);
-                    self.save_session(ws);
+                    self.fire_tab_add_event(ws);
                 }
             }
             Action::DuplicatePane => {
@@ -1458,11 +1460,25 @@ impl App {
             // window, shaped like the `Action::CommandPalette` overlay.
             Action::EditWindowTitle => {
                 self.close_all_modals(ws);
+                let pane = ws.mux.active_focus().and_then(|id| ws.mux.panes.get(&id));
+                let title = pane.map(|p| p.title.as_str()).unwrap_or("kettle");
+                let cwd = pane
+                    .and_then(|p| p.term.current_dir_or_native())
+                    .unwrap_or_default();
+                let initial = match &ws.window_title_override {
+                    Some(forced) => super::title::sanitize_title(forced),
+                    None => super::title::window_title(
+                        &self.cfg.window_title_format,
+                        title,
+                        &cwd,
+                        ws.mux.active + 1,
+                    ),
+                };
                 ws.editing_title = begin_title_edit(
                     &ws.mux,
                     TitleEditScope::Window,
                     GroupBulkScope::Single,
-                    &ws.last_title,
+                    &initial,
                 );
                 ws.pending_resize = true;
                 if let Some(w) = &ws.window {

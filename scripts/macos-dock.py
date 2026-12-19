@@ -118,6 +118,8 @@ class Dock:
         dock_pid = int(subprocess.check_output(
             ['pgrep', '-x', '-u', str(os.getuid()), 'Dock'], text=True, timeout=10).strip())
         root = self.ax.AXUIElementCreateApplication(dock_pid)
+        if not root:
+            raise RuntimeError('native Dock accessibility root is unavailable')
         self.owned.append(root)
         tiles = []
         for child in self.children(root):

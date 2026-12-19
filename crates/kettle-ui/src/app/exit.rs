@@ -34,6 +34,8 @@ pub(super) struct ExitParts<'a> {
 pub(super) const EXIT_SESSION_WAIT: std::time::Duration = std::time::Duration::from_millis(1500);
 /// How long a quit waits for a running recording to write its tail.
 pub(super) const EXIT_RECORDING_WAIT: std::time::Duration = std::time::Duration::from_millis(300);
+/// How long a quit waits for the pasted-image PNG worker to stop.
+pub(super) const EXIT_PNG_WAIT: std::time::Duration = std::time::Duration::from_millis(250);
 /// How long a quit gives desktop notifications already admitted to leave.
 pub(super) const EXIT_NOTIFICATION_WAIT: std::time::Duration =
     std::time::Duration::from_millis(250);
@@ -47,9 +49,10 @@ pub(super) const EXIT_NOTIFICATION_WAIT: std::time::Duration =
 /// `terminate:`. Its start is closed too, so nothing starts one afterwards,
 /// even when the quit came before the first pane that would have. Each wait
 /// has its own bound, so however stalled the disk is, a quit
-/// spends at most about 2.05 s waiting here: [`EXIT_RECORDING_WAIT`] for the
-/// recorder's tail, `session_wait` ([`EXIT_SESSION_WAIT`] from the App) for
-/// the session write, and [`EXIT_NOTIFICATION_WAIT`] for notifications,
+/// spends at most about 2.3 s waiting here: [`EXIT_RECORDING_WAIT`] for the
+/// recorder's tail, [`EXIT_PNG_WAIT`] for the PNG encoder, `session_wait`
+/// ([`EXIT_SESSION_WAIT`] from the App) for the session write, and
+/// [`EXIT_NOTIFICATION_WAIT`] for notifications,
 /// which the App's `flush_notifications` applies. Deleting the private
 /// copies is local work, the same as it was after `run_app`. A session
 /// write given up on leaves the previous file whole, since each write is an
@@ -79,7 +82,7 @@ pub(super) fn run_exit_teardown(
     // PNGs still being encoded are stopped and kept first, so cleanup
     // takes them too.
     if let Some(encoder) = parts.png_encoder.take() {
-        for encoded in encoder.close() {
+        for encoded in encoder.close_timed(EXIT_PNG_WAIT) {
             let _ = parts.pasted_images.keep_png(encoded);
         }
     }
@@ -178,7 +181,7 @@ impl App {
     /// The exit teardown, once: from `exiting` or after `run_app` returns,
     /// whichever comes first. See [`run_exit_teardown`].
     pub(super) fn finish_exit(&mut self) {
-        run_exit_teardown(
+        let ran = run_exit_teardown(
             ExitParts {
                 done: &mut self.exit_teardown_done,
                 recorder: self.recorder.as_mut(),
@@ -194,5 +197,26 @@ impl App {
             EXIT_SESSION_WAIT,
             || crate::notifications::flush_desktop_notifications(EXIT_NOTIFICATION_WAIT),
         );
+        #[cfg(target_os = "linux")]
+        if ran {
+            self.shut_down_wayland();
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = ran;
+    }
+
+    #[cfg(target_os = "linux")]
+    fn shut_down_wayland(&mut self) {
+        if self.wayland.is_none() {
+            return;
+        }
+        crate::wayland::selection().close();
+        if let Some(mut clipboard) = self.clipboard.take() {
+            clipboard.shut_down();
+        }
+        if let Some(copy) = self.preview_copy.take() {
+            copy.shut_down();
+        }
+        self.wayland = None;
     }
 }

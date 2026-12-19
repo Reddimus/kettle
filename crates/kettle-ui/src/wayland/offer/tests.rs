@@ -123,9 +123,11 @@ fn within(time: Duration) -> Instant {
 }
 
 fn run<T>(deadline: Instant, read: impl FnOnce(&Transfer<'_>) -> T) -> T {
+    let cancelled = AtomicBool::new(false);
     read(&Transfer {
         flush: &|| Ok(()),
         deadline,
+        cancelled: &cancelled,
     })
 }
 
@@ -574,6 +576,7 @@ fn a_stalled_source_costs_the_deadline_and_no_more() {
 #[test]
 fn a_flush_that_fails_reads_nothing() {
     let offer = Loopback::new(&[(UTF8, bytes("t"))]);
+    let cancelled = AtomicBool::new(false);
     let content = paste(
         offer.held(),
         ALL,
@@ -581,6 +584,7 @@ fn a_flush_that_fails_reads_nothing() {
         &Transfer {
             flush: &|| Err(Error::new(ErrorKind::NotConnected, "no Wayland bridge")),
             deadline: within(Duration::from_secs(1)),
+            cancelled: &cancelled,
         },
     );
     assert_eq!(outcome(content), "no text: ContentNotAvailable");
@@ -734,23 +738,46 @@ fn bounded_reads_stop_at_the_cap_the_deadline_and_eof() {
     let (mut reader, mut writer) = UnixStream::pair().unwrap();
     writer.write_all("héllo".as_bytes()).unwrap();
     drop(writer);
+    let cancelled = AtomicBool::new(false);
     let deadline = within(Duration::from_secs(1));
     assert_eq!(
-        read_bounded(&mut reader, 6, deadline).unwrap(),
+        read_bounded(&mut reader, 6, deadline, &cancelled).unwrap(),
         "héllo".as_bytes()
     );
 
     let (mut reader, mut writer) = UnixStream::pair().unwrap();
     writer.write_all(b"0123456789").unwrap();
     drop(writer);
-    let error = read_bounded(&mut reader, 4, deadline).unwrap_err();
+    let error = read_bounded(&mut reader, 4, deadline, &cancelled).unwrap_err();
     assert_eq!(error.kind(), ErrorKind::FileTooLarge);
 
     let (mut reader, _writer) = UnixStream::pair().unwrap();
     assert_eq!(
-        read_bounded(&mut reader, 4, within(Duration::from_millis(50)))
-            .unwrap_err()
-            .kind(),
+        read_bounded(
+            &mut reader,
+            4,
+            within(Duration::from_millis(50)),
+            &cancelled
+        )
+        .unwrap_err()
+        .kind(),
         ErrorKind::TimedOut
     );
+
+    let (mut reader, _writer) = UnixStream::pair().unwrap();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let trigger = Arc::clone(&cancel);
+    let waiter = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(10));
+        trigger.store(true, Ordering::Release);
+    });
+    let started = Instant::now();
+    assert_eq!(
+        read_bounded(&mut reader, 4, within(Duration::from_secs(5)), &cancel)
+            .unwrap_err()
+            .kind(),
+        ErrorKind::NotConnected
+    );
+    assert!(started.elapsed() < Duration::from_secs(1));
+    waiter.join().unwrap();
 }

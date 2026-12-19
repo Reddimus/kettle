@@ -665,8 +665,8 @@ fn modal_text_fields_show_the_i_beam_where_a_press_places_the_caret() {
         .collect::<Vec<_>>()
         .join(" ");
     for needle in [
-        "let reach = text_field_press_rect(&field, self.modal_field_cell_width(ws, &field)); if press && !rect_contains(reach, x, y) { return false; }",
-        "let field = self.modal_text_projection(ws)?; Some(text_field_press_rect( &field, self.modal_field_cell_width(ws, &field), ))",
+        "let reach = self.settings_edit_chip_rect(ws).unwrap_or_else(|| { text_field_press_rect(&field, self.modal_field_cell_width(ws, &field)) }); if press && !rect_contains(reach, x, y) { return false; }",
+        "if let Some(chip) = self.settings_edit_chip_rect(ws) { return Some(chip); } let field = self.modal_text_projection(ws)?; Some(text_field_press_rect( &field, self.modal_field_cell_width(ws, &field), ))",
         "let field = self .modal_text_press_rect(ws) .is_some_and(|rect| rect_contains(rect, x, y));",
         "let search = matches!( top_modal(ws), Some(KeyModal::Settings | KeyModal::SettingsSearch) ) && self.settings_pointer_hit(ws, (x, y)) == Some(kettle_render::SettingsHit::Search); (field || search).then_some(CursorIcon::Text)",
         "let modal_text_hover = self.modal_text_hover_icon(ws);",

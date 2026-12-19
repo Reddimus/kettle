@@ -29,6 +29,7 @@ import importlib.util
 import json
 import math
 import os
+import shlex
 import shutil
 import sys
 import tempfile
@@ -54,10 +55,6 @@ def load_live_smoke():
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
-
-
-def keys(live, *chords: str) -> None:
-    live.json_ctl("dispatch_ui_key", {"keys": list(chords)})
 
 
 def type_text(live, text: str) -> None:
@@ -269,7 +266,7 @@ def capture_state(smoke, kettle: str, out: Path, name: str, language: str, theme
         rc.write_text("PS1='$ '\nPROMPT_COMMAND='printf \"\\033]0;shell\\007\"'\n",
                       encoding="utf-8")
         shell = scratch / "shell.sh"
-        shell.write_text(f"#!/bin/sh\nexec bash --noprofile --rcfile '{rc}' -i\n",
+        shell.write_text(f"#!/bin/sh\nexec bash --noprofile --rcfile {shlex.quote(str(rc))} -i\n",
                          encoding="utf-8")
         os.chmod(shell, 0o700)
         cfg = scratch / "kettle.cfg"

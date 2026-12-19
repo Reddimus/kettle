@@ -149,12 +149,10 @@ impl ActivationRequest {
                 self.action.as_str(),
                 "open_window" | "focus_or_open" | "toggle_quick_terminal"
             )
-            && self.activation_token.as_ref().is_none_or(|token| {
-                self.toggles_quick_terminal()
-                    && !token.is_empty()
-                    && token.len() <= 4096
-                    && !token.chars().any(char::is_control)
-            })
+            && self
+                .activation_token
+                .as_ref()
+                .is_none_or(|token| self.toggles_quick_terminal() && is_valid_token(token))
             && self.cwd.as_ref().is_none_or(|cwd| {
                 !cwd.is_empty()
                     && cwd.len() <= MAX_CWD_BYTES
@@ -177,6 +175,11 @@ impl ActivationRequest {
                         .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
             })
     }
+}
+
+/// Whether `token` meets the activation-token length and character bounds.
+pub fn is_valid_token(token: &str) -> bool {
+    !token.is_empty() && token.len() <= 4096 && !token.chars().any(char::is_control)
 }
 
 /// A key no other launch shares: this process's pid (unique among live

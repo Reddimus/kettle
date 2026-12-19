@@ -396,8 +396,6 @@ use crate::window_accent::pick_accent_slot;
 pub struct App {
     selection_hint: selection_hint::SelectionHint,
     #[cfg(target_os = "linux")]
-    wayland: Option<crate::wayland::Bridge>,
-    #[cfg(target_os = "linux")]
     wayland_tab_drag: Option<WaylandTabDrag>,
     #[cfg(target_os = "linux")]
     wayland_file_drops: std::collections::BTreeMap<u64, (u64, WaylandDropKind)>,
@@ -606,6 +604,9 @@ pub struct App {
     preview_tickets: u64,
     /// The thread that copies a lane's image or source, from the first copy.
     preview_copy: Option<crate::media::CopyService>,
+    // Dropped after `clipboard` and `preview_copy` so no worker outlives the display.
+    #[cfg(target_os = "linux")]
+    wayland: Option<crate::wayland::Bridge>,
     /// Bounded native-poster jobs. Paths cross only the private child-worker
     /// protocol; decoded pixels return through the event loop.
     video_previewer: crate::video_preview::VideoPreviewer,

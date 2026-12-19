@@ -6,13 +6,15 @@ pub(crate) struct Palette {
     /// A button under the pointer, and its label on it.
     hover: Rgb,
     pub hover_text: Rgb,
-    /// A button held down by a primary press.
+    /// A button held down by a primary press, and its label on it.
     pressed: Rgb,
+    pressed_text: Rgb,
     /// A body that acts on a click, under the pointer, and its message on it.
     body_hover: Rgb,
     body_hover_text: Rgb,
-    /// An actionable body held down by a primary press.
+    /// An actionable body held down by a primary press, and its message on it.
     body_pressed: Rgb,
+    body_pressed_text: Rgb,
     border: Rgb,
     focus: Rgb,
     pub text: [Rgb; 3],
@@ -41,12 +43,27 @@ fn press_fill(control: Rgb) -> Rgb {
 
 impl Palette {
     /// The label colour of toast part `part` (0 the message, 1 details, 2
-    /// close) while `hovered` is the part under the pointer.
-    pub(crate) fn text_for(&self, part: usize, hovered: Option<usize>) -> Rgb {
-        match (part, hovered == Some(part)) {
-            (0, true) => self.body_hover_text,
-            (_, true) => self.hover_text,
-            _ => self.text[part.min(2)],
+    /// close) while `hovered` is under the pointer and `pressed` is held down.
+    pub(crate) fn text_for(
+        &self,
+        part: usize,
+        hovered: Option<usize>,
+        pressed: Option<usize>,
+    ) -> Rgb {
+        if pressed == Some(part) {
+            if part == 0 {
+                self.body_pressed_text
+            } else {
+                self.pressed_text
+            }
+        } else if hovered == Some(part) {
+            if part == 0 {
+                self.body_hover_text
+            } else {
+                self.hover_text
+            }
+        } else {
+            self.text[part.min(2)]
         }
     }
 }
@@ -70,9 +87,11 @@ pub(crate) fn palette(
         hover,
         hover_text: colors.text(theme.foreground, hover),
         pressed,
+        pressed_text: colors.text(theme.foreground, pressed),
         body_hover,
         body_hover_text: colors.text(theme.foreground, body_hover),
         body_pressed,
+        body_pressed_text: colors.text(theme.foreground, body_pressed),
         border: solid_blend(theme.foreground, theme.background, 30),
         focus: colors.icon(accent, control),
         text: [text, control_text, control_text],
@@ -225,7 +244,12 @@ mod tests {
         for (index, (rest, lit)) in rest.iter().zip(&lit).enumerate() {
             assert_eq!(rest.fill != lit.fill, index == 0, "body, surface {index}");
         }
-        assert_eq!(palette.text_for(0, Some(0)), palette.body_hover_text);
+        assert_eq!(palette.text_for(0, Some(0), None), palette.body_hover_text);
+        assert_eq!(
+            palette.text_for(0, Some(0), Some(0)),
+            palette.body_pressed_text
+        );
+        assert_eq!(palette.text_for(1, Some(1), Some(1)), palette.pressed_text);
         let mut colors = chrome::Colors::default();
         for name in kettle_config::Theme::list() {
             let theme = kettle_config::Theme::by_name(name);
@@ -234,20 +258,32 @@ mod tests {
                 assert_ne!(p.hover, p.control, "{name}");
                 assert_ne!(p.body_hover, p.background, "{name}");
                 assert!(
-                    crate::color::contrast_ratio(p.text_for(0, Some(0)), p.body_hover) + 1e-6
+                    crate::color::contrast_ratio(p.text_for(0, Some(0), None), p.body_hover) + 1e-6
                         >= 4.5,
                     "{name}"
                 );
                 assert!(
-                    crate::color::contrast_ratio(p.text_for(1, Some(1)), p.hover) + 1e-6 >= 4.5,
+                    crate::color::contrast_ratio(p.text_for(1, Some(1), None), p.hover) + 1e-6
+                        >= 4.5,
                     "{name}"
                 );
-                assert_eq!(p.text_for(1, Some(2)), p.text[1]);
-                assert_eq!(p.text_for(0, Some(1)), p.text[0]);
+                assert!(
+                    crate::color::contrast_ratio(p.text_for(0, None, Some(0)), p.body_pressed)
+                        + 1e-6
+                        >= 4.5,
+                    "{name}"
+                );
+                assert!(
+                    crate::color::contrast_ratio(p.text_for(1, None, Some(1)), p.pressed) + 1e-6
+                        >= 4.5,
+                    "{name}"
+                );
+                assert_eq!(p.text_for(1, Some(2), None), p.text[1]);
+                assert_eq!(p.text_for(0, Some(1), Some(2)), p.text[0]);
             }
         }
         let src: String = crate::production_source().split_whitespace().collect();
-        assert!(src.contains("letink=palette.text_for(i,toast.hovered);"));
+        assert!(src.contains("letink=palette.text_for(i,toast.hovered,toast.pressed);"));
     }
 
     #[test]

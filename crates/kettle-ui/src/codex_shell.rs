@@ -130,7 +130,7 @@ pub fn wrapper_snippet(
             "function {name}\n\
              \x20 # Put your account's environment variables before both commands below,\n\
              \x20 # for example: {profile} command ...\n\
-             \x20 if set -q KETTLE_PANE_ID; and test -x {path}\n\
+             \x20 if set -q KETTLE_PANE_ID; and test -n \"$KETTLE_PANE_ID\"; and test -x {path}\n\
              \x20   command {path} agent-setup --launch-{name} -- $argv\n\
              \x20 else\n\
              \x20   command {name} $argv\n\

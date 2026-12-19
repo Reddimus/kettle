@@ -43,9 +43,12 @@ retained history is evicted or cleared; Kettle combines it with the history
 size and row. Prompt navigation converts ids back to display offsets and prunes
 only ids older than the origin. Reset and reflow clear the marks where identity
 cannot be kept, and normal-screen marks stay untouched while the alternate
-screen is active. A resize may rebase the latest prompt only when that is
-provably a single row: widening is safe, narrowing only if the cursor stays on
-the same row.
+screen is active. After a reflow, `rebase_prompt_marks_after_reflow`
+re-attaches each snapshotted prompt mark by its logical-line offset from the
+cursor, keeping it only if that logical line's fingerprint still matches. When
+a top-row cursor shifts against scrollback or history eviction, it requires a
+unique non-empty fingerprint match at or above that offset and drops ambiguous
+marks.
 
 Completed-command marks use the same ids in a 2048-command ring. Each entry
 holds the prompt row, the exit code and the output rows from OSC 133 C to D.

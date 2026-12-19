@@ -20,7 +20,8 @@ fn scaled_zoom_baselines_off_live_font_size() {
         .collect::<Vec<_>>()
         .join("\n");
     assert!(
-        code.contains("let cur = r.font_size();") && code.contains("cur * factor"),
+        code.contains("let base = *ws\n                    .scaled_zoom_prev_font_size\n                    .get_or_insert_with(|| r.font_size());")
+            && code.contains("base * factor"),
         "ScaledZoom must scale from the live renderer size"
     );
     assert!(
@@ -109,7 +110,15 @@ fn scaled_zoom_resizes_after_changing_font_metrics() {
     let resize = helper
         .rfind("self.resize_all(ws);")
         .expect("scaled zoom resizes PTYs");
-    for change in ["r.set_font_size(new_size);", "r.set_font_size(prev);"] {
+    let restore = kettle_test_support::method_body(&src, "restore_scaled_zoom_font");
+    assert!(
+        restore.contains("r.set_font_size(prev);"),
+        "restore_scaled_zoom_font must restore the saved font size"
+    );
+    for change in [
+        "r.set_font_size(new_size);",
+        "self.restore_scaled_zoom_font(ws);",
+    ] {
         assert!(
             helper.find(change).is_some_and(|offset| offset < resize),
             "{change} must precede the PTY geometry refresh"

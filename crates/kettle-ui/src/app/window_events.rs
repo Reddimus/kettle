@@ -67,6 +67,11 @@ impl App {
                 // Any resize, a height-only one too, brings the active tab
                 // back into a scrolled title-bar strip.
                 ws.reveal_active_tab();
+                if ws.settings_text_edit.is_some()
+                    && let Some(nav) = ws.settings_nav.as_mut()
+                {
+                    nav.scroll_offset = None;
+                }
                 ws.toast_press = None;
                 self.confirm_cancel_press(ws);
                 self.confirm_scroll(ws, 0, true);
@@ -154,6 +159,11 @@ impl App {
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 ws.release_tab_hold();
                 ws.reveal_active_tab();
+                if ws.settings_text_edit.is_some()
+                    && let Some(nav) = ws.settings_nav.as_mut()
+                {
+                    nav.scroll_offset = None;
+                }
                 ws.toast_press = None;
                 // The patch was drawn at the old scale, and the new-scale frame
                 // may wait for the paired resize.
@@ -2189,10 +2199,12 @@ impl App {
                 // While the inline path prompt is open it owns the keyboard
                 // (typed text → the buffer; Enter/Esc finish it).
                 if ws.settings_nav.is_some() && ws.settings_text_edit.is_some() {
-                    self.settings_text_key(ws, &event.logical_key, text);
-                    remember_closing_key(ws, key_modal, event.physical_key);
-                    if let Some(w) = &ws.window {
-                        w.request_redraw();
+                    if !(event.repeat && matches!(event.logical_key, Key::Named(NamedKey::Enter))) {
+                        self.settings_text_key(ws, &event.logical_key, text);
+                        remember_closing_key(ws, key_modal, event.physical_key);
+                        if let Some(w) = &ws.window {
+                            w.request_redraw();
+                        }
                     }
                     return;
                 }
@@ -2281,10 +2293,12 @@ impl App {
                 // cancels; Enter applies via apply_title_edit;
                 // Backspace removes one char; printable text appends.
                 if ws.editing_title.is_some() {
-                    self.title_edit_key(ws, &event.logical_key, text);
-                    remember_closing_key(ws, key_modal, event.physical_key);
-                    if let Some(w) = &ws.window {
-                        w.request_redraw();
+                    if !(event.repeat && matches!(event.logical_key, Key::Named(NamedKey::Enter))) {
+                        self.title_edit_key(ws, &event.logical_key, text);
+                        remember_closing_key(ws, key_modal, event.physical_key);
+                        if let Some(w) = &ws.window {
+                            w.request_redraw();
+                        }
                     }
                     return;
                 }

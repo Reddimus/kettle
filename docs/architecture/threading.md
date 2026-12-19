@@ -60,7 +60,7 @@ into the `alacritty_terminal::Term` (behind a `Mutex` shared with the
 renderer) and wakes the UI. Splitting the read from the parse keeps parser
 deadlines without unbounded buffering. [Terminal core](terminal-core.md)
 covers the data flow; the input worker's lanes are under
-[Typed echo](terminal-core.md#typed-echo).
+[Input worker](terminal-core.md#input-worker).
 
 **Teardown never joins.** `Terminal::Drop` (`crates/kettle-core/src/term.rs`)
 runs on the UI thread when a pane closes, so it must never `join()` its

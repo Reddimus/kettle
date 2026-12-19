@@ -673,3 +673,32 @@ fn chrome_text_keeps_the_lines_set_text_gives_it() {
         assert_eq!(asked, want, "{text:?}");
     }
 }
+
+#[test]
+fn bold_italic_emoji_spans_use_normal_weight_and_style() {
+    const EMOJI: &str = "Kettle Fixture Colour Emoji";
+    let _guard = crate::gpu_tests::gpu_test_guard();
+    let mut cfg = crate::gpu_tests::gpu_test_config();
+    cfg.cursor_blink = false;
+    let mut r = Renderer::headless_for_tests_on(RendererBackend::Cpu, &cfg, 160, 80, 1.0, false)
+        .unwrap()
+        .unwrap();
+    r.emoji_family = Some(EMOJI);
+    r.text_symbol_family = None;
+    let snap = crate::headless_tests::snapshot_of(8, 2, b"\x1b[1;3m\xf0\x9f\x98\x80\r\x1b[2 q");
+    let _ = crate::headless_tests::capture(
+        &mut r,
+        &cfg,
+        &[crate::headless_tests::pane(&snap, 160, 80)],
+        &crate::headless_tests::focused(true),
+    );
+    let span = r.pane_buffers[0].lines[0].attrs_list().get_span(0);
+    assert_eq!(span.family, Family::Name(EMOJI));
+    assert_eq!((span.weight, span.style), (Weight::NORMAL, Style::Normal));
+    let cursor = r.pending_cursor_glyph.as_ref().unwrap().attrs.as_attrs();
+    assert_eq!(cursor.family, Family::Name(EMOJI));
+    assert_eq!(
+        (cursor.weight, cursor.style),
+        (Weight::NORMAL, Style::Normal)
+    );
+}

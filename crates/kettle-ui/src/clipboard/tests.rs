@@ -1929,3 +1929,31 @@ fn a_paste_nobody_waits_for_asks_for_no_further_format() {
     );
     assert_eq!(*asked.lock().unwrap(), ["files", "text"]);
 }
+
+#[test]
+fn shutting_down_the_worker_joins_even_with_a_clone_and_refuses_new_work() {
+    let dropped = Arc::new(AtomicBool::new(false));
+    struct Flag(Arc<AtomicBool>);
+    impl Drop for Flag {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Release);
+        }
+    }
+    impl TextProvider for Flag {
+        fn load(&mut self, _: bool, _: usize, _: Instant) -> Result<String, arboard::Error> {
+            Ok(String::new())
+        }
+        fn store(&mut self, _: bool, _: String, _: Instant) -> Result<(), arboard::Error> {
+            Ok(())
+        }
+    }
+    let flag = Arc::clone(&dropped);
+    let worker = TextWorker::start(move || Ok(Flag(flag))).unwrap();
+    let _clone = worker.clone();
+    worker.shut_down();
+    assert!(dropped.load(Ordering::Acquire));
+    assert!(matches!(
+        worker.load(false, 16, Instant::now() + worker::READ_TIMEOUT),
+        Err(arboard::Error::ClipboardNotSupported)
+    ));
+}

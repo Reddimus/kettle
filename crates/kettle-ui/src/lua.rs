@@ -17,9 +17,12 @@
 
 use anyhow::{Context, Result};
 use mlua::Lua;
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+
+type RegisteredEvents = Arc<Mutex<Option<Vec<(&'static str, usize)>>>>;
 
 /// Per-call cap on `kettle.send_text(s)`. A hostile
 /// `init.lua` running under the default `lua-sandbox = safe` mode
@@ -349,6 +352,9 @@ pub struct LuaEngine {
     /// own runaway and report success; this flag cannot be reached from Lua.
     budget_tripped: Arc<AtomicBool>,
     pattern_budget: Arc<crate::lua_pattern::Budget>,
+    /// `(event, 1-based index)` entries added via `kettle.on` while a callback
+    /// is running, so a runaway callback cannot survive by re-registering.
+    registered_events: RegisteredEvents,
     /// Enforce `ChunkMode::Text` on Rust-side `load(...)` calls when the VM is
     /// sandboxed (`Safe` / `Restricted`), refusing precompiled bytecode chunks.
     text_only_chunks: bool,
@@ -531,56 +537,59 @@ impl LuaEngine {
             // execute arbitrary code. Always nil in safe mode.
             if let Ok(pkg) = globals.get::<mlua::Table>("package") {
                 pkg.set("loadlib", mlua::Value::Nil)?;
+                pkg.set("searchpath", mlua::Value::Nil)?;
                 let old: mlua::Table = pkg.get("searchers")?;
                 let searchers = lua.create_table()?;
                 searchers.set(1, old.get::<mlua::Function>(1)?)?;
-                searchers.set(
-                    2,
-                    lua.create_function(|lua, name: String| {
-                        let pkg: mlua::Table = lua.globals().get("package")?;
-                        let paths: String = pkg.get("path")?;
-                        if name.len() > 256 || paths.len() > 64 * 1024 {
-                            return Err(mlua::Error::RuntimeError(
-                                "Lua module search exceeds its size limit".into(),
-                            ));
-                        }
-                        let name = name.replace('.', "/");
-                        for template in paths.split(';').take(256) {
-                            let path = std::path::PathBuf::from(template.replace('?', &name));
-                            // Relative templates implicitly trust the launch directory.
-                            if !path.is_absolute() {
-                                continue;
+                if may_drive_terminal {
+                    searchers.set(
+                        2,
+                        lua.create_function(|lua, name: String| {
+                            let pkg: mlua::Table = lua.globals().get("package")?;
+                            let paths: String = pkg.get("path")?;
+                            if name.len() > 256 || paths.len() > 64 * 1024 {
+                                return Err(mlua::Error::RuntimeError(
+                                    "Lua module search exceeds its size limit".into(),
+                                ));
                             }
-                            let opened = (|| -> Result<_> {
-                                let parent = path.parent().context("module has no parent")?;
-                                kettle_state::validate_trusted_directory(parent)?;
-                                let (file, resolved) =
-                                    kettle_state::open_trusted_file_read_following_leaf(&path)?;
-                                Ok((LuaEngine::read_script(file, &resolved)?, resolved))
-                            })();
-                            let Ok((text, resolved)) = opened else {
-                                continue;
-                            };
-                            let loader = lua
-                                .load(&text)
-                                .set_name(resolved.display().to_string())
-                                .set_mode(mlua::chunk::ChunkMode::Text)
-                                .into_function()?;
-                            return Ok((
-                                mlua::Value::Function(loader),
+                            let name = name.replace('.', "/");
+                            for template in paths.split(';').take(256) {
+                                let path = std::path::PathBuf::from(template.replace('?', &name));
+                                // Relative templates implicitly trust the launch directory.
+                                if !path.is_absolute() {
+                                    continue;
+                                }
+                                let opened = (|| -> Result<_> {
+                                    let parent = path.parent().context("module has no parent")?;
+                                    kettle_state::validate_trusted_directory(parent)?;
+                                    let (file, resolved) =
+                                        kettle_state::open_trusted_file_read_following_leaf(&path)?;
+                                    Ok((LuaEngine::read_script(file, &resolved)?, resolved))
+                                })();
+                                let Ok((text, resolved)) = opened else {
+                                    continue;
+                                };
+                                let loader = lua
+                                    .load(&text)
+                                    .set_name(resolved.display().to_string())
+                                    .set_mode(mlua::chunk::ChunkMode::Text)
+                                    .into_function()?;
+                                return Ok((
+                                    mlua::Value::Function(loader),
+                                    mlua::Value::String(
+                                        lua.create_string(resolved.to_string_lossy().as_bytes())?,
+                                    ),
+                                ));
+                            }
+                            Ok((
                                 mlua::Value::String(
-                                    lua.create_string(resolved.to_string_lossy().as_bytes())?,
+                                    lua.create_string("\n\tno trusted absolute Lua module source")?,
                                 ),
-                            ));
-                        }
-                        Ok((
-                            mlua::Value::String(
-                                lua.create_string("\n\tno trusted absolute Lua module source")?,
-                            ),
-                            mlua::Value::Nil,
-                        ))
-                    })?,
-                )?;
+                                mlua::Value::Nil,
+                            ))
+                        })?,
+                    )?;
+                }
                 pkg.set("searchers", searchers)?;
             }
             // NOTE on `debug.*`: mlua's `Lua::new()`
@@ -966,11 +975,13 @@ impl LuaEngine {
         let event_table = lua.create_table().context("create event-hooks table")?;
         lua.set_named_registry_value("kettle_events", event_table)
             .context("register kettle_events table")?;
+        let registered_events: RegisteredEvents = Arc::new(Mutex::new(None));
+        let registered_for_on = Arc::clone(&registered_events);
         kettle_tbl
             .set(
                 "on",
                 lua.create_function(
-                    |lua, (requested_name, cb): (mlua::LuaString, mlua::Function)| {
+                    move |lua, (requested_name, cb): (mlua::LuaString, mlua::Function)| {
                         let Some(name) =
                             supported_lua_event_name(requested_name.as_bytes().as_ref())
                         else {
@@ -1004,7 +1015,15 @@ impl LuaEngine {
                             }
                             return Ok(false);
                         }
-                        list.set(n + 1, cb)?;
+                        let index = n + 1;
+                        list.set(index, cb)?;
+                        if let Some(added) = registered_for_on
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .as_mut()
+                        {
+                            added.push((name, index as usize));
+                        }
                         Ok(true)
                     },
                 )?,
@@ -1020,6 +1039,7 @@ impl LuaEngine {
             hook_fires,
             budget_tripped,
             pattern_budget,
+            registered_events,
             text_only_chunks: !matches!(sandbox, LuaSandbox::Trusted),
         })
     }
@@ -1043,6 +1063,21 @@ impl LuaEngine {
     /// [`LuaEngine::fire_event`].
     fn budget_was_exhausted(&self) -> bool {
         self.budget_tripped.swap(false, Ordering::Relaxed)
+    }
+
+    fn begin_event_recording(&self) {
+        *self
+            .registered_events
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Vec::new());
+    }
+
+    fn take_event_recording(&self) -> Vec<(&'static str, usize)> {
+        self.registered_events
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+            .unwrap_or_default()
     }
 
     /// Synchronize `kettle.theme()` after App successfully applies a queued
@@ -1151,8 +1186,19 @@ impl LuaEngine {
                 }
                 let cb: mlua::Function = entry.get("callback")?;
                 self.arm_budget();
+                self.begin_event_recording();
                 let result = cb.call::<mlua::Value>(url.to_string());
+                let added = self.take_event_recording();
                 if self.budget_was_exhausted() {
+                    if !added.is_empty() {
+                        let mut runaways: BTreeMap<&'static str, Vec<usize>> = BTreeMap::new();
+                        for (event, index) in added {
+                            runaways.entry(event).or_default().push(index);
+                        }
+                        for (event, indices) in runaways {
+                            self.retire_callbacks(event, &indices);
+                        }
+                    }
                     log::warn!("lua url_handler callback {i} exceeded its instruction budget");
                     continue;
                 }
@@ -1206,7 +1252,7 @@ impl LuaEngine {
     /// that has stopped working rather than one with a broken plugin. Retiring
     /// it costs the stall exactly once and says so.
     pub fn fire_event(&self, event: &LuaEvent) {
-        let mut runaways: Vec<usize> = Vec::new();
+        let mut runaways: BTreeMap<&'static str, Vec<usize>> = BTreeMap::new();
         let result: mlua::Result<()> = (|| {
             let events: mlua::Table = self.lua.named_registry_value("kettle_events")?;
             let name = event.name();
@@ -1220,6 +1266,7 @@ impl LuaEngine {
                     // starve the ones after it, and would blame whichever
                     // happened to be running when the total ran out.
                     self.arm_budget();
+                    self.begin_event_recording();
                     let call_result: mlua::Result<()> = match event {
                         LuaEvent::Startup => cb.call(()),
                         LuaEvent::TabAdd(idx) | LuaEvent::TabClose(idx) => cb.call(*idx),
@@ -1247,8 +1294,12 @@ impl LuaEngine {
                         }
                         LuaEvent::UrlClicked(uri) => cb.call(uri.as_str()),
                     };
+                    let added = self.take_event_recording();
                     if self.budget_was_exhausted() {
-                        runaways.push(i as usize);
+                        runaways.entry(name).or_default().push(i as usize);
+                        for (added_event, index) in added {
+                            runaways.entry(added_event).or_default().push(index);
+                        }
                         log::warn!(
                             "lua event {name} callback {i} exceeded its instruction \
                              budget and has been retired for this session"
@@ -1263,8 +1314,8 @@ impl LuaEngine {
         if let Err(e) = result {
             log::warn!("lua fire_event({:?}): {e}", event.name());
         }
-        if !runaways.is_empty() {
-            self.retire_callbacks(event.name(), &runaways);
+        for (event_name, indices) in runaways {
+            self.retire_callbacks(event_name, &indices);
         }
     }
 
@@ -1549,6 +1600,24 @@ mod tests {
                 .expect_err("sandbox must refuse writable temporary files");
             let message = format!("{err:#}");
             assert!(message.contains(mode), "{message}");
+        }
+    }
+
+    #[test]
+    fn sandbox_nils_package_searchpath_and_restricts_file_searcher() {
+        for (sandbox, searcher2) in [
+            (kettle_config::LuaSandbox::Safe, "function"),
+            (kettle_config::LuaSandbox::Restricted, "nil"),
+        ] {
+            let eng = LuaEngine::new_with_sandbox("Default", sandbox).unwrap();
+            assert_eq!(
+                eng.eval_str("return type(package.searchpath)").unwrap(),
+                "nil"
+            );
+            assert_eq!(
+                eng.eval_str("return type(package.searchers[2])").unwrap(),
+                searcher2
+            );
         }
     }
 
@@ -2668,6 +2737,38 @@ mod tests {
             "1",
             "a callback that hid its runaway behind pcall is still retired"
         );
+    }
+
+    #[test]
+    fn runaway_callback_cannot_survive_by_registering_more_event_callbacks() {
+        let eng = LuaEngine::new_with_max_hook_fires("Default", 2).unwrap();
+        eng.eval_str(
+            "runs = 0; kept = 0\n\
+             local function bad()\n\
+               runs = runs + 1\n\
+               kettle.on('bell', bad)\n\
+               kettle.on('tab_add', function() runs = runs + 1 end)\n\
+               while true do end\n\
+             end\n\
+             kettle.on('bell', bad)\n\
+             kettle.on('bell', function()\n\
+               kettle.on('bell', function() kept = kept + 1 end)\n\
+             end)\n\
+             kettle.add_url_handler('bad', '^https://', function()\n\
+               kettle.on('bell', function() runs = runs + 1 end)\n\
+               while true do end\n\
+             end)\n",
+        )
+        .unwrap();
+        eng.fire_event(&LuaEvent::Bell(1));
+        assert_eq!(
+            eng.try_url_handler("https://example.com/"),
+            UrlHandlerOutcome::Fallthrough
+        );
+        eng.fire_event(&LuaEvent::Bell(2));
+        eng.fire_event(&LuaEvent::TabAdd(1));
+        assert_eq!(eng.eval_str("return runs").unwrap(), "1");
+        assert_eq!(eng.eval_str("return kept").unwrap(), "1");
     }
 
     /// The budget is per-invocation — a tight-but-finite loop that

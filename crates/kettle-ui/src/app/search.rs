@@ -1145,8 +1145,9 @@ impl App {
     /// Track the search control under the pointer for the hover fill, and
     /// redraw only when it changes.
     pub(super) fn update_search_hover(&mut self, ws: &mut WindowState) {
-        let hovered = self
-            .search_geometry(ws)
+        let hovered = (!self.pointer_modal_open(ws))
+            .then(|| self.search_geometry(ws))
+            .flatten()
             .and_then(|geometry| geometry.hit_test(ws.cursor.x as f32, ws.cursor.y as f32))
             .filter(|control| *control != kettle_render::SearchControl::Editor);
         if ws.search.hovered_control != hovered {
@@ -1880,6 +1881,7 @@ impl App {
             // pointer click also leaves keyboard focus where it was, as macOS
             // buttons and VS Code's find widget do, so typing goes on in the
             // query and the editor keeps its caret.
+            super::modals::cancel_active_ime_composition(ws);
             ws.search.dragging_editor = false;
             ws.search.pressed_control = Some(control);
             if let Some(window) = &ws.window {
@@ -1887,6 +1889,7 @@ impl App {
             }
             return true;
         }
+        super::modals::cancel_active_ime_composition(ws);
         ws.search.focused_control = control;
 
         // The caret goes to the nearest boundary between characters; a word

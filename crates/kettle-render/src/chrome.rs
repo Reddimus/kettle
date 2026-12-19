@@ -126,6 +126,24 @@ impl Colors {
         self.resolve(fg, bg, TEXT_CONTRAST)
     }
 
+    /// Resolved `(fill, ink)` for an active text selection or IME preedit over
+    /// `background`: the theme's selection fill kept at least `ICON_CONTRAST`
+    /// from `background` in its own hue, and its selection foreground lifted
+    /// to `TEXT_CONTRAST` against that fill.
+    pub(crate) fn selection(
+        &mut self,
+        theme: &kettle_config::Theme,
+        background: Rgb,
+    ) -> (Rgb, Rgb) {
+        let fill = color::with_min_contrast_same_hue(
+            theme.selection_background,
+            background,
+            ICON_CONTRAST,
+        );
+        let ink = self.text(theme.selection_foreground, fill);
+        (fill, ink)
+    }
+
     /// Window deactivation fades chrome without losing readable titles.
     pub(crate) fn tab_text(&mut self, fg: Rgb, bg: Rgb, focused: bool) -> Rgb {
         if focused {
@@ -1386,6 +1404,32 @@ mod inactive_cache_frame_tests {
                 started.elapsed()
             );
             cache.end_frame();
+        }
+    }
+
+    #[test]
+    fn selection_colors_meet_contrast_and_separation_across_themes() {
+        let mut colors = Colors::default();
+        let names = kettle_config::Theme::list();
+        assert!(names.len() >= 500);
+        for name in &names {
+            let theme = kettle_config::Theme::by_name(name);
+            let bg = theme.background;
+            let bar = color::over(bg, theme.palette[8], 0.98, true);
+            let input_bar = colors.text(theme.palette[8], theme.foreground);
+            let well = color::over(bg, theme.foreground, 0.06, true);
+            let editor = color::over(bar, bg, 0.72, true);
+            for field_bg in [bg, input_bar, well, editor] {
+                let (fill, ink) = colors.selection(&theme, field_bg);
+                assert!(
+                    color::contrast_ratio(fill, field_bg) >= ICON_CONTRAST,
+                    "{name}: selection fill separation on {field_bg:?}"
+                );
+                assert!(
+                    color::contrast_ratio(ink, fill) >= TEXT_CONTRAST,
+                    "{name}: selection ink contrast on {fill:?}"
+                );
+            }
         }
     }
 }

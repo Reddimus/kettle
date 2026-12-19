@@ -4059,7 +4059,7 @@ class MetricContracts(unittest.TestCase):
     def scalar_results(self, field="footprint_mib", workload="idle", a=None, b=None, optional=False):
         a = a or [10., 10., 10.]
         b = b or [11., 12., 18.]
-        runs = lambda values: [{field: v, "frontmost": True, "cpu_percent": 1., "wakeups_per_second": 1.,
+        runs = lambda values: [{"frontmost": True, "cpu_percent": 1., "wakeups_per_second": 1.,
                                "child_ms": 10., "window_ms": 10., "footprint_mib": 10., field: v,
                                **({"metric_validity": {field: self.validity()}} if optional else {})} for v in values]
         meta = {"date": "2026-01-01", "complete": True, "mode": "ab", "rounds": {workload: 3}, "warmup": 0}

@@ -253,6 +253,7 @@ fn controls_share_one_height_and_keep_their_width() {
         let (track_w, track_h) = settings_switch_size(settings_control_height(line / scale));
         for (control, narrow, wide, cols) in [
             (SettingsControl::Choice, "Light", "Follow system", 13),
+            (SettingsControl::Number, "86%", "", 4),
             (SettingsControl::Value, "9 px", "99 px", 5),
             (SettingsControl::Toggle(true), "On", "Desactivado", 3),
         ] {

@@ -423,13 +423,6 @@ enum EntryRead {
 }
 
 fn examine_entry(path: &Path) -> EntryRead {
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    }
     // Classify a symlink before opening. `O_NOFOLLOW` turns one into an open
     // failure, which is otherwise indistinguishable from running out of
     // descriptors, and the two want opposite answers. Everything else is judged
@@ -437,7 +430,20 @@ fn examine_entry(path: &Path) -> EntryRead {
     // under the check.
     let named_a_symlink =
         std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_symlink());
-    let Ok(mut file) = options.open(path) else {
+    #[cfg(windows)]
+    let open_result = kettle_state::open_trusted_file_read(path);
+    #[cfg(not(windows))]
+    let open_result = {
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        }
+        options.open(path)
+    };
+    let Ok(mut file) = open_result else {
         return if named_a_symlink {
             EntryRead::Garbage
         } else {

@@ -19,6 +19,7 @@
 use std::collections::VecDeque;
 use std::io::Cursor;
 
+use image::metadata::Orientation;
 use image::{
     DynamicImage, ImageDecoder as _, ImageError, ImageFormat, ImageReader, Limits, RgbaImage,
 };
@@ -107,7 +108,7 @@ fn decode(bytes: &[u8]) -> Result<(RgbaImage, bool), FailureCode> {
     if !supported(format) {
         return Err(FailureCode::UnsupportedMedia);
     }
-    let sequence = container::check(format, bytes)?;
+    let checked = container::check(format, bytes)?;
     let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
     reader.limits(limits());
     let mut decoder = reader.into_decoder().map_err(decode_failure)?;
@@ -119,10 +120,19 @@ fn decode(bytes: &[u8]) -> Result<(RgbaImage, bool), FailureCode> {
     if decoder.total_bytes() > u64::try_from(MAX_DECODED_BYTES).unwrap_or(u64::MAX) {
         return Err(FailureCode::RenderResource);
     }
-    let orientation = decoder.orientation().map_err(decode_failure)?;
+    let orientation = if format == ImageFormat::WebP {
+        checked
+            .webp_exif
+            .and_then(Orientation::from_exif_chunk)
+            .unwrap_or(Orientation::NoTransforms)
+    } else {
+        decoder.orientation().map_err(decode_failure)?
+    };
     let mut image = DynamicImage::from_decoder(decoder).map_err(decode_failure)?;
     image.apply_orientation(orientation);
-    let available = sequence.is_some_and(|s| s.admit(width, height).is_ok());
+    let available = checked
+        .sequence
+        .is_some_and(|s| s.admit(width, height).is_ok());
     Ok((image.into_rgba8(), available))
 }
 

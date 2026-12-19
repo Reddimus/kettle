@@ -265,10 +265,10 @@ fn list_keys_move_through_search_results() {
 }
 
 /// ← turns a switch off and → turns it on, and neither changes a switch
-/// already there; Space and Enter flip it. Space and Enter leave a number
-/// alone, since they could only step it up; choices still cycle.
+/// already there; Space and Enter flip it. Space and Enter open inline editing
+/// for a number; choices still cycle.
 #[test]
-fn arrows_set_switches_and_space_leaves_numbers_alone() {
+fn arrows_set_switches_and_space_activates_numbers() {
     let cats = categories(&[], &[]);
     let field = |key: &str| {
         cats.iter()
@@ -302,9 +302,27 @@ fn arrows_set_switches_and_space_leaves_numbers_alone() {
     }
     let cfg = Config::default();
     let opacity = field("background-opacity");
-    assert_eq!(value_key_dir(&cfg, opacity, ValueKey::Activate), None);
+    assert_eq!(value_key_dir(&cfg, opacity, ValueKey::Activate), Some(0));
     assert_eq!(value_key_dir(&cfg, opacity, right), Some(1));
     assert_eq!(value_key_dir(&cfg, opacity, left), Some(-1));
+    use winit::keyboard::{Key, ModifiersState};
+    for vim in [false, true] {
+        assert_eq!(
+            row_command(&Key::Character("5".into()), ModifiersState::empty(), vim),
+            Some(RowCommand::TypeDigit('5'))
+        );
+        for mods in [
+            ModifiersState::CONTROL,
+            ModifiersState::ALT,
+            ModifiersState::SUPER,
+        ] {
+            assert_eq!(
+                row_command(&Key::Character("5".into()), mods, vim),
+                None,
+                "{mods:?}"
+            );
+        }
+    }
     let bell = field("bell");
     assert_eq!(value_key_dir(&cfg, bell, ValueKey::Activate), Some(0));
 }

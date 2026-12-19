@@ -292,7 +292,9 @@ fi
 # Allocate the private workspace before resolving `latest` so redirect headers
 # are also written under a kernel-enforced file-size limit.
 TMP=$(mktemp -d)
-trap 'rm -rf "$TMP"' EXIT INT TERM
+trap 'rm -rf "$TMP"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # --- Preflight the target prefix before downloading ----------------
 # Match `install-unix.py`'s directory trust rules up front so an existing
@@ -483,8 +485,9 @@ if [ "$VERSION" = "latest" ]; then
   VERSION="$RESOLVED"
 fi
 
-if ! VERSION_NUMBER=$(awk -v value="$VERSION" '
+if ! VERSION_NUMBER=$(VERSION="$VERSION" awk '
   BEGIN {
+    value = ENVIRON["VERSION"]
     if (value !~ /^v[0-9]+\.[0-9]+\.[0-9]+$/) {
       exit 1
     }
@@ -504,6 +507,7 @@ if ! VERSION_NUMBER=$(awk -v value="$VERSION" '
   echo "kettle install-online.sh: invalid version '$VERSION'; expected exact vMAJOR.MINOR.PATCH." >&2
   exit 1
 fi
+VERSION="v${VERSION_NUMBER}"
 
 # The signed manifest first shipped in v2.35.0 (scripts/make-update-manifest.py).
 # Every release from there on publishes `kettle-update-manifest.json[.sig]`, so
@@ -680,7 +684,7 @@ if [ "$OPENSSL_ED25519" -eq 1 ] \
         exit 1
       }
       published_at = substr(remainder, 1, quote_at - 1)
-      if (length(published_at) > 64 || published_at !~ /^[0-9T:+.-]+$/) {
+      if (length(published_at) > 64 || published_at !~ /^[0-9TZ:+.-]+$/) {
         exit 1
       }
       suffix = substr(remainder, quote_at)

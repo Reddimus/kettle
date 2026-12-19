@@ -505,14 +505,26 @@ impl PngReservation {
         }
     }
 
+    fn stopped(self) -> EncodedPng {
+        EncodedPng {
+            reservation: self.reservation,
+            png: Err(stopped_error()),
+            preview: None,
+        }
+    }
+
     /// Encode `source` as [`PngReservation::encode`] does, decoding it
     /// first when it is another program's PNG. A PNG that cannot be decoded
     /// within the limits, or is not the size reserved for, fails like an
     /// encode and leaves no file.
     pub(crate) fn encode_source(self, source: &PngSource, stop: &dyn Fn() -> bool) -> EncodedPng {
+        if stop() {
+            return self.stopped();
+        }
         match source {
             PngSource::Rgba(rgba) => self.encode(rgba, stop),
             PngSource::Png(png) => match decode_png(png, self.width, self.height) {
+                Ok(_) if stop() => self.stopped(),
                 Ok(rgba) => self.encode(&rgba, stop),
                 Err(error) => EncodedPng {
                     reservation: self.reservation,
@@ -536,6 +548,9 @@ fn encode_png_into(
             io::ErrorKind::InvalidData,
             "clipboard image changed size after it was checked",
         ));
+    }
+    if stop() {
+        return Err(stopped_error());
     }
     let directory = &reservation.directory;
     let name = reservation.next.name.as_os_str();
@@ -577,6 +592,11 @@ fn encode_png_into(
     }
 }
 
+fn stopped_error() -> io::Error {
+    // Not `Interrupted`: `write_all` retries that.
+    io::Error::other("the PNG encode was stopped")
+}
+
 /// A writer that fails once `stop` says so.
 struct StopWriter<'a, W> {
     inner: W,
@@ -585,9 +605,8 @@ struct StopWriter<'a, W> {
 
 impl<W: io::Write> io::Write for StopWriter<'_, W> {
     fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
-        // Not `Interrupted`: `write_all` retries that.
         if (self.stop)() {
-            return Err(io::Error::other("the PNG encode was stopped"));
+            return Err(stopped_error());
         }
         self.inner.write(buffer)
     }
@@ -620,12 +639,18 @@ impl PngEncoder {
             .spawn(move || {
                 let stopped = || stopping.load(std::sync::atomic::Ordering::Acquire);
                 for (id, png, source) in queued {
-                    let encoded = png.encode_source(&source, &stopped);
+                    let encoded = if stopped() {
+                        png.stopped()
+                    } else {
+                        png.encode_source(&source, &stopped)
+                    };
                     drop(source);
                     if finished.send((id, encoded)).is_err() {
                         break;
                     }
-                    wake();
+                    if !stopped() {
+                        wake();
+                    }
                 }
             })?;
         Ok(Self {
@@ -661,8 +686,30 @@ impl PngEncoder {
     /// Stop encoding, wait for the worker, and hand back what it finished
     /// for the store to keep or give back. Encodes cut short come back as
     /// errors, their files already gone.
+    #[cfg(test)]
     pub(crate) fn close(mut self) -> Vec<EncodedPng> {
         self.shut_down();
+        self.done.try_iter().map(|(_, encoded)| encoded).collect()
+    }
+
+    /// Stop encoding, wait up to `timeout` for the worker, and hand back what
+    /// it finished for the store to keep or give back.
+    pub(crate) fn close_timed(mut self, timeout: Duration) -> Vec<EncodedPng> {
+        self.stop.store(true, std::sync::atomic::Ordering::Release);
+        self.jobs.take();
+        if let Some(thread) = self.thread.take() {
+            let deadline = Instant::now() + timeout;
+            while !thread.is_finished() {
+                if Instant::now() >= deadline {
+                    log::warn!("PNG encoder did not stop within {timeout:?}; not waiting for it");
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            if thread.is_finished() {
+                let _ = thread.join();
+            }
+        }
         self.done.try_iter().map(|(_, encoded)| encoded).collect()
     }
 

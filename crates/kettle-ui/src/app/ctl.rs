@@ -2182,13 +2182,7 @@ impl App {
         // must not inherit the target's close.
         if take_window_close_request(&mut self.pending_window_closes, target_seq) {
             self.close_window_notifications(target_seq);
-            if self
-                .torn_drag
-                .as_ref()
-                .is_some_and(|t| t.seq == target_seq || t.carrier == target_seq)
-            {
-                self.abandon_torn_drag(None);
-            }
+            self.teardown_closed_window(target_seq);
             drop(target);
         } else {
             self.windows.insert(target_seq, target);

@@ -67,6 +67,13 @@ releases remain authoritative for what has actually shipped.
   two-row GNOME header tabs, compressed cold scrollback storage and lazy
   column-change reflow, configurable large pastes (`paste-max-bytes`),
   micro-animations, and expanded keybind/theme/navigation UX.
+- `v6.1.0` to `v6.2.0` (2026-12-10 to 2026-12-16): overlay transitions and
+  tab-strip reflow, **Font family** setting, Windows 11 x64 return with ZIP
+  installer and signed updates, Find Across Panes & Tabs, inline tab/pane
+  title editing, native OS file picker for background images, animated
+  GIF/APNG/WebP playback and paged Markdown previews in the media viewer,
+  prompt-mark preservation across reflows, `xdg-terminal-exec` / `Ctrl+Alt+T`
+  desktop integration, and live cursor preview in Settings.
 
 ## Maintainer checks
 

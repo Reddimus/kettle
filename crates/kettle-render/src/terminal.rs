@@ -1450,7 +1450,10 @@ impl Renderer {
                     .filter(|_| !text_presentation && super::fonts::emoji_presentation(dc, marks))
                 {
                     // The same choice as the pane's span for this cell.
-                    attrs = attrs.family(Family::Name(emoji_family));
+                    attrs = attrs
+                        .family(Family::Name(emoji_family))
+                        .weight(Weight::NORMAL)
+                        .style(Style::Normal);
                 }
                 if cursor_focused {
                     // A symbol the grid may fit to its cell is looked up among
@@ -1977,7 +1980,9 @@ impl Renderer {
                 {
                     for range in super::fonts::emoji_grapheme_ranges(text) {
                         let emoji_attrs = run_attrs(cfg, &ff, *fg, *bold, *italic)
-                            .family(Family::Name(emoji_family));
+                            .family(Family::Name(emoji_family))
+                            .weight(Weight::NORMAL)
+                            .style(Style::Normal);
                         attrs_list.add_span(s + range.start..s + range.end, &emoji_attrs);
                     }
                 }
@@ -2917,6 +2922,8 @@ pub(crate) fn push_underline_quads(
         // only ~2-4px tall on typical cell sizes — a larger amplitude would
         // collide with the glyph above or the row below.
         const OFFSETS: [f32; 8] = [0.0, 1.0, 2.0, 1.0, 0.0, -1.0, -2.0, -1.0];
+        // Shift up 1 px so the +2 trough (phase 2) stays inside the row.
+        let curl_y = y + ch - 3.0;
         let seg_w = (cw / STEPS_PER_CELL as f32).max(1.0);
         for i in 0..STEPS_PER_CELL {
             // `col` phases each cell into its half of the shared 8-step
@@ -2934,7 +2941,7 @@ pub(crate) fn push_underline_quads(
             };
             quads.push(rect(
                 seg_x,
-                base_y + OFFSETS[phase],
+                curl_y + OFFSETS[phase],
                 this_w,
                 1.0,
                 color,

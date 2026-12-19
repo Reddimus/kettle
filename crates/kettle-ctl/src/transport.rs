@@ -49,10 +49,48 @@ impl UnixStream {
 }
 
 #[cfg(windows)]
+struct ServerInstance(std::sync::Arc<std::sync::Mutex<usize>>);
+
+#[cfg(windows)]
+impl ServerInstance {
+    fn acquire(live: &std::sync::Arc<std::sync::Mutex<usize>>) -> std::sync::Arc<Self> {
+        let guard = std::sync::Arc::new(Self(std::sync::Arc::clone(live)));
+        *live
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) += 1;
+        guard
+    }
+}
+
+#[cfg(windows)]
 #[doc(hidden)]
 pub struct WindowsStream {
-    file: std::fs::File,
+    server_instance: Option<std::sync::Arc<ServerInstance>>,
+    file: std::mem::ManuallyDrop<std::fs::File>,
     server_end: bool,
+}
+
+#[cfg(windows)]
+impl Drop for WindowsStream {
+    fn drop(&mut self) {
+        if let Some(instance) = self.server_instance.take() {
+            let live_count = std::sync::Arc::clone(&instance.0);
+            let mut live = live_count
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            // Close the pipe handle under the count lock so `CtlListener::accept`
+            // cannot observe `*live == 0` while the handle is still open or
+            // `*live > 0` after the final handle closes.
+            // SAFETY: `self.file` is never accessed again after `drop`.
+            unsafe { std::mem::ManuallyDrop::drop(&mut self.file) };
+            if std::sync::Arc::into_inner(instance).is_some() {
+                *live -= 1;
+            }
+        } else {
+            // SAFETY: `self.file` is never accessed again after `drop`.
+            unsafe { std::mem::ManuallyDrop::drop(&mut self.file) };
+        }
+    }
 }
 
 /// Client-connect retry policy shared by both platform `connect` impls so they
@@ -125,7 +163,8 @@ impl CtlStream {
             CtlStream::Unix(s) => Ok(CtlStream::Unix(s.try_clone()?)),
             #[cfg(windows)]
             CtlStream::Windows(stream) => Ok(CtlStream::Windows(WindowsStream {
-                file: stream.file.try_clone()?,
+                server_instance: stream.server_instance.clone(),
+                file: std::mem::ManuallyDrop::new(stream.file.try_clone()?),
                 server_end: stream.server_end,
             })),
         }
@@ -302,7 +341,12 @@ impl CtlStream {
                         )
                     };
                     if ok == 0 {
-                        return Err(io::Error::last_os_error());
+                        let error = io::Error::last_os_error();
+                        return if windows_io::peer_closed(&error) {
+                            Ok(true)
+                        } else {
+                            Err(error)
+                        };
                     }
                     if available > 0 {
                         return Ok(true);
@@ -726,6 +770,14 @@ mod windows_io {
         })
     }
 
+    pub(super) fn peer_closed(error: &io::Error) -> bool {
+        matches!(
+            error.raw_os_error(),
+            Some(code)
+                if code == ERROR_BROKEN_PIPE as i32 || code == ERROR_PIPE_NOT_CONNECTED as i32
+        )
+    }
+
     pub(super) fn read(file: &std::fs::File, buf: &mut [u8]) -> io::Result<usize> {
         if buf.is_empty() {
             return Ok(0);
@@ -748,16 +800,7 @@ mod windows_io {
             // Named pipes report an orderly peer close as a Win32 error. At
             // the Read boundary this is EOF, matching synchronous File reads
             // and the cross-platform `Read::read` contract.
-            Err(error)
-                if matches!(
-                    error.raw_os_error(),
-                    Some(code)
-                        if code == ERROR_BROKEN_PIPE as i32
-                            || code == ERROR_PIPE_NOT_CONNECTED as i32
-                ) =>
-            {
-                Ok(0)
-            }
+            Err(error) if peer_closed(&error) => Ok(0),
             result => result,
         }
     }
@@ -1448,6 +1491,7 @@ mod imp {
     pub struct CtlListener {
         name_w: Vec<u16>,
         pending: Cell<HANDLE>,
+        live_instances: std::sync::Arc<std::sync::Mutex<usize>>,
     }
 
     // SAFETY: pending is solely owned and Windows pipe handles have no thread
@@ -1463,6 +1507,7 @@ mod imp {
             Ok(Self {
                 name_w,
                 pending: Cell::new(pending),
+                live_instances: std::sync::Arc::new(std::sync::Mutex::new(0)),
             })
         }
 
@@ -1474,8 +1519,15 @@ mod imp {
                 // none if creating the next one failed).
                 let mut handle = self.pending.get();
                 if handle.is_null() || handle == INVALID_HANDLE_VALUE {
-                    handle = create_instance(&self.name_w, false)?;
+                    // Hold the lock across `create_instance` so the final
+                    // accepted stream cannot close its handle while `first` is `false`.
+                    let live = self
+                        .live_instances
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    handle = create_instance(&self.name_w, *live == 0)?;
                     self.pending.set(handle);
+                    drop(live);
                 }
                 // Wait through an explicit OVERLAPPED operation. Passing null
                 // here on an overlapped handle can falsely report completion.
@@ -1508,8 +1560,10 @@ mod imp {
                 }
                 // SAFETY: we own `handle` and transfer ownership to the File.
                 let file = unsafe { std::fs::File::from_raw_handle(handle as *mut _) };
+                let server_instance = ServerInstance::acquire(&self.live_instances);
                 return Ok(CtlStream::Windows(WindowsStream {
-                    file,
+                    server_instance: Some(server_instance),
+                    file: std::mem::ManuallyDrop::new(file),
                     server_end: true,
                 }));
             }
@@ -1539,19 +1593,22 @@ mod imp {
     pub fn connect(endpoint: &str) -> io::Result<CtlStream> {
         use std::fs::OpenOptions;
         use std::os::windows::fs::OpenOptionsExt as _;
-        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OVERLAPPED;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_OVERLAPPED, SECURITY_ANONYMOUS, SECURITY_SQOS_PRESENT,
+        };
 
         let mut last = None;
         for _ in 0..super::CONNECT_RETRIES {
             match OpenOptions::new()
                 .read(true)
                 .write(true)
-                .custom_flags(FILE_FLAG_OVERLAPPED)
+                .custom_flags(FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_ANONYMOUS)
                 .open(endpoint)
             {
                 Ok(file) => {
                     return Ok(CtlStream::Windows(WindowsStream {
-                        file,
+                        server_instance: None,
+                        file: std::mem::ManuallyDrop::new(file),
                         server_end: false,
                     }));
                 }

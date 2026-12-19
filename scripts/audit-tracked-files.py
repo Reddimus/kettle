@@ -219,9 +219,10 @@ def audit_text(path: str, data: bytes, exact: bool = False) -> tuple[str | None,
 
 def audit_structure(path: str, text: str) -> list[str]:
     errors: list[str] = []
-    suffix = PurePosixPath(path).suffix.lower()
+    pure = PurePosixPath(path)
+    suffix = pure.suffix.lower()
     try:
-        if suffix == ".toml" or path == "Cargo.lock":
+        if suffix == ".toml" or pure.name == "Cargo.lock":
             tomllib.loads(text)
         elif suffix == ".json":
             json.loads(text)
@@ -231,6 +232,7 @@ def audit_structure(path: str, text: str) -> list[str]:
 
 
 def local_markdown_links(root: Path, path: str, text: str) -> Iterable[tuple[str, bool]]:
+    resolved_root = root.resolve()
     parent = PurePosixPath(path).parent
     prose = MARKDOWN_FENCE.sub("", text)
     # Preserve link delimiters around inline-code labels while masking code.
@@ -243,8 +245,8 @@ def local_markdown_links(root: Path, path: str, text: str) -> Iterable[tuple[str
         if not target:
             continue
         relative = PurePosixPath(target.lstrip("/")) if target.startswith("/") else parent / target
-        normalized = Path(os.path.normpath(str(relative).replace("/", os.sep)))
-        yield raw, (root / normalized).exists()
+        candidate = (resolved_root / str(relative)).resolve()
+        yield raw, candidate.is_relative_to(resolved_root) and candidate.exists()
 
 
 def audit(root: Path) -> dict[str, Any]:
@@ -301,7 +303,7 @@ def audit(root: Path) -> dict[str, Any]:
             data = path.read_bytes()
 
         suffix = pure.suffix.lower()
-        structured = suffix in {".json", ".toml", ".yaml", ".yml"} or relative == "Cargo.lock"
+        structured = suffix in {".json", ".toml", ".yaml", ".yml"} or pure.name == "Cargo.lock"
         is_binary = not structured and (
             suffix in BINARY_EXTENSIONS
             or (suffix not in TEXT_EXTENSIONS and b"\0" in data)

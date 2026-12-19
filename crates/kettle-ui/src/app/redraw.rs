@@ -325,25 +325,26 @@ pub(super) fn sync_scrollbar_ease_with(
         ws.scrollbar_ease.clear();
         return;
     }
+    if !motion_allowed {
+        ws.scrollbar_ease.clear();
+    }
     let active_focus = ws.mux.active_focus();
     let hover = ws.scrollbar_hover;
     let dragging = ws.scrollbar_drag_offset.is_some();
-    let visible_panes: Vec<u64> = ws
-        .mux
-        .leaves(ws.mux.active, (0.0, 0.0, 1.0, 1.0))
-        .into_iter()
-        .map(|(id, _)| id)
-        .collect();
+    let mux = &ws.mux;
     ws.last_scrollbar_targets
-        .retain(|pane_id, _| visible_panes.contains(pane_id));
+        .retain(|&pane_id, _| pane_visible_in_active_tab(mux, pane_id));
     ws.scrollbar_ease
-        .retain(|pane_id, _| visible_panes.contains(pane_id));
-    for id in visible_panes {
+        .retain(|&pane_id, _| pane_visible_in_active_tab(mux, pane_id));
+    let Some(tab) = ws.mux.tabs.get(ws.mux.active) else {
+        return;
+    };
+    tab_any_pane(tab, |id| {
         let Some(pane) = ws.mux.panes.get(&id) else {
-            continue;
+            return false;
         };
         let Ok(term) = pane.term.term.try_lock() else {
-            continue;
+            return false;
         };
         let alt_screen = term.mode().contains(kettle_core::TermMode::ALT_SCREEN);
         let scrollable = !alt_screen && term.grid().history_size() > 0;
@@ -352,14 +353,13 @@ pub(super) fn sync_scrollbar_ease_with(
         if !scrollable {
             ws.scrollbar_ease.remove(&id);
             ws.last_scrollbar_targets.remove(&id);
-            continue;
+            return false;
         }
         let interacting = hover == Some(id) || (active_focus == Some(id) && dragging);
         let target = off > 0 || interacting;
         if !motion_allowed {
-            ws.scrollbar_ease.remove(&id);
             ws.last_scrollbar_targets.insert(id, target);
-            continue;
+            return false;
         }
         if let Some(prev) = ws.last_scrollbar_targets.insert(id, target)
             && prev != target
@@ -379,7 +379,8 @@ pub(super) fn sync_scrollbar_ease_with(
                 },
             );
         }
-    }
+        false
+    });
 }
 
 impl App {
@@ -976,10 +977,6 @@ impl App {
         ))
     }
 
-    pub(super) fn sync_scrollbar_ease(&self, ws: &mut WindowState, now: std::time::Instant) {
-        sync_scrollbar_ease_with(ws, self.cfg.scrollbar, self.motion_allowed(), now);
-    }
-
     pub(super) fn redraw(&mut self, ws: &mut WindowState) {
         // A frame while the window server blinks the cursor ends that blink.
         // Bring the app's phase to where the animation is first, so the frame
@@ -993,7 +990,6 @@ impl App {
             None
         };
         Self::materialize_layer_blink(ws, std::time::Instant::now());
-        self.sync_scrollbar_ease(ws, std::time::Instant::now());
         // This callback answers any settled-echo request, even if it returns
         // before drawing.
         ws.typed_echo.redraw_started();
@@ -1074,13 +1070,22 @@ impl App {
         // render snapshots and bypass every terminal-locking maintenance pass
         // below. The one-shot hint is invalidated by any intervening non-hover
         // event.
+        let system_motion_allowed = self.motion_allowed();
         let reuse_pane_snapshots = std::mem::take(&mut ws.reuse_pane_snapshots_once)
             && hover_snapshot_reuse_surface(ws)
             && context_menu_snapshot_reuse_safe(ws)
             && self.torn_drag.is_none()
+            && !ws.term_animation_active
+            && !visible_terminal_animation(&ws.mux)
             && self.pane_snapshots_match_current_layout(ws);
         if !prepare_output_frame(ws, reuse_pane_snapshots, |ws| {
             if !reuse_pane_snapshots {
+                sync_scrollbar_ease_with(
+                    ws,
+                    self.cfg.scrollbar,
+                    system_motion_allowed,
+                    std::time::Instant::now(),
+                );
                 self.drain_events(ws);
                 self.poll_remote_contexts(ws);
                 self.poll_focus_event(ws);
@@ -1228,8 +1233,39 @@ impl App {
         // must not be stranded by a run of context-menu hover frames.
         self.publish_accessibility_if_due(ws, &overlay);
         let area = self.area(ws);
-        // An offscreen screenshot may be the only frame while covered.
-        let motion_allowed = !ws.window_occluded && self.motion_allowed();
+        // A failed acquire/render owns the next GPU attempt until its one-shot
+        // deadline is polled in about_to_wait. This gate also stops unrelated
+        // cursor/input/output redraw requests from bypassing the backoff. Do
+        // the non-GPU state maintenance above, but neither snapshot terminal
+        // contents nor touch an invisible surface except for one explicit
+        // offscreen capture. That exception may bypass a transient retry, never
+        // a pending renderer rebuild.
+        let screenshot_may_render_offscreen = ws.renderer.as_ref().is_some_and(|renderer| {
+            ws.window.as_ref().is_some_and(|window| {
+                pending_screenshot_may_render_offscreen(
+                    renderer.has_pending_screenshot(),
+                    window.is_minimized(),
+                    ws.window_shown,
+                    window.is_visible(),
+                )
+            })
+        });
+        let recovery_blocks_render = ws.frame_recovery.renderer_rebuild_pending()
+            || (ws.frame_recovery.has_pending() && !screenshot_may_render_offscreen);
+        let render_hidden = window_is_render_hidden(ws);
+        if !ws.dpi_resize.render_allowed()
+            || recovery_blocks_render
+            || (render_hidden && !screenshot_may_render_offscreen)
+        {
+            return;
+        }
+
+        if ws.renderer.is_none() {
+            return;
+        }
+
+        // An offscreen screenshot may be the only frame while hidden.
+        let motion_allowed = !render_hidden && system_motion_allowed;
         // The strip reflows from where the last frame drew it when a tab
         // opened or closed since; the layout below places each tab.
         ws.surface_motion
@@ -1255,7 +1291,8 @@ impl App {
             tabbar.tooltip = Some(time);
             tabbar.tooltip_anchor = Some(anchor);
         }
-        if self.cfg.tab_bar_pos.is_vertical()
+        if render_hidden
+            || self.cfg.tab_bar_pos.is_vertical()
             || ws.editing_title.is_some()
             || tabbar.segments.len() != ws.mux.tabs.len()
         {
@@ -1281,36 +1318,6 @@ impl App {
             .search_geometry(ws)
             .map(|geometry| geometry.reserved_height);
         let window = ws.window.clone();
-
-        // A failed acquire/render owns the next GPU attempt until its one-shot
-        // deadline is polled in about_to_wait. This gate also stops unrelated
-        // cursor/input/output redraw requests from bypassing the backoff. Do
-        // the non-GPU state maintenance above, but neither snapshot terminal
-        // contents nor touch an invisible surface except for one explicit
-        // offscreen capture. That exception may bypass a transient retry, never
-        // a pending renderer rebuild.
-        let screenshot_may_render_offscreen = ws.renderer.as_ref().is_some_and(|renderer| {
-            ws.window.as_ref().is_some_and(|window| {
-                pending_screenshot_may_render_offscreen(
-                    renderer.has_pending_screenshot(),
-                    window.is_minimized(),
-                    ws.window_shown,
-                    window.is_visible(),
-                )
-            })
-        });
-        let recovery_blocks_render = ws.frame_recovery.renderer_rebuild_pending()
-            || (ws.frame_recovery.has_pending() && !screenshot_may_render_offscreen);
-        if !ws.dpi_resize.render_allowed()
-            || recovery_blocks_render
-            || (window_is_render_hidden(ws) && !screenshot_may_render_offscreen)
-        {
-            return;
-        }
-
-        if ws.renderer.is_none() {
-            return;
-        }
 
         // Re-open each pane's output latch only when this window is about to
         // sample generations for a real frame. Keeping the latch closed across

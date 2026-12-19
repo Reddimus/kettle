@@ -10,6 +10,8 @@ const FAMILY: &[(&str, &str)] = &[
     // Not merman's own, but merman-render's Markdown parser, which the
     // gallery extraction shares rather than locking a second copy.
     ("pulldown-cmark", "0.13.6"),
+    // Not merman's own, but merman-core's YAML parser, shared for front matter.
+    ("granit-parser", "2.2.0"),
     ("roughr-merman", "0.12.8"),
     // The PDF renderer, its interpreter and its parser: one version of each.
     ("hayro", "0.9.0"),

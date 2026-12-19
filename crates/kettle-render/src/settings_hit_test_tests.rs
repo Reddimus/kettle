@@ -230,6 +230,7 @@ fn settings_choice_chips_keep_both_arrows_when_values_are_shortened() {
     set.rows[0].value = "A very long theme or GPU name that cannot fit in the chip ".repeat(3);
     let theme = kettle_config::Theme::by_name("TokyoNight Night");
     let mut colors = super::chrome::Colors::default();
+    let palette = super::settings::settings_colors(&theme, theme.accent, true, &mut colors);
     for surface in [(1280.0, 820.0), (560.0, 600.0)] {
         let layout = settings_layout(&set, (8.0, 16.0), surface, 8.0, 1.0);
         let row = layout.rows.iter().find(|row| row.index == 0).unwrap();
@@ -250,7 +251,7 @@ fn settings_choice_chips_keep_both_arrows_when_values_are_shortened() {
         );
         let (cx, cy, cw, ch) = row.chip_rect;
         let chevrons: Vec<_> =
-            super::settings::settings_chevrons(&set, &layout, &theme, &mut colors)
+            super::settings::settings_chevrons(&set, &layout, &palette, &theme, &mut colors)
                 .into_iter()
                 .map(|chevron| chevron.rect)
                 .filter(|&(x, y, w, h)| x >= cx && y >= cy && x + w <= cx + cw && y + h <= cy + ch)

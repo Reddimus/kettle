@@ -423,6 +423,7 @@ def pack_archive(archive_path: Path, root: Path, target: str, version: str) -> N
 
 
 def package_windows(archive_path: Path, root: Path, version: str) -> None:
+    archive_path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=archive_path.parent) as temporary:
         stage = Path(temporary) / "stage"
         (stage / "shell-integration").mkdir(parents=True)
@@ -448,7 +449,12 @@ def package_windows(archive_path: Path, root: Path, version: str) -> None:
                 with (stage / name).open("rb") as source, packed.open(name, "w") as output:
                     shutil.copyfileobj(source, output, COPY_CHUNK_BYTES)
         extract_archive(archive, root, WINDOWS_TARGET, version)
-        os.link(archive, archive_path)
+        root_stat = root.lstat()
+        try:
+            os.link(archive, archive_path)
+        except BaseException:
+            _cleanup_created_root(root, (root_stat.st_dev, root_stat.st_ino))
+            raise
 
 
 def compact_macos_archive(archive_path: Path) -> None:
@@ -940,8 +946,15 @@ def _cleanup_created_root(root: Path, identity: tuple[int, int]) -> None:
     if not _same_created_root(root, identity):
         raise RuntimeError("refusing to clean an output root whose identity changed")
 
+    resolved_root = root.resolve()
+
     def make_removable(function, path, _error) -> None:
-        os.chmod(path, 0o700)
+        target = Path(path)
+        parent = target.parent
+        if not os.path.islink(parent) and parent.resolve().is_relative_to(resolved_root):
+            os.chmod(parent, 0o700)
+        if not os.path.islink(target):
+            os.chmod(target, 0o700)
         function(path)
 
     shutil.rmtree(root, onerror=make_removable)

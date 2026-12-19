@@ -87,6 +87,7 @@ cleanup_release_attempt() {
     status=$?
     trap - EXIT
     if [ "$status" -ne 0 ] && [ "$MUTATIONS_STARTED" -eq 1 ]; then
+        rm -f Cargo.toml.bak
         existing=()
         for path in "${RESTORE_FILES[@]}"; do
             [ -e "$path" ] && existing+=("$path")
@@ -285,7 +286,6 @@ fi
 if ! command -v "$CARGO" >/dev/null 2>&1 && [ ! -x "$CARGO" ]; then
     echo "::error::cargo not found on PATH or in standard rustup / Homebrew locations" >&2
     echo "  install rustup (https://rustup.rs) or set PATH to include cargo" >&2
-    echo "  (Cargo.toml was already bumped to ${VERSION} — restore with: git checkout Cargo.toml)" >&2
     exit 1
 fi
 echo "refreshing Cargo.lock"

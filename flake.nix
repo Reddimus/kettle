@@ -259,7 +259,9 @@
           # Plumb the runtime libs onto LD_LIBRARY_PATH so `cargo run`
           # inside the dev shell works the same as `nix run` does on
           # the built package.
-          LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath runtimeLibs;
+          LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath (
+            runtimeLibs ++ pkgs.lib.optionals pkgs.stdenv.isLinux [ pkgs.libpulseaudio ]
+          );
         };
 
         # Standard `nix flake check` entrypoint — runs `cargo test` for the

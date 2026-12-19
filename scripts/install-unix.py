@@ -320,6 +320,7 @@ def _open_absolute_directory(
 ) -> int:
     parts = _absolute_parts(path, "directory")
     current_fd = os.open("/", DIRECTORY_FLAGS)
+    next_fd: Optional[int] = None
     current_text = ""
     try:
         for index, component in enumerate(parts):
@@ -341,10 +342,14 @@ def _open_absolute_directory(
                 raise
             metadata = os.fstat(next_fd)
             _validate_directory(metadata, current_text, final=final)
-            os.close(current_fd)
+            previous_fd = current_fd
             current_fd = next_fd
+            next_fd = None
+            os.close(previous_fd)
         return current_fd
-    except Exception:
+    except BaseException:
+        if next_fd is not None:
+            os.close(next_fd)
         os.close(current_fd)
         raise
 
@@ -357,6 +362,7 @@ def _open_relative_directory(
     created: Optional[Dict[str, int]] = None,
 ) -> int:
     current_fd = os.dup(root_fd)
+    next_fd: Optional[int] = None
     walked: List[str] = []
     try:
         for component in parts:
@@ -387,10 +393,14 @@ def _open_relative_directory(
                 _fail(
                     f"managed directory is group/other writable (mode {mode:04o}): {relative}"
                 )
-            os.close(current_fd)
+            previous_fd = current_fd
             current_fd = next_fd
+            next_fd = None
+            os.close(previous_fd)
         return current_fd
-    except Exception:
+    except BaseException:
+        if next_fd is not None:
+            os.close(next_fd)
         os.close(current_fd)
         raise
 
@@ -1247,7 +1257,7 @@ def _marker_bytes(channel: str, target: str, version: str) -> bytes:
         _fail("invalid install target")
     components = version.split(".")
     if version != "unknown" and (
-        len(components) != 3 or any(not component.isdigit() for component in components)
+        len(components) != 3 or any(not (component.isdigit() and component.isascii()) for component in components)
     ):
         _fail("invalid installed version")
     marker = {

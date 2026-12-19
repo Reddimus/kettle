@@ -204,7 +204,8 @@ fn picker_hint_and_empty_state_read_as_secondary_text() {
 
 /// The painter colours a text field's slots through `text_field_slot_color`:
 /// a picker header's key hint is secondary text and its prefix and query are
-/// text, in every bundled theme; any other field keeps the colour it is given.
+/// text, in every bundled theme; any other field lifts the colour it is given
+/// to text contrast against the theme background.
 #[test]
 fn picker_key_hint_slot_is_secondary_text() {
     let other = Rgb::new(1, 2, 3);
@@ -213,6 +214,7 @@ fn picker_key_hint_slot_is_secondary_text() {
         let mut colors = Colors::default();
         let secondary = picker_header_secondary_color(&theme, &mut colors);
         let text = colors.text(theme.foreground, theme.background);
+        let other_text = colors.text(other, theme.background);
         let slot = |picker, slot, colors: &mut Colors| {
             text_field_slot_color(picker, slot, &theme, other, colors)
         };
@@ -222,7 +224,7 @@ fn picker_key_hint_slot_is_secondary_text() {
         for index in 0..3 {
             assert_eq!(
                 slot(false, index, &mut colors),
-                other,
+                other_text,
                 "{name} slot {index}"
             );
         }

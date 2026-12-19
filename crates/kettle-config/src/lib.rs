@@ -1060,6 +1060,9 @@ enum SolarEvents {
 }
 
 fn solar_events(day_of_year: u16, lat_deg: f64, long_deg: f64) -> SolarEvents {
+    if !lat_deg.is_finite() || !long_deg.is_finite() {
+        return SolarEvents::PolarDay;
+    }
     let n = day_of_year as f64;
     // Solar declination (simplified — Spencer's formula).
     // Range: ±23.45° over the year.
@@ -1088,24 +1091,16 @@ fn solar_events(day_of_year: u16, lat_deg: f64, long_deg: f64) -> SolarEvents {
         };
     }
     let h_deg = cos_h.acos().to_degrees();
-    // Solar noon in UTC minutes: 720 - 4*longitude - eot_min.
-    let solar_noon_min = 720.0 - 4.0 * long_deg - eot_min;
+    // Solar noon in UTC minutes: 720 - 4*longitude - eot_min. Reduce longitude
+    // first so huge finite values cannot overflow to infinity before wrapping.
+    let solar_noon_min = 720.0 - 4.0 * long_deg.rem_euclid(360.0) - eot_min;
     let h_min = 4.0 * h_deg;
     let sunrise_min = solar_noon_min - h_min;
     let sunset_min = solar_noon_min + h_min;
     // Wrap into [0, 1440) — sun events can fall outside the
     // calendar day in UTC (e.g. east longitudes push sunrise
     // before UTC midnight).
-    let wrap = |m: f64| -> u32 {
-        let mut m = m;
-        while m < 0.0 {
-            m += 1440.0;
-        }
-        while m >= 1440.0 {
-            m -= 1440.0;
-        }
-        (m * 60.0) as u32
-    };
+    let wrap = |m: f64| -> u32 { ((m.rem_euclid(1440.0) * 60.0) as u32) % 86_400 };
     SolarEvents::RiseSet(wrap(sunrise_min), wrap(sunset_min))
 }
 
@@ -2480,9 +2475,10 @@ fn registered_config_key(key: &str) -> Option<&'static str> {
 /// Default and named-profile paths are discovered by kettle and therefore
 /// require a trusted directory chain before executable settings such as
 /// `trigger = ... RunCommand` are accepted. `--config FILE` is an explicit
-/// user choice and remains usable for project-local and shared files; the file
-/// is still bounded, opened without following a leaf link, and required to be
-/// regular.
+/// user choice and remains usable for project-local and shared files; its path
+/// is canonicalized first (resolving explicit symlinks to their target), and
+/// the resolved file is still bounded, opened without following a leaf link,
+/// and required to be regular.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum ConfigTrust {
     #[default]
@@ -5456,7 +5452,7 @@ impl Config {
                     let v = e.value.trim().to_ascii_lowercase();
                     // `0` / `infinite` / `unlimited` => effectively unbounded
                     // history (capped high to keep memory bounded).
-                    if v == "infinite" || v == "unlimited" || v == "0" {
+                    if v == "infinite" || v == "unlimited" {
                         cfg.scrollback = INFINITE_SCROLLBACK;
                     } else if let Ok(n) = v.parse::<usize>() {
                         // Clamp at `INFINITE_SCROLLBACK`: a
@@ -5467,7 +5463,11 @@ impl Config {
                         // infinite"; any higher value is asking for an
                         // OOM. detect_malformed_values surfaces it as
                         // a diagnostic so the user sees the clamp.
-                        cfg.scrollback = n.min(INFINITE_SCROLLBACK);
+                        cfg.scrollback = if n == 0 {
+                            INFINITE_SCROLLBACK
+                        } else {
+                            n.min(INFINITE_SCROLLBACK)
+                        };
                     }
                 }
                 // Terminator's unbounded-history flag. kettle expresses the
@@ -5884,7 +5884,8 @@ impl Config {
                     if has_exit_behavior {
                         continue;
                     }
-                    cfg.exit_action = match e.value.to_ascii_lowercase().as_str() {
+                    cfg.exit_action = match e.value.trim().to_ascii_lowercase().as_str() {
+                        "" => ExitAction::CloseOnSuccess,
                         "restart" => ExitAction::Restart,
                         "hold" => ExitAction::Hold,
                         _ => ExitAction::Close,
@@ -6212,7 +6213,9 @@ impl Config {
                     cfg.theme_mode = match e.value.trim().to_ascii_lowercase().as_str() {
                         "light" => ThemeMode::Light,
                         "dark" => ThemeMode::Dark,
-                        "auto" | "system" | "follow-system" | "follow_system" => ThemeMode::Auto,
+                        "" | "auto" | "system" | "follow-system" | "follow_system" => {
+                            ThemeMode::Auto
+                        }
                         _ => ThemeMode::Explicit,
                     };
                 }
@@ -6566,7 +6569,7 @@ impl Config {
                 "update-policy" | "update_policy" => {
                     cfg.update_policy = match e.value.trim().to_ascii_lowercase().as_str() {
                         "off" => UpdatePolicy::Off,
-                        "auto" => UpdatePolicy::Auto,
+                        "" | "auto" => UpdatePolicy::Auto,
                         "notify" => UpdatePolicy::Notify,
                         // Unrecognized value: fall back to the conservative
                         // notify-only behavior rather than silently
@@ -9713,6 +9716,14 @@ cell-height = 1.2\n";
             Config::parse_text("exit-action = wat").exit_action,
             ExitAction::Close
         );
+        let reset = Config::parse_text(
+            "exit-action = restart\nexit-action = \n\
+             theme-mode = dark\ntheme-mode = \n\
+             update-policy = off\nupdate-policy = \n",
+        );
+        assert_eq!(reset.exit_action, ExitAction::CloseOnSuccess);
+        assert_eq!(reset.theme_mode, ThemeMode::Auto);
+        assert_eq!(reset.update_policy, UpdatePolicy::Auto);
     }
 
     #[test]
@@ -11610,6 +11621,13 @@ split_horiz = <Control><Shift>j
         );
         let c = Config::parse_text("scrollback = 10000");
         assert_eq!(c.scrollback, 10000, "in-range value untouched");
+        for zero in ["00", "+0"] {
+            assert_eq!(
+                Config::parse_text(&format!("scrollback = {zero}")).scrollback,
+                INFINITE_SCROLLBACK,
+                "zero sentinel {zero:?}"
+            );
+        }
 
         // Diagnostic: above-cap surfaces as malformed.
         let bad =
@@ -12293,6 +12311,14 @@ split_horiz = <Control><Shift>j
         assert!(sunrise_sunset_utc_secs(1, 80.0, 0.0).is_none());
         // Same lat on June 21 returns None (sun never sets).
         assert!(sunrise_sunset_utc_secs(172, 80.0, 0.0).is_none());
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(sunrise_sunset_utc_secs(80, bad, 0.0), None);
+            assert_eq!(sunrise_sunset_utc_secs(80, 0.0, bad), None);
+        }
+        for huge in [1e308, -1e308] {
+            let (rise, set) = sunrise_sunset_utc_secs(80, 0.0, huge).unwrap();
+            assert!(rise < 86_400 && set < 86_400, "{huge}: {rise}, {set}");
+        }
     }
 
     #[test]

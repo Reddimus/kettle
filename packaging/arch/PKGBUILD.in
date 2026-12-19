@@ -36,8 +36,8 @@ license=('MIT')
 # need at runtime. `pkg-config` etc. are *build* deps and not needed
 # here.
 depends=('fontconfig' 'freetype2' 'libxkbcommon' 'libxkbcommon-x11'
-         'libx11' 'wayland' 'libxcb' 'vulkan-icd-loader'
-         'mesa')
+         'libx11' 'libxcursor' 'libxi' 'wayland' 'libxcb'
+         'vulkan-icd-loader' 'mesa' 'hicolor-icon-theme')
 # Kettle runs the user's own ffmpeg and ffprobe (from /usr/bin) inside its
 # media sandbox to decode formats it cannot read itself.
 optdepends=('ffmpeg: decode WebM, Matroska, HEIF, AVIF and other media'
@@ -88,7 +88,7 @@ package() {
 
     # Docs ship in /usr/share/doc/kettle so an offline user can
     # read the README / CHANGELOG / NOTICE without network access.
-    install -Dm644 LICENSE   "${pkgdir}/usr/share/licenses/kettle/LICENSE"
+    install -Dm644 LICENSE   "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
     install -Dm644 NOTICE    "${pkgdir}/usr/share/doc/kettle/NOTICE"
     install -Dm644 README.md "${pkgdir}/usr/share/doc/kettle/README.md"
     install -Dm644 CHANGELOG.md "${pkgdir}/usr/share/doc/kettle/CHANGELOG.md"

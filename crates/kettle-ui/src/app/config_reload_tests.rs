@@ -280,7 +280,7 @@ fn config_reload_font_policy_preserves_runtime_zoom() {
 fn a_config_reload_refreshes_the_update_notice() {
     let src = production_source();
     let body = src
-        .split("fn load_reloaded_config(&mut self) -> bool {")
+        .split("fn load_reloaded_config(&mut self) -> Option<bool> {")
         .nth(1)
         .and_then(|body| body.split("\n    }\n").next())
         .expect("load_reloaded_config body");

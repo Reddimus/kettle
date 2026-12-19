@@ -144,7 +144,10 @@ impl Frame {
             Self::Job(j) => validate_worker_job(j),
             Self::ExternalRequest(j) => {
                 validate_external_kind(j.kind)?;
-                validate_job(j.kind, &j.fallback_fonts, j.target)?;
+                validate_job(j.kind, &[], j.target)?;
+                if !j.fallback_fonts.is_empty() {
+                    return Err(ValidationError::BadParams);
+                }
                 match &j.source {
                     ExternalSource::Bytes(b) => validate_bytes(j.kind, b),
                     ExternalSource::Path { path, .. } => validate_path(path.as_bytes()),
@@ -1196,7 +1199,12 @@ impl<'a> Reader<'a> {
             _ => Err(WireError::UnknownEnum),
         }
     }
-    fn job_tail<S>(&mut self, kind: JobKind, source: S) -> Result<Job<S>, WireError> {
+    fn job_tail<S>(
+        &mut self,
+        kind: JobKind,
+        source: S,
+        external: bool,
+    ) -> Result<Job<S>, WireError> {
         let background = self.array()?;
         let foreground = self.array()?;
         let mut palette = [[0; 4]; 16];
@@ -1236,7 +1244,14 @@ impl<'a> Reader<'a> {
             crop,
         };
         target.validate()?;
-        let n = self.count(MAX_FALLBACK_FONTS)?;
+        let n = if external {
+            if self.u32()? != 0 {
+                return Err(ValidationError::BadParams.into());
+            }
+            0
+        } else {
+            self.count(MAX_FALLBACK_FONTS)?
+        };
         let mut fallback_fonts = self.list(n)?;
         for _ in 0..n {
             let font = FallbackFont {
@@ -1488,12 +1503,12 @@ fn parse_frame(r: &mut Reader<'_>, kind: u8) -> Result<Frame, WireError> {
                 } => ExternalSource::Path { path, attestation },
                 Source::Path { .. } => return Err(WireError::UnknownEnum),
             };
-            Frame::ExternalRequest(r.job_tail(kind, source)?)
+            Frame::ExternalRequest(r.job_tail(kind, source, true)?)
         }
         4 => {
             let kind = r.kind()?;
             let source = r.source(kind, false)?;
-            Frame::Job(r.job_tail(kind, source)?)
+            Frame::Job(r.job_tail(kind, source, false)?)
         }
         5 => Frame::Rendered(r.rendered(None)?),
         7 => {

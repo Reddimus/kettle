@@ -689,7 +689,8 @@ impl Renderer {
             .iter()
             .copied()
             .find(|f| f.is_srgb())
-            .unwrap_or(caps.formats[0]);
+            .or_else(|| caps.formats.first().copied())
+            .ok_or_else(|| anyhow!("the GPU adapter reported no supported surface formats"))?;
         let present_mode = desired_present_mode(&caps.present_modes, wayland);
         Self::with_gpu(
             gpu,
@@ -1378,6 +1379,7 @@ impl Renderer {
             tab_close_buffer,
             search_segment_buffers,
             search_segment_texts: vec![String::new(); SEARCH_SEGMENTS],
+            search_editor_selection: None,
             search_editor_stops: Vec::new(),
             search_editor_clusters: Vec::new(),
             search_editor_rtl: false,

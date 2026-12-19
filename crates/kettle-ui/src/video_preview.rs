@@ -1654,7 +1654,13 @@ fn thumbnail_uri(path: &Path) -> Option<String> {
 fn cached_thumbnails(path: &Path) -> Vec<CachedThumbnail> {
     let cache = std::env::var_os("XDG_CACHE_HOME")
         .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")));
+        .filter(|p| p.is_absolute())
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute())
+                .map(|home| home.join(".cache"))
+        });
     cache.map_or_else(Vec::new, |cache| cached_thumbnails_in(&cache, path))
 }
 

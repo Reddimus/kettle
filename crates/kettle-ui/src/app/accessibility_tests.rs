@@ -4267,15 +4267,15 @@ fn an_accessibility_selection_previews_its_theme_after_a_held_hover() {
 }
 
 /// The Change button names the key that does what it does only where there
-/// is one: Space changes a switch, a choice and a text row as the button
-/// does, but leaves a number, which steps with the arrows, so a value row,
-/// which may be a number, names no key.
+/// is one: Space toggles a switch, cycles a choice, or starts editing a number
+/// or text row as the button does; other value rows name no key.
 #[test]
 fn the_change_button_names_space_only_where_space_changes_the_row() {
     use kettle_render::SettingsControl;
     for (control, key) in [
         (SettingsControl::Toggle(true), Some("Space")),
         (SettingsControl::Choice, Some("Space")),
+        (SettingsControl::Number, Some("Space")),
         (SettingsControl::Text, Some("Space")),
         (SettingsControl::Value, None),
     ] {

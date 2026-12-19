@@ -316,6 +316,11 @@ fn receive(
 }
 
 impl FrameSource for Video {
+    fn cancellation(&self) -> Option<Arc<dyn Fn() + Send + Sync>> {
+        let shared = Arc::clone(&self.shared);
+        Some(Arc::new(move || shared.stop()))
+    }
+
     fn next_frame(&mut self, rgba: &mut [u8], gate: &PlayGate) -> Result<Option<u64>, FailureCode> {
         if rgba.len() != self.size {
             return Err(FailureCode::BadParams);

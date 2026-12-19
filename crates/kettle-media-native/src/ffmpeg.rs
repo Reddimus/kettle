@@ -1261,6 +1261,10 @@ struct Frames {
 }
 
 impl FrameSource for Frames {
+    fn cancellation(&self) -> Option<std::sync::Arc<dyn Fn() + Send + Sync>> {
+        Some(self.streaming.cancellation())
+    }
+
     /// The next frame, timed `taken` frame lengths after the start. Its
     /// output ending at a frame's edge, ffmpeg then exiting 0, ends the
     /// video. Ending before the first frame is a failure, explained; ffmpeg

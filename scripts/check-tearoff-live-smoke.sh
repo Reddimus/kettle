@@ -188,7 +188,7 @@ print(int(r["x"] + r["width"] / 2))
     echo "tearoff live smoke [$label]: drag past the threshold never tore a window off" >&2
     exit 1
   fi
-  ctl screenshot --json "{\"full_window\":true,\"path\":\"$out/torn-$label.png\"}" >/dev/null 2>&1 || true
+  ctl screenshot --json "$(python3 -c 'import json, sys; print(json.dumps({"full_window": True, "path": sys.argv[1]}))' "$out/torn-$label.png")" >/dev/null 2>&1 || true
 
   # --- Freeze guard: the torn window must FOLLOW the held pointer. ---
   read -r t0x t0y <<<"$(client_xy "$torn")"
@@ -268,7 +268,7 @@ print(int(r["x"] + r["width"] / 2))
     tail -5 "$out/events-$label.ndjson" >&2 || true
     exit 1
   fi
-  ctl screenshot --json "{\"full_window\":true,\"path\":\"$out/merged-$label.png\"}" >/dev/null 2>&1 || true
+  ctl screenshot --json "$(python3 -c 'import json, sys; print(json.dumps({"full_window": True, "path": sys.argv[1]}))' "$out/merged-$label.png")" >/dev/null 2>&1 || true
 
   if ! grep -q '"tab_moved"' "$out/events-$label.ndjson"; then
     echo "tearoff live smoke [$label]: no tab_moved event was broadcast" >&2

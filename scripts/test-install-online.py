@@ -65,6 +65,47 @@ class RawArchiveTests(unittest.TestCase):
         result = self.preflight(gzip.compress(gzip.decompress(output.getvalue()) + b'\0' * (2 * 1024 * 1024)))
         self.assertNotEqual(result.returncode, 0, 'unbounded decompressed trailer was accepted')
 
+    @unittest.skipUnless(shutil.which("bash"), "requires bash")
+    def test_install_sh_prefix_and_record_dir_validation(self):
+        script = ROOT / "scripts" / "install.sh"
+        empty = subprocess.run(
+            ["bash", str(script), "--skip-build", "--prefix="],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(empty.returncode, 2)
+        self.assertIn("--prefix requires a non-empty directory", empty.stderr)
+
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            (root / "scripts").mkdir()
+            copied = root / "scripts" / "install.sh"
+            shutil.copyfile(script, copied)
+            (root / "scripts" / "install-unix.py").write_text("", encoding="ascii")
+            for rel in ("target/release/kettle", "target/media-worker/kettle-media-worker"):
+                binary = root / rel
+                binary.parent.mkdir(parents=True, exist_ok=True)
+                binary.write_text("#!/bin/sh\necho kettle 1.0.0\n", encoding="ascii")
+                binary.chmod(0o755)
+            fake_bin = root / "bin"
+            fake_bin.mkdir()
+            log = root / "argv.json"
+            fake_python = fake_bin / "python3"
+            fake_python.write_text(
+                "#!/bin/sh\nprintf '%s\\0' \"$@\" > \"$OUT\"\n",
+                encoding="ascii",
+            )
+            fake_python.chmod(0o755)
+            env = {**os.environ, "PATH": f"{fake_bin}{os.pathsep}{os.environ['PATH']}", "OUT": str(log)}
+            for raw_dir, expected in (("/tmp/kettle-rec///", "/tmp/kettle-rec"), ("///", "/")):
+                with self.subTest(record_dir=raw_dir):
+                    run = subprocess.run(
+                        ["bash", str(copied), "--skip-build", f"--prefix={root / 'pfx'}", f"--record-dir={raw_dir}"],
+                        env=env, capture_output=True, text=True, check=False,
+                    )
+                    self.assertEqual(run.returncode, 0, run.stderr)
+                    argv = log.read_text(encoding="ascii").split("\0")
+                    self.assertEqual(argv[argv.index("--record-dir") + 1], expected)
+
 
 class OnlineInstallerTests(unittest.TestCase):
     @classmethod
@@ -645,6 +686,7 @@ fi
         signed: bool = False,
         signature_verifies: bool = True,
         manifest_size: int | None = None,
+        published_at: str = "2026-07-26T00:00:00+00:00",
         merge_stderr: bool = False,
     ) -> subprocess.CompletedProcess[str]:
         if sidecar is not None:
@@ -668,7 +710,7 @@ fi
                 "channel": "stable",
                 "version": version[1:],
                 "tag": version,
-                "published_at": "2026-07-26T00:00:00+00:00",
+                "published_at": published_at,
                 "assets": [
                     {
                         "target": self.target,
@@ -1139,6 +1181,16 @@ fi
         self.assertIn(banner, refused.stdout)
         self.assertIn(error, refused.stdout)
         self.assertLess(refused.stdout.index(banner), refused.stdout.index(error))
+
+    def test_backslash_version_rejected_and_utc_z_manifest_accepted(self):
+        archive = self._archive(include_manifest=True)
+        escaped = self._run(archive, version=r"\1663.1.1", signed=False)
+        self.assertNotEqual(escaped.returncode, 0)
+        self.assertIn("invalid version", escaped.stderr)
+        self.assertFalse(self.curl_log.exists())
+
+        utc = self._run(archive, version="v3.1.1", signed=True, published_at="2026-07-26T00:00:00Z")
+        self.assertEqual(utc.returncode, 0, utc.stdout + utc.stderr)
 
 
 if __name__ == "__main__":

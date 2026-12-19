@@ -40,6 +40,7 @@ updates:
           - "roughr-merman"
           # merman-render's Markdown parser, pinned with the family.
           - "pulldown-cmark"
+          - "granit-parser"
       # The PDF renderer, interpreter and parser: one exact version each.
       pdf-renderer-family:
         patterns:
@@ -67,6 +68,7 @@ updates:
           - "manatee"
           - "roughr-merman"
           - "pulldown-cmark"
+          - "granit-parser"
           - "hayro*"
           - "resvg"
           - "usvg"

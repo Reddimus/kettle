@@ -38,76 +38,87 @@ const MAX_SELECTOR_PARTS: usize = 64;
 pub(super) type Applied = (Rc<str>, Rc<str>);
 
 /// The properties usvg takes from CSS (its `is_presentation` list).
+const PRESENTATION: &[&str] = &[
+    "alignment-baseline",
+    "baseline-shift",
+    "background-color",
+    "clip-path",
+    "clip-rule",
+    "color",
+    "color-interpolation",
+    "color-interpolation-filters",
+    "color-rendering",
+    "direction",
+    "display",
+    "dominant-baseline",
+    "fill",
+    "fill-opacity",
+    "fill-rule",
+    "filter",
+    "flood-color",
+    "flood-opacity",
+    "font-family",
+    "font-kerning",
+    "font-optical-sizing",
+    "font-size",
+    "font-size-adjust",
+    "font-stretch",
+    "font-style",
+    "font-variant",
+    "font-weight",
+    "font-variation-settings",
+    "glyph-orientation-horizontal",
+    "glyph-orientation-vertical",
+    "image-rendering",
+    "isolation",
+    "letter-spacing",
+    "lighting-color",
+    "marker-end",
+    "marker-mid",
+    "marker-start",
+    "mask",
+    "mask-type",
+    "mix-blend-mode",
+    "opacity",
+    "overflow",
+    "paint-order",
+    "shape-rendering",
+    "stop-color",
+    "stop-opacity",
+    "stroke",
+    "stroke-dasharray",
+    "stroke-dashoffset",
+    "stroke-linecap",
+    "stroke-linejoin",
+    "stroke-miterlimit",
+    "stroke-opacity",
+    "stroke-width",
+    "text-anchor",
+    "text-decoration",
+    "text-overflow",
+    "text-rendering",
+    "transform",
+    "transform-origin",
+    "unicode-bidi",
+    "vector-effect",
+    "visibility",
+    "white-space",
+    "word-spacing",
+    "writing-mode",
+];
+
+const _: () = assert!(PRESENTATION.len() <= u8::MAX as usize);
+
+fn presentation_index(name: &str) -> Option<u8> {
+    PRESENTATION
+        .iter()
+        .position(|&property| property == name)
+        .map(|index| index as u8)
+}
+
+/// The properties usvg takes from CSS (its `is_presentation` list).
 pub(super) fn presentation(name: &str) -> bool {
-    matches!(
-        name,
-        "alignment-baseline"
-            | "baseline-shift"
-            | "background-color"
-            | "clip-path"
-            | "clip-rule"
-            | "color"
-            | "color-interpolation"
-            | "color-interpolation-filters"
-            | "color-rendering"
-            | "direction"
-            | "display"
-            | "dominant-baseline"
-            | "fill"
-            | "fill-opacity"
-            | "fill-rule"
-            | "filter"
-            | "flood-color"
-            | "flood-opacity"
-            | "font-family"
-            | "font-kerning"
-            | "font-optical-sizing"
-            | "font-size"
-            | "font-size-adjust"
-            | "font-stretch"
-            | "font-style"
-            | "font-variant"
-            | "font-weight"
-            | "font-variation-settings"
-            | "glyph-orientation-horizontal"
-            | "glyph-orientation-vertical"
-            | "image-rendering"
-            | "isolation"
-            | "letter-spacing"
-            | "lighting-color"
-            | "marker-end"
-            | "marker-mid"
-            | "marker-start"
-            | "mask"
-            | "mask-type"
-            | "mix-blend-mode"
-            | "opacity"
-            | "overflow"
-            | "paint-order"
-            | "shape-rendering"
-            | "stop-color"
-            | "stop-opacity"
-            | "stroke"
-            | "stroke-dasharray"
-            | "stroke-dashoffset"
-            | "stroke-linecap"
-            | "stroke-linejoin"
-            | "stroke-miterlimit"
-            | "stroke-opacity"
-            | "stroke-width"
-            | "text-anchor"
-            | "text-decoration"
-            | "text-overflow"
-            | "text-rendering"
-            | "transform"
-            | "transform-origin"
-            | "unicode-bidi"
-            | "vector-effect"
-            | "visibility"
-            | "white-space"
-            | "word-spacing"
-            | "writing-mode"
-    )
+    presentation_index(name).is_some()
 }
 
 /// The properties usvg reads from CSS but ignores as attributes: written back
@@ -243,10 +254,49 @@ fn selector(text: &str) -> Result<Selector, FailureCode> {
     Ok(selector)
 }
 
-/// A rule: one selector and its checked declarations.
+/// Last-write-wins slot table over `PRESENTATION`, keeping at most one entry
+/// per property while preserving final cascade order.
+struct AppliedSlots {
+    slots: [Option<(u64, Rc<str>)>; PRESENTATION.len()],
+    next: u64,
+}
+
+impl AppliedSlots {
+    fn new() -> Self {
+        Self {
+            slots: [const { None }; PRESENTATION.len()],
+            next: 0,
+        }
+    }
+
+    fn set(&mut self, index: u8, value: Rc<str>) {
+        self.slots[usize::from(index)] = Some((self.next, value));
+        self.next += 1;
+    }
+
+    fn set_name(&mut self, name: &str, value: Rc<str>) {
+        if let Some(index) = presentation_index(name) {
+            self.set(index, value);
+        }
+    }
+
+    fn into_sorted(self) -> impl Iterator<Item = (u8, Rc<str>)> {
+        let mut kept: Vec<(u64, u8, Rc<str>)> = self
+            .slots
+            .into_iter()
+            .enumerate()
+            .filter_map(|(index, entry)| entry.map(|(order, value)| (order, index as u8, value)))
+            .collect();
+        kept.sort_unstable_by_key(|(order, _, _)| *order);
+        kept.into_iter().map(|(_, index, value)| (index, value))
+    }
+}
+
+/// A rule: one selector and its checked, deduplicated declarations.
 struct Rule {
     selector: Selector,
-    declarations: Rc<[Applied]>,
+    declarations: Rc<[(u8, Rc<str>)]>,
+    declared: u64,
 }
 
 /// The style sheets of a document, parsed and in usvg's order.
@@ -383,14 +433,18 @@ impl StyleSheets {
             if body.contains('{') {
                 return Err(FailureCode::RenderParse);
             }
-            let declarations: Rc<[Applied]> = declarations(body)?
-                .into_iter()
-                .map(|(name, value)| (Rc::from(name), Rc::from(value)))
-                .collect();
+            let parsed = declarations(body)?;
+            let declared = parsed.len() as u64;
+            let mut slots = AppliedSlots::new();
+            for (name, value) in parsed {
+                slots.set_name(&name, Rc::from(value));
+            }
+            let declarations: Rc<[(u8, Rc<str>)]> = slots.into_sorted().collect();
             for part in rest[..open].split(',') {
                 rules.push(Rule {
                     selector: selector(part)?,
                     declarations: Rc::clone(&declarations),
+                    declared,
                 });
             }
             rest = &rest[close + 1..];
@@ -401,7 +455,7 @@ impl StyleSheets {
         // Each rule is matched against every element and may apply all its
         // declarations to each: bound that before any of it is done.
         let per_element = rules.iter().fold(0u64, |total, rule| {
-            total.saturating_add(rule.selector.matching_work(0) + rule.declarations.len() as u64)
+            total.saturating_add(rule.selector.matching_work(0) + rule.declared)
         });
         if per_element.saturating_mul(elements as u64) > MAX_MATCHING {
             return Err(FailureCode::RenderResource);
@@ -415,12 +469,12 @@ impl StyleSheets {
     }
 
     /// The presentation properties CSS sets on `node`, its `style` attribute
-    /// last, in the order they apply (a later one replacing an earlier).
+    /// last, deduplicated to the winning value of each property.
     pub(super) fn applied(&self, node: Node<'_, '_>) -> Result<Vec<Applied>, FailureCode> {
-        let mut out = Vec::new();
+        let mut slots = AppliedSlots::new();
         let class_bytes = sanitize::plain(node, "class").map_or(0, str::len);
         for rule in &self.rules {
-            let work = rule.selector.matching_work(class_bytes) + rule.declarations.len() as u64;
+            let work = rule.selector.matching_work(class_bytes) + rule.declared;
             let remaining = self
                 .remaining
                 .get()
@@ -428,18 +482,20 @@ impl StyleSheets {
                 .ok_or(FailureCode::RenderResource)?;
             self.remaining.set(remaining);
             if rule.selector.matches(node) {
-                out.extend(rule.declarations.iter().cloned());
+                for (index, value) in rule.declarations.iter() {
+                    slots.set(*index, Rc::clone(value));
+                }
             }
         }
         if let Some(style) = sanitize::plain(node, "style") {
-            let style = declarations(&sanitize::strip_comments(style)?)?;
-            out.extend(
-                style
-                    .into_iter()
-                    .map(|(name, value)| (Rc::from(name), Rc::from(value))),
-            );
+            for (name, value) in declarations(&sanitize::strip_comments(style)?)? {
+                slots.set_name(&name, Rc::from(value));
+            }
         }
-        Ok(out)
+        Ok(slots
+            .into_sorted()
+            .map(|(index, value)| (Rc::from(PRESENTATION[usize::from(index)]), value))
+            .collect())
     }
 }
 
@@ -502,6 +558,20 @@ mod tests {
             StyleSheets::parse(&format!(".a {{ {declarations} }}"), 501).err(),
             Some(FailureCode::RenderResource)
         );
+    }
+
+    #[test]
+    fn many_matching_rules_deduplicate_per_property_in_cascade_order() {
+        let css = format!(
+            "#a {{ fill: green }} {} * {{ stroke: white }}",
+            "* { fill: red; fill: blue; stroke: black }".repeat(10_000)
+        );
+        let sheets = StyleSheets::parse(&css, 1).unwrap();
+        assert_eq!(sheets.rules[0].declarations.len(), 2);
+        let doc = sanitize::parse("<svg xmlns='http://www.w3.org/2000/svg' id='a'/>").unwrap();
+        let applied = sheets.applied(doc.root_element()).unwrap();
+        let pairs: Vec<(&str, &str)> = applied.iter().map(|(k, v)| (&**k, &**v)).collect();
+        assert_eq!(pairs, [("stroke", "white"), ("fill", "green")]);
     }
 
     #[test]

@@ -60,9 +60,13 @@ pub(crate) fn render(job: &Job) -> Result<Rendered, FailureCode> {
     let snapshot = source::load(&job.source, job.kind.input_cap())?;
     let bytes = &snapshot.bytes;
     let format = image::guess_format(bytes).map_err(|_| FailureCode::UnsupportedMedia)?;
-    let sequence = container::check(format, bytes)?;
-    let mut decoder = open(format, bytes, sequence.as_ref())?;
-    let sequence = sequence.ok_or(FailureCode::RenderParse)?;
+    let checked = container::check(format, bytes)?;
+    let mut decoder = open(
+        format,
+        bytes,
+        checked.sequence.is_some().then_some(&checked),
+    )?;
+    let sequence = checked.sequence.ok_or(FailureCode::RenderParse)?;
     sequence.admit(decoder.size.0, decoder.size.1)?;
     let orient_size = |(width, height)| match decoder.orientation {
         Orientation::Rotate90
@@ -285,7 +289,7 @@ struct Decoder<'a> {
 fn open<'a>(
     format: ImageFormat,
     bytes: &'a [u8],
-    playback: Option<&container::Sequence<'_>>,
+    playback: Option<&container::CheckedContainer<'_>>,
 ) -> Result<Decoder<'a>, FailureCode> {
     crate::guarded(FailureCode::RenderParse, || {
         let decoder = match format {

@@ -869,6 +869,29 @@ fn viewer_jobs_never_cross_the_external_boundary() {
         assert_eq!(report.result, Err(error));
         assert_eq!(report.allocations.requested_bytes, 0);
     }
+    let font = vec![FallbackFont {
+        path: common::path(),
+        face_index: 0,
+    }];
+    let mut with_font = common::external();
+    let mut as_job: Job = with_font.clone().into();
+    with_font.fallback_fonts = font.clone();
+    as_job.fallback_fonts = font;
+    let error = WireError::Validation(ValidationError::BadParams);
+    assert_eq!(
+        encode(
+            &Frame::ExternalRequest(with_font.clone()),
+            Direction::ExternalToParent
+        ),
+        Err(error)
+    );
+    let converted: Job = with_font.into();
+    assert!(converted.fallback_fonts.is_empty());
+    let mut bytes = encode_job(&as_job).unwrap();
+    bytes[6] = 3;
+    let report = decode_with_stats(&bytes, Direction::ExternalToParent);
+    assert_eq!(report.result, Err(error));
+    assert_eq!(report.allocations.requested_bytes, 0);
 }
 
 #[test]

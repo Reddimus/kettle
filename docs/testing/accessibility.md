@@ -63,8 +63,8 @@ speech:
   the pointer leaves a theme's row before its preview is due, a screen
   reader's selection of another theme still previews it at once.
 - `the_change_button_names_space_only_where_space_changes_the_row`: the
-  Change button names Space as its key on a switch, a choice and a text row,
-  and no key on a value row, which may be a number that Space leaves alone.
+  Change button names Space as its key on a switch, a choice, a number and a
+  text row; only non-editable `Value` rows omit a key.
 - `the_change_button_is_unavailable_while_a_chord_is_captured`: in the window
   projection the Change button is disabled and offers no press while a
   shortcut row captures a chord, and is available again afterwards.

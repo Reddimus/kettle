@@ -546,20 +546,20 @@ impl App {
         ) {
             return false;
         }
-        if self.notification_toast_projection(ws).is_some() {
+        if let Some(view) = self.notification_toast_projection(ws) {
+            let show_target =
+                request.target_node == ACCESSIBILITY_NOTIFICATION_SHOW_ID && view.show;
+            let dismiss_target = request.target_node == ACCESSIBILITY_NOTIFICATION_DISMISS_ID;
             match request.action {
-                AccessibilityAction::Focus
-                    if request.target_node != ACCESSIBILITY_NOTIFICATION_STATUS_ID =>
-                {
+                AccessibilityAction::Focus if show_target || dismiss_target => {
                     ws.notification_toast_focus = Some(request.target_node);
                     ws.accessibility_pending = true;
                     if let Some(window) = &ws.window {
                         window.request_redraw();
                     }
                 }
-                AccessibilityAction::Click => {
-                    let show = request.target_node == ACCESSIBILITY_NOTIFICATION_SHOW_ID;
-                    self.activate_notification_toast(ws, show);
+                AccessibilityAction::Click if show_target || dismiss_target => {
+                    self.activate_notification_toast(ws, show_target);
                 }
                 _ => {}
             }
@@ -579,7 +579,9 @@ impl App {
             return None;
         }
         let view = self.notification_toast_projection(ws);
-        if view.is_none() {
+        if view.as_ref().is_none_or(|view| {
+            !view.show && ws.notification_toast_focus == Some(ACCESSIBILITY_NOTIFICATION_SHOW_ID)
+        }) {
             ws.notification_toast_focus = None;
         }
         let hovered = view.as_ref().is_some_and(|view| {

@@ -836,6 +836,25 @@ pub struct SearchEditorCluster {
     pub rtl: bool,
 }
 
+/// Clamp a byte selection into `text` (after dropping `skip` leading bytes)
+/// onto UTF-8 boundaries, returning `None` when empty.
+pub(crate) fn clamped_editor_selection(
+    text: &str,
+    selection: Option<(usize, usize)>,
+    skip: usize,
+) -> Option<(usize, usize)> {
+    let (a, b) = selection?;
+    let mut start = a.min(b).saturating_sub(skip).min(text.len());
+    let mut end = a.max(b).saturating_sub(skip).min(text.len());
+    while !text.is_char_boundary(start) {
+        start -= 1;
+    }
+    while !text.is_char_boundary(end) {
+        end += 1;
+    }
+    (start < end).then_some((start, end))
+}
+
 /// Lay out one piece of search-lane text in its own buffer.
 ///
 /// The line is as tall as `metrics` says, and cosmic-text centers glyphs in
@@ -850,6 +869,7 @@ pub(crate) fn shape_search_segment(
     metrics: Metrics,
     family: Family<'_>,
     text_changed: bool,
+    selection: Option<(usize, usize, super::GColor)>,
 ) {
     buffer.set_metrics(metrics);
     // No width: a right-to-left line is laid out against the width it is
@@ -857,12 +877,28 @@ pub(crate) fn shape_search_segment(
     // The text area's bounds clip it instead.
     buffer.set_size(None, Some(metrics.line_height));
     if text_changed {
-        buffer.set_text(
-            &segment.shaped_text(),
-            &Attrs::new().family(family),
-            Shaping::Advanced,
-            Some(Align::Left),
-        );
+        let base = Attrs::new().family(family);
+        let shaped = segment.shaped_text();
+        buffer.set_text(&shaped, &base, Shaping::Advanced, Some(Align::Left));
+        if segment.control == Some(SearchControl::Editor)
+            && let Some((start, end, color)) = selection
+            && let Some(line) = buffer.lines.first_mut()
+        {
+            let text = line.text();
+            let mut start = (EDITOR_MARK_LEN + start).min(text.len());
+            let mut end = (EDITOR_MARK_LEN + end).min(text.len());
+            while !text.is_char_boundary(start) {
+                start -= 1;
+            }
+            while !text.is_char_boundary(end) {
+                end += 1;
+            }
+            if start < end {
+                let mut spans = super::AttrsList::new(&base);
+                spans.add_span(start..end, &base.clone().color(color));
+                line.set_attrs_list(spans);
+            }
+        }
     }
     buffer.shape_until_scroll(font_system, false);
 }

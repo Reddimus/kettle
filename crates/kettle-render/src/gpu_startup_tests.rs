@@ -269,16 +269,22 @@ fn an_unused_early_value_is_destroyed_on_its_thread_within_a_bound() {
 
     let (unblock, hold) = mpsc::channel::<()>();
     let (on, _destroyed) = mpsc::channel();
+    let (made, ready) = mpsc::channel::<()>();
     let slow_destructor = EarlyValue::spawn(
         "kettle-test-early",
-        move || Destroyed {
-            on,
-            hold: Some(hold),
+        move || {
+            let _ = made.send(());
+            Destroyed {
+                on,
+                hold: Some(hold),
+            }
         },
         bound,
     )
     .expect("thread started");
-    std::thread::sleep(Duration::from_millis(20));
+    ready
+        .recv_timeout(Duration::from_secs(2))
+        .expect("maker finished");
     assert!(
         dropped_within(slow_destructor, Duration::from_secs(1)),
         "a driver hung in vkDestroyInstance does not hang the drop"

@@ -2654,7 +2654,8 @@ pub(crate) fn picker_header_secondary_color(
 
 /// The colour of text field slot `slot` (0 prefix, 1 editor, 2 key hint, as
 /// [`crate::text_field_rects`] orders them). A picker header paints its query
-/// as text and its key hint as secondary text; other fields use `fg`.
+/// as text and its key hint as secondary text; other fields lift `fg` to text
+/// contrast against `theme.background`.
 pub(crate) fn text_field_slot_color(
     picker: bool,
     slot: usize,
@@ -2663,7 +2664,7 @@ pub(crate) fn text_field_slot_color(
     colors: &mut chrome::Colors,
 ) -> Rgb {
     if !picker {
-        fg
+        colors.text(fg, theme.background)
     } else if slot == 2 {
         picker_header_secondary_color(theme, colors)
     } else {

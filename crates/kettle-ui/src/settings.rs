@@ -1061,6 +1061,8 @@ pub(crate) enum RowCommand {
     /// `true` for the next category.
     Category(bool),
     Value(ValueKey),
+    /// An ASCII digit typed on a numeric row to start inline editing directly.
+    TypeDigit(char),
     Reset,
 }
 
@@ -1111,6 +1113,16 @@ pub(crate) fn row_command(
             coarse: mods.shift_key(),
         }),
         Key::Named(NamedKey::Delete | NamedKey::Backspace) => RowCommand::Reset,
+        // Typing an ASCII digit on a focused number row opens inline numeric edit.
+        Key::Character(text)
+            if !mods.alt_key()
+                && !mods.super_key()
+                && !mods.control_key()
+                && text.len() == 1
+                && text.as_bytes()[0].is_ascii_digit() =>
+        {
+            RowCommand::TypeDigit(text.as_bytes()[0] as char)
+        }
         // Case-fold so CapsLock can't kill the nav layer.
         Key::Character(text)
             if vim && !mods.alt_key() && !mods.super_key() && !mods.control_key() =>
@@ -1140,9 +1152,9 @@ pub(crate) fn value_key_dir(cfg: &Config, field: &Field, key: ValueKey) -> Optio
         (FieldKind::Toggle, ValueKey::Step { dir, .. }) => {
             (read_bool(cfg, field.key) != (dir > 0)).then_some(dir.signum())
         }
-        // Space and Enter would step a number one way only; the arrows
-        // change it.
-        (FieldKind::Number { .. }, ValueKey::Activate) => None,
+        // Space and Enter open inline numeric editing with the current value
+        // highlighted; arrows still step by one (or ten with Shift).
+        (FieldKind::Number { .. }, ValueKey::Activate) => Some(0),
         (FieldKind::Number { .. }, ValueKey::Step { dir, coarse: true }) => {
             Some(dir * COARSE_STEPS)
         }
@@ -1151,8 +1163,8 @@ pub(crate) fn value_key_dir(cfg: &Config, field: &Field, key: ValueKey) -> Optio
     }
 }
 
-/// State for the inline text prompt opened by a [`FieldKind::Text`] row (the
-/// in-settings image-path entry). `key` is the config key to persist on submit;
+/// State for the inline editor opened by a [`FieldKind::Text`] or
+/// [`FieldKind::Number`] row. `key` is the config key to persist on submit;
 /// `buf` is the shared grapheme-aware editor. Enter persists + reloads, Esc cancels.
 #[derive(Debug, Clone)]
 pub struct SettingsTextEdit {
@@ -2409,6 +2421,173 @@ pub fn is_text(field: &Field) -> bool {
     matches!(field.kind, FieldKind::Text { .. })
 }
 
+/// Is this a numeric field (stepped with `‹`/`›` or edited directly inline)?
+pub fn is_number(field: &Field) -> bool {
+    matches!(field.kind, FieldKind::Number { .. })
+}
+
+/// Initial text placed in the inline editor when editing a [`FieldKind::Number`]
+/// row (for example `"86"` for `86%`, `"<1"` for sub-megabyte byte caps, or
+/// `"0"` for a zero-sentinel row).
+pub fn number_edit_initial(cfg: &Config, field: &Field) -> Option<String> {
+    is_number(field).then(|| {
+        if field.key == "scrollback-bytes" && (1..1_000_000).contains(&cfg.scrollback_bytes) {
+            "<1".to_string()
+        } else {
+            read_number(cfg, field.key).to_string()
+        }
+    })
+}
+
+/// Whether `new_val` already matches the persisted value of numeric `field`
+/// (and, for `window-padding-x`, the mirrored Y padding also matches).
+pub fn number_matches_persisted(cfg: &Config, field: &Field, new_val: &str) -> bool {
+    let FieldKind::Number { suffix, .. } = field.kind else {
+        return false;
+    };
+    write_number(field.key, read_number(cfg, field.key), suffix) == new_val
+        && (field.key != "window-padding-x"
+            || (cfg.padding_x - cfg.padding_y).abs() <= f32::EPSILON)
+}
+
+/// Whether stepping a numeric `field` backward or forward by one step would
+/// leave its persisted value unchanged.
+pub fn number_step_at_bound(cfg: &Config, field: &Field) -> (bool, bool) {
+    if !is_number(field) {
+        return (false, false);
+    }
+    (
+        number_matches_persisted(cfg, field, &next_value(cfg, field, -1)),
+        number_matches_persisted(cfg, field, &next_value(cfg, field, 1)),
+    )
+}
+
+/// Parse user-typed text for a [`FieldKind::Number`] row, clamping it into the
+/// field's reasonable `[min, max]` bounds and returning the persisted config
+/// token. Accepts optional trailing unit suffixes (`%`, `px`, `s`, `h`, `MB`),
+/// `,`/`_` thousands separators, decimal commas, and `0.0..=1.0` (including bare
+/// `1`) for `background-opacity`.
+pub fn parse_number_input(field: &Field, input: &str) -> Option<String> {
+    let FieldKind::Number {
+        min, max, suffix, ..
+    } = field.kind
+    else {
+        return None;
+    };
+    let mut trimmed = input.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let suffix_trim = suffix.trim();
+    let had_suffix = !suffix_trim.is_empty()
+        && trimmed.len() >= suffix_trim.len()
+        && trimmed
+            .get(trimmed.len() - suffix_trim.len()..)
+            .is_some_and(|tail| tail.eq_ignore_ascii_case(suffix_trim));
+    if had_suffix {
+        trimmed = trimmed[..trimmed.len() - suffix_trim.len()].trim();
+    }
+    let (sign, rest) = if let Some(rest) = trimmed.strip_prefix('-') {
+        ("-", rest)
+    } else if let Some(rest) = trimmed.strip_prefix('+') {
+        ("+", rest)
+    } else {
+        ("", trimmed)
+    };
+    let no_underscore: String = rest.chars().filter(|&c| c != '_').collect();
+    if no_underscore.is_empty() {
+        return None;
+    }
+    let normalized = if no_underscore.contains(',') {
+        let is_thousands = |s: &str| {
+            let mut parts = s.split(',');
+            let Some(first) = parts.next() else {
+                return false;
+            };
+            !first.is_empty()
+                && first.len() <= 3
+                && first.bytes().all(|b| b.is_ascii_digit())
+                && first.bytes().any(|b| b != b'0')
+                && parts.clone().next().is_some()
+                && parts.all(|p| p.len() == 3 && p.bytes().all(|b| b.is_ascii_digit()))
+        };
+        if let Some((int_part, frac_part)) = no_underscore.split_once('.') {
+            if frac_part.contains(',') || !is_thousands(int_part) {
+                return None;
+            }
+            format!("{}.{}", int_part.replace(',', ""), frac_part)
+        } else if is_thousands(&no_underscore) {
+            no_underscore.replace(',', "")
+        } else if let Some((int_part, frac_part)) = no_underscore.split_once(',')
+            && !int_part.is_empty()
+            && !frac_part.is_empty()
+            && !frac_part.contains(',')
+        {
+            format!("{int_part}.{frac_part}")
+        } else {
+            return None;
+        }
+    } else {
+        no_underscore
+    };
+    let mut cleaned = String::with_capacity(sign.len() + normalized.len());
+    cleaned.push_str(sign);
+    let mut dots = 0usize;
+    let mut digits = 0usize;
+    for byte in normalized.bytes() {
+        match byte {
+            b'0'..=b'9' => {
+                digits += 1;
+                cleaned.push(byte as char);
+            }
+            b'.' if dots == 0 => {
+                dots += 1;
+                cleaned.push('.');
+            }
+            _ => return None,
+        }
+    }
+    if digits == 0 {
+        return None;
+    }
+    let parsed = if dots == 0 {
+        let value = match cleaned.parse::<i64>() {
+            Ok(value) => value,
+            Err(err) => match err.kind() {
+                std::num::IntErrorKind::PosOverflow => max,
+                std::num::IntErrorKind::NegOverflow => min,
+                _ => return None,
+            },
+        };
+        if field.key == "background-opacity" && !had_suffix && value == 1 {
+            100
+        } else {
+            value
+        }
+    } else {
+        let value = cleaned.parse::<f64>().ok()?;
+        if !value.is_finite() {
+            if value.is_sign_negative() { min } else { max }
+        } else {
+            let scaled =
+                if field.key == "background-opacity" && !had_suffix && (0.0..=1.0).contains(&value)
+                {
+                    value * 100.0
+                } else {
+                    value
+                };
+            if scaled <= min as f64 {
+                min
+            } else if scaled >= max as f64 {
+                max
+            } else {
+                scaled.round() as i64
+            }
+        }
+    };
+    Some(write_number(field.key, parsed.clamp(min, max), suffix))
+}
+
 /// Does this row open the theme picker when activated (Enter, Space or a
 /// click)? ←/→ and the wheel still step it through looks of one appearance.
 pub fn opens_theme_picker(field: &Field) -> bool {
@@ -2726,6 +2905,7 @@ fn write_number(key: &str, value: i64, _suffix: &str) -> String {
         "scrollbar-width" => value.clamp(2, 40),
         "update-check-interval-hours" => value.clamp(1, u32::MAX as i64),
         "cursor-blink-timeout" => value.clamp(0, 3600),
+        "quick-terminal-size" => value.clamp(1, 100),
         _ => value,
     };
     match key {
@@ -4878,6 +5058,7 @@ mod control_size_tests {
                     FieldKind::Choice { .. } | FieldKind::ChoiceOwned { .. } => {
                         kettle_render::SettingsControl::Choice
                     }
+                    FieldKind::Number { .. } => kettle_render::SettingsControl::Number,
                     _ => kettle_render::SettingsControl::Value,
                 };
                 (
@@ -5010,7 +5191,11 @@ mod control_size_tests {
                         assert_eq!((chip.2, chip.3), (w, h), "{context}");
                         continue;
                     }
-                    let arrows = if row.control == kettle_render::SettingsControl::Choice {
+                    let arrows = if matches!(
+                        row.control,
+                        kettle_render::SettingsControl::Choice
+                            | kettle_render::SettingsControl::Number
+                    ) {
                         4
                     } else {
                         0
@@ -5026,6 +5211,117 @@ mod control_size_tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn parse_number_input_clamps_accepts_suffixes_and_rejects_junk() {
+        let cats = categories(&[], &[]);
+        let nums: Vec<_> = cats
+            .iter()
+            .flat_map(|c| c.fields.iter())
+            .filter(|f| is_number(f))
+            .collect();
+        assert_eq!(nums.len(), 11);
+        let field = |key: &str| *nums.iter().find(|f| f.key == key).unwrap();
+        for f in &nums {
+            let FieldKind::Number {
+                min, max, suffix, ..
+            } = f.kind
+            else {
+                unreachable!()
+            };
+            assert_eq!(
+                parse_number_input(f, "-99999999999999999999"),
+                Some(write_number(f.key, min, suffix)),
+                "{}",
+                f.key
+            );
+            assert_eq!(
+                parse_number_input(f, "99999999999999999999"),
+                Some(write_number(f.key, max, suffix)),
+                "{}",
+                f.key
+            );
+        }
+        assert_eq!(write_number("quick-terminal-size", 0, "%"), "1");
+        assert_eq!(write_number("quick-terminal-size", 250, "%"), "100");
+        let cfg = Config {
+            background_opacity: 0.86,
+            scrollback: kettle_config::INFINITE_SCROLLBACK,
+            scrollback_bytes: 500_000,
+            ..Default::default()
+        };
+        assert_eq!(
+            number_edit_initial(&cfg, field("background-opacity")),
+            Some("86".into())
+        );
+        assert_eq!(
+            number_edit_initial(&cfg, field("scrollback")),
+            Some("0".into())
+        );
+        assert_eq!(
+            number_edit_initial(&cfg, field("scrollback-bytes")),
+            Some("<1".into())
+        );
+        let huge = format!("1{}.0", "0".repeat(400));
+        assert_eq!(
+            parse_number_input(field("font-size"), &huge),
+            Some("72".into())
+        );
+        assert_eq!(
+            parse_number_input(field("font-size"), &format!("-{huge}")),
+            Some("6".into())
+        );
+        assert_eq!(
+            number_step_at_bound(
+                &Config {
+                    background_opacity: 1.0,
+                    ..Default::default()
+                },
+                field("background-opacity")
+            ),
+            (false, true)
+        );
+        for (key, raw, want) in [
+            ("background-opacity", "85%", Some("0.85")),
+            ("background-opacity", "0.85", Some("0.85")),
+            ("background-opacity", "1.0", Some("1.00")),
+            ("background-opacity", "1", Some("1.00")),
+            ("background-opacity", "1%", Some("0.20")),
+            ("background-opacity", "0,5", Some("0.50")),
+            ("background-opacity", "0,500", Some("0.50")),
+            ("background-opacity", "1,0", Some("1.00")),
+            ("background-opacity", "0.85%", Some("0.20")),
+            ("background-opacity", "0.0", Some("0.20")),
+            ("background-opacity", "5", Some("0.20")),
+            ("background-opacity", "150", Some("1.00")),
+            ("font-size", " 16 PX ", Some("16")),
+            ("font-size", "15.6", Some("16")),
+            ("font-size", "14,5", Some("15")),
+            ("scrollback", "10,000", Some("10000")),
+            ("scrollback", "25_000", Some("25000")),
+            ("scrollback", "1,000.0", Some("1000")),
+            ("scrollback", "1,23,45", None),
+            ("scrollback", ",5", None),
+            ("scrollback", "0", Some("0")),
+            ("scrollback-bytes", "512 mb", Some("512MB")),
+            ("cursor-blink-timeout", "45s", Some("45")),
+            ("update-check-interval-hours", "24H", Some("24")),
+            ("quick-terminal-size", "40%", Some("40")),
+            ("background-opacity", "", None),
+            ("background-opacity", "%", None),
+            ("background-opacity", "abc", None),
+            ("background-opacity", "1.0e2", None),
+            ("background-opacity", "1..2", None),
+            ("background-opacity", "--5", None),
+            ("background-opacity", "NaN", None),
+        ] {
+            assert_eq!(
+                parse_number_input(field(key), raw).as_deref(),
+                want,
+                "{key} <- {raw:?}"
+            );
         }
     }
 }
