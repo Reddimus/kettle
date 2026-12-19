@@ -81,6 +81,10 @@ impl State {
     }
 
     pub(crate) fn command(&self, command: PlayCommand) {
+        if command == PlayCommand::Close {
+            self.close();
+            return;
+        }
         if matches!(command, PlayCommand::Play | PlayCommand::Pause) {
             let mut info = self.info.lock().unwrap_or_else(PoisonError::into_inner);
             info.heard = None;

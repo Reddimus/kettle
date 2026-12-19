@@ -1174,7 +1174,7 @@ impl From<ExternalRequest> for Job {
             theme: j.theme,
             canvas: j.canvas,
             target: j.target,
-            fallback_fonts: j.fallback_fonts,
+            fallback_fonts: Vec::new(),
         }
     }
 }

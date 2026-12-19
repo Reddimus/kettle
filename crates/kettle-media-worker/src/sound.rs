@@ -37,7 +37,7 @@ pub(crate) trait Speaker: Send {
     fn enqueue(&mut self, index: usize, samples: &[f32]) -> Result<(), ()>;
     fn start(&mut self) -> Result<(), ()>;
     fn pause(&mut self) -> Result<(), ()>;
-    fn set_muted(&mut self, muted: bool);
+    fn set_muted(&mut self, muted: bool) -> Result<(), ()>;
     /// Frames played of what was queued, and when that was so.
     fn played(&self) -> Option<(f64, Instant)>;
 }
@@ -304,7 +304,10 @@ impl Feeder {
     }
 
     fn run(mut self, shared: &Shared) {
-        self.speaker.set_muted(self.applied.muted);
+        if self.speaker.set_muted(self.applied.muted).is_err() {
+            shared.state.store(FAILED, Ordering::Release);
+            return;
+        }
         loop {
             let wish = shared.wish.get();
             if wish.closed {
@@ -326,7 +329,7 @@ impl Feeder {
     /// kept. True when another round can run without waiting.
     fn round(&mut self, wish: Wish, shared: &Shared) -> Result<bool, ()> {
         if wish.muted != self.applied.muted {
-            self.speaker.set_muted(wish.muted);
+            self.speaker.set_muted(wish.muted)?;
             self.applied.muted = wish.muted;
         }
         if !wish.playing {
@@ -532,8 +535,9 @@ pub(crate) mod testing {
             self.0.lock().unwrap().paused += 1;
             Ok(())
         }
-        fn set_muted(&mut self, muted: bool) {
+        fn set_muted(&mut self, muted: bool) -> Result<(), ()> {
             self.0.lock().unwrap().muted.push(muted);
+            Ok(())
         }
         fn played(&self) -> Option<(f64, Instant)> {
             self.0

@@ -557,6 +557,11 @@ fn start_reader(
                     return;
                 }
             };
+            #[cfg(target_os = "linux")]
+            if opened.audio != AudioStatus::Ready {
+                inner.lock().broker = None;
+                broker = None;
+            }
             inner.publish(|state| {
                 // Never over the failure the supervisor gave the session
                 // while this thread was taking Opened.
@@ -631,6 +636,11 @@ fn start_reader(
                             if now != AudioStatus::Ready
                                 && inner.lock().audio == Some(AudioStatus::Ready) =>
                         {
+                            #[cfg(target_os = "linux")]
+                            {
+                                inner.lock().broker = None;
+                                broker = None;
+                            }
                             inner.publish(|state| state.audio = Some(now));
                             continue;
                         }

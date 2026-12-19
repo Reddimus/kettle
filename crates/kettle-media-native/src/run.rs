@@ -14,7 +14,7 @@ use std::fs::File;
 use std::io::Read as _;
 use std::os::unix::process::ExitStatusExt as _;
 use std::process::{Child, ChildStdout, Command, Stdio};
-use std::sync::mpsc;
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
 use crate::tools::Tool;
@@ -200,7 +200,7 @@ pub(crate) struct Streaming {
     stdout: ChildStdout,
     /// Waited for once the output ends; otherwise killed and reaped after
     /// the output is closed.
-    running: Running,
+    running: Arc<Mutex<Running>>,
 }
 
 /// What a streamed tool gave for a piece.
@@ -226,6 +226,16 @@ pub(crate) enum Exit {
 }
 
 impl Streaming {
+    pub(crate) fn cancellation(&self) -> Arc<dyn Fn() + Send + Sync> {
+        let running = Arc::clone(&self.running);
+        Arc::new(move || {
+            running
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .stop();
+        })
+    }
+
     /// Fill `piece` from the output: `Filled` once it is full, `Ended` with
     /// how the tool exited when the output ended before its first byte, and
     /// an error when it ended inside it or could not be read.
@@ -234,7 +244,12 @@ impl Streaming {
         while filled < piece.len() {
             match self.stdout.read(&mut piece[filled..]) {
                 Ok(0) if filled == 0 => {
-                    return Ok(Piece::Ended(self.running.exit_within(EXIT_WITHIN)));
+                    return Ok(Piece::Ended(
+                        self.running
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .exit_within(EXIT_WITHIN),
+                    ));
                 }
                 Ok(0) => return Err(()),
                 Ok(read) => filled += read,
@@ -255,7 +270,10 @@ pub(crate) fn stream<A: AsRef<OsStr>>(
     cpu_seconds: u64,
 ) -> Result<Streaming, RunError> {
     let (running, stdout) = start(tool, args, Some(input), Some(cpu_seconds), &[])?;
-    Ok(Streaming { stdout, running })
+    Ok(Streaming {
+        stdout,
+        running: Arc::new(Mutex::new(running)),
+    })
 }
 
 /// Run `tool` with `args`, `input` as its stdin (none reads as empty), and

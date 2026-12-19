@@ -97,7 +97,26 @@ pub(crate) enum Event {
 /// it. Kept here rather than queued behind the decoder's frames, so no
 /// command waits on a write the parent does not read, a full queue or the
 /// decoder's opening: this thread reads it on each pass.
-struct Asked(std::sync::Mutex<Wishes>);
+struct Asked {
+    wishes: std::sync::Mutex<Wishes>,
+    cancel: std::sync::Mutex<CancelState>,
+}
+
+type CancelFn = Arc<dyn Fn() + Send + Sync>;
+
+#[derive(Default)]
+struct CancelState {
+    stop: Option<CancelFn>,
+    cancelled: bool,
+}
+
+struct CancelOnDrop(Arc<Asked>);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
 
 #[derive(Clone, Copy)]
 struct Wishes {
@@ -118,19 +137,49 @@ struct Wishes {
 
 impl Asked {
     fn new() -> Self {
-        Self(std::sync::Mutex::new(Wishes {
-            play: None,
-            play_at: Instant::now(),
-            last: Instant::now(),
-            closed: false,
-            broken: None,
-        }))
+        Self {
+            wishes: std::sync::Mutex::new(Wishes {
+                play: None,
+                play_at: Instant::now(),
+                last: Instant::now(),
+                closed: false,
+                broken: None,
+            }),
+            cancel: std::sync::Mutex::new(CancelState::default()),
+        }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Wishes> {
-        self.0
+        self.wishes
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn set_cancel(&self, stop: CancelFn) {
+        let mut state = self
+            .cancel
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.cancelled {
+            drop(state);
+            stop();
+        } else {
+            state.stop = Some(stop);
+        }
+    }
+
+    fn cancel(&self) {
+        let stop = {
+            let mut state = self
+                .cancel
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            state.cancelled = true;
+            state.stop.take()
+        };
+        if let Some(stop) = stop {
+            stop();
+        }
     }
 
     /// The parent sent `command`, now.
@@ -198,6 +247,7 @@ pub(crate) fn serve(
     // The parent is heard from here on, confined, the decoder's opening
     // included.
     let asked = Arc::new(Asked::new());
+    let _cancel_on_drop = CancelOnDrop(Arc::clone(&asked));
     let gate = Arc::new(PlayGate::default());
     let sound_wish = SoundWish::new(open.audio == AudioRequest::Muted);
     #[cfg(target_os = "linux")]
@@ -260,6 +310,9 @@ pub(crate) fn serve(
         Ok(playback) => playback,
         Err(code) => return reply(output, code, 0),
     };
+    if let Some(stop) = playback.frames.cancellation() {
+        asked.set_cancel(stop);
+    }
     let mut opened = playback.opened;
     // The player's decoded sound plays through this machine's output, when
     // it has one the worker may use; else Opened says it is unavailable.
@@ -310,6 +363,7 @@ pub(crate) fn serve(
     };
     let code = session.run(&received, opened_by);
     gate.end();
+    asked.cancel();
     code
 }
 
@@ -343,8 +397,9 @@ impl Speaker for OutputSpeaker {
     fn pause(&mut self) -> Result<(), ()> {
         self.0.pause().map_err(drop)
     }
-    fn set_muted(&mut self, muted: bool) {
+    fn set_muted(&mut self, muted: bool) -> Result<(), ()> {
         self.0.set_muted(muted);
+        Ok(())
     }
     fn played(&self) -> Option<(f64, Instant)> {
         self.0.played()
@@ -415,6 +470,8 @@ fn start_reader(
                         asked.leave();
                         gate.end();
                         sound.close();
+                        #[cfg(target_os = "linux")]
+                        pcm.command(PlayCommand::Close);
                         break;
                     }
                     Ok(Some(_)) => {
@@ -433,6 +490,7 @@ fn start_reader(
             }
             let _ = events.try_send(Event::Asked);
             watchdog.arm(2 * CLOSE_GRACE);
+            asked.cancel();
             std::thread::sleep(CLOSE_GRACE);
             std::process::exit(0);
         })
@@ -2265,7 +2323,9 @@ mod tests {
             fn pause(&mut self) -> Result<(), ()> {
                 Ok(())
             }
-            fn set_muted(&mut self, _: bool) {}
+            fn set_muted(&mut self, _: bool) -> Result<(), ()> {
+                Ok(())
+            }
             fn played(&self) -> Option<(f64, Instant)> {
                 let mut clock = self.clock.lock().unwrap();
                 clock.reads += 1;
