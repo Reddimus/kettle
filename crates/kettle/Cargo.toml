@@ -102,7 +102,7 @@ kettle-media-native.workspace = true
 # `Win32_Foundation` → INVALID_HANDLE_VALUE / GetLastError;
 # `Win32_System_Pipes` + `Win32_Security` → the native anonymous-pipe
 #   `PIPE_NOWAIT` saturation regression.
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
     "Win32_Security",
     "Win32_System_Console",
     "Win32_System_Pipes",

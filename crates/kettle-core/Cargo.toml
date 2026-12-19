@@ -64,7 +64,7 @@ flate2 = "1.1.9"
 # (HKLM/HKCU `SOFTWARE\GitForWindows\InstallPath`). Zero new lockfile
 # entries — winreg 0.10 is already in the graph as portable-pty's own dep.
 winreg = "0.56"
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Storage_FileSystem",
     "Win32_System_Threading",
