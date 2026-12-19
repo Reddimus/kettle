@@ -44,19 +44,19 @@ unicode-linebreak = "=0.1.5"
 simplecss = "=0.2.2"
 # Mermaid: parsing, layout and SVG, without its own text measurement (Kettle
 # measures with the job's fonts) or any network or file access.
-merman = { version = "=0.9.4", default-features = false, features = ["svg", "layout-cytoscape", "all-diagrams"] }
+merman = { version = "=0.12.4", default-features = false, features = ["svg", "layout-cytoscape", "all-diagrams"] }
 serde_json.workspace = true
 # Exact transitive family constraints keep parsing, layout and painting coherent.
-merman-core = { version = "=0.9.4", default-features = false }
-merman-render = { version = "=0.9.4", default-features = false }
-dugong = { version = "=0.9.4", default-features = false }
-dugong-graphlib = { version = "=0.9.4", default-features = false }
-manatee = { version = "=0.9.4", default-features = false }
+merman-core = { version = "=0.12.4", default-features = false }
+merman-render = { version = "=0.12.4", default-features = false }
+dugong = { version = "=0.12.4", default-features = false }
+dugong-graphlib = { version = "=0.12.4", default-features = false }
+manatee = { version = "=0.12.4", default-features = false }
 roughr-merman = { version = "=0.12.8", default-features = false }
 # Parse Markdown with the version shared by merman-render, without an HTML writer.
 pulldown-cmark = { version = "=0.13.6", default-features = false }
 # Use merman-core's YAML parser for front matter without expanding aliases.
-granit-parser = { version = "=2.2.0", default-features = false }
+granit-parser = { version = "=3.1.0", default-features = false }
 # PDF pages, pinned exactly with its parser and interpreter: a young renderer
 # whose bounds a version change must be checked against again, used only in a
 # confined worker (see `pdf`). Its own crates forbid unsafe code; it pulls in
