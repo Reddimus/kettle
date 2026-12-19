@@ -44,7 +44,7 @@ rustix = { workspace = true, features = ["process"] }
 # FILE_FLAG_OVERLAPPED so request deadlines can cancel exact pending I/O via
 # CancelIoEx without a synchronous server-side escape hatch.
 # Chosen over `interprocess` to keep this security-sensitive subset explicit.
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_System_Pipes",
     # ConnectNamedPipe's signature references OVERLAPPED (Win32_System_IO).

@@ -2386,7 +2386,7 @@ dependencies = [
  "toml",
  "tracing",
  "tracing-subscriber",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
  "winresource",
 ]
 
@@ -2402,7 +2402,7 @@ dependencies = [
  "libc",
  "log",
  "regex",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -2427,7 +2427,7 @@ dependencies = [
  "tracing",
  "unicode-bidi",
  "unicode-width",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
  "winreg 0.56.0",
 ]
 
@@ -2445,7 +2445,7 @@ dependencies = [
  "rustix 1.1.6",
  "serde",
  "serde_json",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -2597,7 +2597,7 @@ dependencies = [
  "kettle-test-support",
  "libc",
  "rustix 1.1.6",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -2696,7 +2696,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "ureq",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
  "winresource",
  "zip",
 ]
