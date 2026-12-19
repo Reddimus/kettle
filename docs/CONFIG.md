@@ -519,8 +519,8 @@ register on reload.
 macOS registers global shortcuts through Carbon `RegisterEventHotKey`, without
 Accessibility permission. X11 uses passive root-window `XGrabKey` registrations,
 including CapsLock and NumLock variants. Windows registers global shortcuts
-through Win32 `RegisterHotKey` with `MOD_NOREPEAT` (US virtual-key positions,
-matching macOS). An unavailable or already-taken chord
+through Win32 `RegisterHotKey` with `MOD_NOREPEAT`, resolving character keys
+against the active keyboard layout with `VkKeyScanW`. An unavailable or already-taken chord
 shows a translated notice. macOS excludes the window from its Window menu and
 window cycling; Windows skips its taskbar entry and Alt-Tab and X11 requests skip-taskbar
 and skip-pager hints.
@@ -554,10 +554,9 @@ Without the portal, add a desktop shortcut that runs `kettle quick-terminal`.
 Desktop launchers should supply `XDG_ACTIVATION_TOKEN` (for a custom `.desktop`
 launcher, set `StartupNotify=true`) so the running instance can take focus.
 
-On **Windows**, OS-reserved chords (such as some `Win+` combinations) and chords
-already held by another app show the same translated notice. To launch Kettle
-with a shortcut when it is not yet running, create a separate desktop shortcut
-that runs `kettle quick-terminal` instead of editing the Start menu shortcut.
+On **Windows**, to launch Kettle with a shortcut when it is not yet running,
+create a separate desktop shortcut that runs `kettle quick-terminal` instead of
+editing the Start menu shortcut.
 
 ### Extended keys
 

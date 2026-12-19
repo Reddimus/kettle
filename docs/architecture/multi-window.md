@@ -331,12 +331,15 @@ activation token travels only with that request, is consumed through the
 Wayland bridge and is never logged.
 
 Global hotkeys are scoped resources: Carbon handlers on the macOS main thread,
-and an X11 connection whose passive grabs end when the registration drops.
-Native callbacks only enqueue a toggle. On Wayland a `kettle-shortcuts` thread
-drives the GlobalShortcuts portal: a file lock arbitrates between build
-primaries, request signals are subscribed before calls and validated, repeats
-are gated until Deactivated, and desktop-owned trigger text is bounded and
-sanitized. Windows and Wayland desktops without the portal keep the CLI
+an X11 connection whose passive grabs end when the registration drops, and on
+Windows a `quick-hotkey` worker thread owning a `RegisterHotKey` registration
+(resolved on the UI thread against the active layout with `VkKeyScanW` and
+`MOD_NOREPEAT`) that ends on `WM_QUIT` and calls `UnregisterHotKey` when
+dropped. Native callbacks only enqueue a toggle. On Wayland a
+`kettle-shortcuts` thread drives the GlobalShortcuts portal: a file lock
+arbitrates between build primaries, request signals are subscribed before calls
+and validated, repeats are gated until Deactivated, and desktop-owned trigger
+text is bounded and sanitized. Wayland desktops without the portal keep the CLI
 desktop-shortcut fallback.
 
 ## Process exits and persistent chrome notices

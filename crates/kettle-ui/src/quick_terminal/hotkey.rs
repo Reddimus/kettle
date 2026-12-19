@@ -5,10 +5,11 @@ use kettle_config::keybinds::Trigger;
 use kettle_config::keybinds::{Key, Mods};
 use winit::event_loop::EventLoopProxy;
 
-// Carbon and Win32 virtual key codes are physical US positions. X11 uses keysyms
-// and resolves them against the server's current keyboard mapping at registration.
-#[cfg(any(target_os = "macos", windows, test))]
-fn unshift_us_trigger(mut trigger: Trigger) -> Trigger {
+// Carbon virtual key codes are physical US positions. X11 (keysyms) and
+// Windows (VkKeyScanW) resolve character keys against the active keyboard
+// layout at registration.
+#[cfg(any(target_os = "macos", test))]
+fn carbon_trigger(mut trigger: Trigger) -> Trigger {
     if let Key::Char(symbol) = trigger.key
         && let Some(base) = "~!@#$%^&*()_+{}|:\"<>?"
             .chars()
@@ -116,21 +117,8 @@ fn carbon_mods(mods: Mods) -> u32 {
 }
 
 #[cfg(any(windows, test))]
-fn win32_vk(key: Key) -> Option<u32> {
+fn win32_named_vk(key: Key) -> Option<u32> {
     Some(match key {
-        Key::Char(c @ 'a'..='z') => u32::from(c.to_ascii_uppercase() as u8),
-        Key::Char(c @ ('0'..='9' | ' ')) => u32::from(c as u8),
-        Key::Char(';') => 0xba,
-        Key::Char('=') => 0xbb,
-        Key::Char(',') => 0xbc,
-        Key::Char('-') => 0xbd,
-        Key::Char('.') => 0xbe,
-        Key::Char('/') => 0xbf,
-        Key::Char('`') => 0xc0,
-        Key::Char('[') => 0xdb,
-        Key::Char('\\') => 0xdc,
-        Key::Char(']') => 0xdd,
-        Key::Char('\'') => 0xde,
         Key::Backspace => 0x08,
         Key::Tab => 0x09,
         Key::Enter => 0x0d,
@@ -148,6 +136,31 @@ fn win32_vk(key: Key) -> Option<u32> {
         Key::F(n @ 1..=24) => 0x70 + u32::from(n - 1),
         _ => return None,
     })
+}
+
+#[cfg(any(windows, test))]
+fn win32_vk_scan(scan: i16) -> Option<(u32, Mods)> {
+    if scan == -1 {
+        return None;
+    }
+    let raw = scan as u16;
+    let vk = raw & 0x00ff;
+    let shift = (raw >> 8) as u8;
+    // Reject missing VKs and non-MOD_* shift bits (Hankaku / reserved).
+    if vk == 0 || vk == 0xff || shift & !0x07 != 0 {
+        return None;
+    }
+    let mut mods = Mods::empty();
+    if shift & 0x01 != 0 {
+        mods |= Mods::SHIFT;
+    }
+    if shift & 0x02 != 0 {
+        mods |= Mods::CTRL;
+    }
+    if shift & 0x04 != 0 {
+        mods |= Mods::ALT;
+    }
+    Some((u32::from(vk), mods))
 }
 
 #[cfg(any(windows, test))]
@@ -406,7 +419,7 @@ mod macos {
     }
     impl Registration {
         pub fn new(trigger: Trigger, proxy: EventLoopProxy<UserEvent>) -> Result<Self, String> {
-            let trigger = unshift_us_trigger(trigger);
+            let trigger = carbon_trigger(trigger);
             let code = carbon_key(trigger.key).ok_or("unsupported Carbon hotkey")?;
             let mut proxy = Box::new(Callback {
                 proxy,
@@ -665,7 +678,9 @@ mod win32 {
         Foundation::{LPARAM, WPARAM},
         System::Threading::GetCurrentThreadId,
         UI::{
-            Input::KeyboardAndMouse::{HOT_KEY_MODIFIERS, RegisterHotKey, UnregisterHotKey},
+            Input::KeyboardAndMouse::{
+                HOT_KEY_MODIFIERS, RegisterHotKey, UnregisterHotKey, VkKeyScanW,
+            },
             WindowsAndMessaging::{
                 GetMessageW, MSG, PM_NOREMOVE, PeekMessageW, PostThreadMessageW, WM_HOTKEY, WM_QUIT,
             },
@@ -681,9 +696,21 @@ mod win32 {
 
     impl Registration {
         pub fn new(trigger: Trigger, proxy: EventLoopProxy<UserEvent>) -> Result<Self, String> {
-            let trigger = unshift_us_trigger(trigger);
-            let vk = win32_vk(trigger.key).ok_or("unsupported Windows hotkey")?;
-            let mods = HOT_KEY_MODIFIERS(win32_mods(trigger.mods));
+            let (vk, required_mods) = match trigger.key {
+                Key::Char(ch) => {
+                    let unit =
+                        u16::try_from(ch as u32).map_err(|_| "unsupported Windows hotkey")?;
+                    // Query the UI thread's active keyboard layout before spawning the worker.
+                    // SAFETY: VkKeyScanW takes a UTF-16 code unit and has no preconditions.
+                    win32_vk_scan(unsafe { VkKeyScanW(unit) })
+                        .ok_or("key is absent from the Windows keyboard layout")?
+                }
+                key => (
+                    win32_named_vk(key).ok_or("unsupported Windows hotkey")?,
+                    Mods::empty(),
+                ),
+            };
+            let mods = HOT_KEY_MODIFIERS(win32_mods(trigger.mods | required_mods));
             let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<u32, String>>(1);
             let worker = std::thread::Builder::new()
                 .name("quick-hotkey".into())
@@ -830,13 +857,11 @@ mod tests {
             };
             assert_eq!(trigger.key, Key::Char(symbol), "captured {symbol}");
             assert_eq!(trigger.mods, Mods::CTRL | Mods::SHIFT);
-            let us = unshift_us_trigger(trigger);
-            assert_eq!(us.key, Key::Char(base));
-            assert_eq!(us.mods, Mods::CTRL | Mods::SHIFT);
-            assert_eq!(carbon_key(us.key), carbon_key(Key::Char(base)));
-            assert!(carbon_key(us.key).is_some());
-            assert_eq!(win32_vk(us.key), win32_vk(Key::Char(base)));
-            assert!(win32_vk(us.key).is_some());
+            let carbon = carbon_trigger(trigger);
+            assert_eq!(carbon.key, Key::Char(base));
+            assert_eq!(carbon.mods, Mods::CTRL | Mods::SHIFT);
+            assert_eq!(carbon_key(carbon.key), carbon_key(Key::Char(base)));
+            assert!(carbon_key(carbon.key).is_some());
             let mapping = [base as u32, symbol as u32];
             assert_eq!(
                 x11_keycode(49, 2, &mapping, trigger.key, None, None),
@@ -872,19 +897,23 @@ mod tests {
         assert_eq!(x11_keysym(ctrl_menu.key), Some(0xff67));
         assert_eq!(carbon_key(ctrl_menu.key), Some(110));
         let option_a = kettle_config::parse_quick_terminal_hotkey("alt+a").unwrap();
-        assert_eq!(carbon_key(unshift_us_trigger(option_a).key), Some(0));
+        assert_eq!(carbon_key(carbon_trigger(option_a).key), Some(0));
         assert_eq!(carbon_mods(option_a.mods), 1 << 11);
-        assert_eq!(win32_vk(ctrl_grave.key), Some(0xc0));
+        assert_eq!(win32_named_vk(cmd_escape.key), Some(0x1b));
+        assert_eq!(win32_named_vk(ctrl_menu.key), Some(0x5d));
+        assert_eq!(win32_named_vk(Key::F(1)), Some(0x70));
+        assert_eq!(win32_named_vk(Key::F(24)), Some(0x87));
+        assert_eq!(win32_named_vk(Key::F(0)), None);
+        assert_eq!(win32_named_vk(Key::F(25)), None);
+        assert_eq!(win32_named_vk(Key::Char('a')), None);
+        assert_eq!(win32_vk_scan(0x00bb), Some((0xbb, Mods::empty())));
+        assert_eq!(win32_vk_scan(0x01c0), Some((0xc0, Mods::SHIFT)));
+        assert_eq!(win32_vk_scan(0x06bb), Some((0xbb, Mods::CTRL | Mods::ALT)));
+        assert_eq!(win32_vk_scan(-1), None);
+        assert_eq!(win32_vk_scan(0x0100), None);
+        assert_eq!(win32_vk_scan(0x0841), None);
         assert_eq!(win32_mods(ctrl_grave.mods), 0x4002);
-        assert_eq!(win32_vk(cmd_escape.key), Some(0x1b));
         assert_eq!(win32_mods(cmd_escape.mods), 0x4008);
-        assert_eq!(win32_vk(Key::F(1)), Some(0x70));
-        assert_eq!(win32_vk(Key::F(24)), Some(0x87));
-        assert_eq!(win32_vk(Key::F(0)), None);
-        assert_eq!(win32_vk(Key::F(25)), None);
-        assert_eq!(win32_vk(ctrl_menu.key), Some(0x5d));
-        assert_eq!(win32_vk(unshift_us_trigger(option_a).key), Some(0x41));
         assert_eq!(win32_mods(option_a.mods | Mods::SHIFT), 0x4005);
-        assert_eq!(win32_vk(Key::Char('\u{00e9}')), None);
     }
 }
