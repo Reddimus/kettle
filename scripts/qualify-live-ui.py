@@ -37,11 +37,22 @@ def save(path, value):
     temporary.replace(path)
 
 
+_LIVE_CACHE = {}
+
+
 def load_live():
-    spec = importlib.util.spec_from_file_location("qualification_live", HELPER)
+    path = Path(HELPER).resolve()
+    metadata = path.stat()
+    key = (path, metadata.st_mtime_ns, metadata.st_size)
+    cached = _LIVE_CACHE.get(key)
+    if cached is not None:
+        sys.modules["qualification_live"] = cached
+        return cached
+    spec = importlib.util.spec_from_file_location("qualification_live", path)
     live = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = live
     spec.loader.exec_module(live)
+    _LIVE_CACHE[key] = live
     return live
 
 

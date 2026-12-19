@@ -99,6 +99,7 @@ class ManifestTests(unittest.TestCase):
             for timestamp in ('now', '', '2026-02-29T00:00:00Z', '2026-07-11 00:00:00Z',
                               '2026-07-11T24:00:00Z', '2026-07-11T00:00:00',
                               '2026-07-11T00:00:00.0000000000Z', '1969-12-31T23:59:59Z',
+                              '1970-01-01T00:00:00+02:00', '1970-01-01T01:59:59+02:00',
                               '2026-07-11T00:00:00+24:00', '2026-07-11T00:00:60Z'):
                 with self.subTest(timestamp=timestamp):
                     with self.assertRaisesRegex(ValueError, 'RFC 3339'):
@@ -108,7 +109,8 @@ class ManifestTests(unittest.TestCase):
                     path.write_bytes(MODULE.encode_manifest(document))
                     with self.assertRaisesRegex(ValueError, 'RFC 3339'):
                         MODULE.verify_manifest(path, 'v4.1.0', assets)
-            for timestamp in ('1970-01-01T00:00:00Z', '2000-02-29T12:34:56.123456789+02:30',
+            for timestamp in ('1970-01-01T00:00:00Z', '1970-01-01T02:00:00+02:00',
+                              '2000-02-29T12:34:56.123456789+02:30',
                               '2026-07-11T00:00:00-07:00', '9999-12-31T23:59:59+23:59'):
                 self.assertEqual(MODULE.build_manifest('v4.1.0', timestamp, assets)['published_at'], timestamp)
 
@@ -297,6 +299,13 @@ class ManifestTests(unittest.TestCase):
                 stream.truncate(MODULE.MAX_ARTIFACT_BYTES + 1)
             with self.assertRaisesRegex(ValueError, "outside the accepted range"):
                 MODULE.build_manifest("v4.0.0", "2026-07-11T00:00:00Z", assets)
+            real = root / "real.tar.gz"
+            real.write_bytes(b"payload")
+            oversized.unlink()
+            oversized.symlink_to(real)
+            with self.assertRaises(ValueError) as ctx:
+                MODULE.build_manifest("v4.0.0", "2026-07-11T00:00:00Z", assets)
+            self.assertNotIn("outside the accepted range", str(ctx.exception))
 
     def test_production_trust_root_is_locked_across_release_consumers(self):
         trusted_pem = (ROOT / "packaging" / "update-public.pem").read_text(

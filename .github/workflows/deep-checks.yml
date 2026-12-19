@@ -56,6 +56,7 @@ jobs:
           name: coverage
           path: target/coverage
           retention-days: 30
+          overwrite: true
 
   mutants:
     name: mutants (advisory)
@@ -106,6 +107,7 @@ jobs:
           name: mutants
           path: target/mutants/mutants.out
           retention-days: 30
+          overwrite: true
 
   asan:
     name: AddressSanitizer (advisory)

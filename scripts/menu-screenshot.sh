@@ -123,4 +123,5 @@ echo "menu-screenshot: wrote $OUT_PATH" >&2
 if [ "$HOLD" -eq 1 ]; then
     echo "menu-screenshot: --hold set; kettle PID=$KETTLE_PID still running. Press Enter to terminate." >&2
     read -r _
+    HOLD=0
 fi

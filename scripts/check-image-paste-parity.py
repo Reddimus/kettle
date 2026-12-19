@@ -333,7 +333,7 @@ def main():
     state = out / "input.hex"
     client = out / "client.py"
     client.write_text(
-        "import os,sys,tty\nfrom pathlib import Path\ntty.setraw(0)\nos.write(1,b'\\x1b[>7u\\x1b[?2004hIMAGE_PASTE_READY')\ndata=b''\nstate=Path(sys.argv[1])\nwhile True:\n data+=os.read(0,4096)\n temporary=state.with_suffix('.tmp')\n temporary.write_text(data.hex())\n temporary.replace(state)\n"
+        "import os,sys,tty\nfrom pathlib import Path\ntty.setraw(0)\nos.write(1,b'\\x1b[>7u\\x1b[?2004hIMAGE_PASTE_READY')\ndata=b''\nstate=Path(sys.argv[1])\nwhile True:\n chunk=os.read(0,4096)\n if not chunk:\n  break\n data+=chunk\n temporary=state.with_suffix('.tmp')\n temporary.write_text(data.hex())\n temporary.replace(state)\n"
     )
     results = []
     with (
@@ -475,8 +475,9 @@ def main():
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
-            owner = helpers.set_bitmap_clipboard(image)
+            owner = None
             try:
+                owner = helpers.set_bitmap_clipboard(image)
                 before = len(read_input())
                 live.ctl("perform_action", params={"action": "paste_primary"})
                 wait_for(
@@ -489,8 +490,9 @@ def main():
                     {"route": "paste_primary", "selected_text_precedes_bitmap": True}
                 )
             finally:
-                primary.terminate()
-                primary.wait(timeout=3)
+                if primary.poll() is None:
+                    primary.terminate()
+                    primary.wait(timeout=3)
                 if owner is not None and owner.poll() is None:
                     owner.terminate()
                     owner.wait(timeout=3)

@@ -48,6 +48,10 @@ def _identity(metadata: os.stat_result) -> tuple[int, int, int, int]:
     )
 
 
+class _FileSizeError(ValueError):
+    """Raised when a file's byte count is outside its accepted range."""
+
+
 def _open_regular(path: Path, limit: int):
     before = path.lstat()
     is_junction = getattr(path, "is_junction", None)
@@ -55,10 +59,10 @@ def _open_regular(path: Path, limit: int):
         not stat.S_ISREG(before.st_mode)
         or path.is_symlink()
         or bool(is_junction and is_junction())
-        or before.st_size <= 0
-        or before.st_size > limit
     ):
-        raise ValueError(f"file is not a bounded regular file: {path}")
+        raise ValueError(f"file is not a regular file: {path}")
+    if before.st_size <= 0 or before.st_size > limit:
+        raise _FileSizeError(f"file is not a bounded regular file: {path}")
     flags = os.O_RDONLY
     for name in ("O_BINARY", "O_CLOEXEC", "O_NOINHERIT", "O_NOFOLLOW"):
         flags |= getattr(os, name, 0)
@@ -84,7 +88,7 @@ def digest_and_size(path: Path, limit: int) -> tuple[int, str]:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
             total += len(chunk)
             if total > limit:
-                raise ValueError(f"file grew beyond its safety limit: {path}")
+                raise _FileSizeError(f"file grew beyond its safety limit: {path}")
             sha256.update(chunk)
         if total != identity[2] or _identity(os.fstat(stream.fileno())) != identity:
             raise ValueError(f"file changed while it was being hashed: {path}")
@@ -110,7 +114,7 @@ def build_manifest(
         raise ValueError("published-at must be an RFC 3339 timestamp")
     try:
         timestamp = datetime.datetime.fromisoformat(published_at.replace("Z", "+00:00"))
-        if timestamp.year < 1970:
+        if timestamp.year < 1970 or timestamp.timestamp() < 0:
             raise ValueError("year predates 1970")
     except ValueError as error:
         raise ValueError("published-at must be an RFC 3339 timestamp within client bounds") from error
@@ -128,7 +132,7 @@ def build_manifest(
             )
         try:
             size, sha256 = digest_and_size(path, MAX_ARTIFACT_BYTES)
-        except ValueError as error:
+        except _FileSizeError as error:
             raise ValueError(
                 f"artifact size is outside the accepted range: {path}"
             ) from error

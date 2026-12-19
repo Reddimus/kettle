@@ -400,9 +400,15 @@ def run_checks(private, require_audio=False):
         try:
             ctl(pid, "perform_action", "--text", "close_window", raw=False)
             process.wait(timeout=15)
-        except Exception:  # noqa: BLE001 - always end the process this script started
+        except BaseException as error:  # noqa: BLE001 - always end the process this script started
             process.terminate()
-            process.wait(timeout=10)
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=5)
+            if not isinstance(error, Exception):
+                raise
     # Spanish: the lane's own text, for review.
     home = work / "home-es"
     home.mkdir()
@@ -425,9 +431,15 @@ def run_checks(private, require_audio=False):
         try:
             ctl(pid, "perform_action", "--text", "close_window", raw=False)
             process.wait(timeout=15)
-        except Exception:  # noqa: BLE001
+        except BaseException as error:  # noqa: BLE001
             process.terminate()
-            process.wait(timeout=10)
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=5)
+            if not isinstance(error, Exception):
+                raise
     RESULT["pass"] = bool(RESULT["checks"]) and all(c["ok"] for c in RESULT["checks"])
     (OUT / "result.json").write_text(json.dumps(RESULT, indent=2) + "\n")
     print("PASS" if RESULT["pass"] else "FAIL")

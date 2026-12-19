@@ -47,6 +47,7 @@ jobs:
           path: target/qualification
           if-no-files-found: error
           retention-days: 7
+          overwrite: true
 
   repetitions:
     needs: artifact
@@ -88,6 +89,7 @@ jobs:
           path: target/qualification-results
           if-no-files-found: error
           retention-days: 7
+          overwrite: true
 
   qualification:
     needs: repetitions
@@ -116,3 +118,4 @@ jobs:
           path: target/qualification.json
           if-no-files-found: error
           retention-days: 7
+          overwrite: true

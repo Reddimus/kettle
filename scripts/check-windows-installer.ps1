@@ -7,6 +7,12 @@ $ErrorActionPreference = 'Stop'
 if ([Environment]::OSVersion.Platform -ne 'Win32NT') {
     throw 'The installer smoke requires Windows.'
 }
+$savedEnv = @{}
+foreach ($entry in Get-ChildItem Env:) {
+    $savedEnv[$entry.Name] = $entry.Value
+}
+$tempRoot = $null
+try {
 # Windows PowerShell cannot load PowerShell 7's modules from inherited paths.
 if ($PSVersionTable.PSEdition -ne 'Core') {
     $env:PSModulePath = Join-Path $PSHOME 'Modules'
@@ -50,7 +56,14 @@ function Assert-PathAbsent {
 
 function Assert-Equal {
     param([string] $Actual, [string] $Expected, [string] $Label)
-    if ($Actual -ne $Expected) {
+    if ($Actual -cne $Expected) {
+        throw "${Label} mismatch: expected '$Expected', got '$Actual'"
+    }
+}
+
+function Assert-PathEqual {
+    param([string] $Actual, [string] $Expected, [string] $Label)
+    if ($Actual -ine $Expected) {
         throw "${Label} mismatch: expected '$Expected', got '$Actual'"
     }
 }
@@ -924,7 +937,7 @@ $processPathBefore = $env:Path
 try {
     $env:Path = "$prefix;$processPathBefore"
     $resolvedKettle = (Get-Command kettle -CommandType Application | Select-Object -First 1).Source
-    Assert-Equal $resolvedKettle (Join-Path $prefix 'kettle.com') 'bare kettle command resolution'
+    Assert-PathEqual $resolvedKettle (Join-Path $prefix 'kettle.com') 'bare kettle command resolution'
     $shimVersion = (& $resolvedKettle --version | Out-String).Trim()
     Assert-Equal $LASTEXITCODE 0 'kettle.com version exit code'
     Assert-Equal $shimVersion $version 'installed console and GUI versions'
@@ -952,6 +965,23 @@ foreach ($badStageName in @(
     Assert-PathPresent (Join-Path $badStage 'README.md') `
         'noncanonical-stage sentinel'
     Remove-Item -LiteralPath $badStage -Recurse -Force
+}
+
+$stageJunctionDir = Join-Path $prefix '.kettle-update-stage-99-1'
+$stageJunctionTarget = Join-Path $tempRoot 'kettle-stage-junction-target'
+$stageJunctionLink = Join-Path $stageJunctionDir 'shell-integration'
+try {
+    New-Item -ItemType Directory -Path $stageJunctionDir, $stageJunctionTarget | Out-Null
+    Set-Content -LiteralPath (Join-Path $stageJunctionTarget 'must-survive.txt') -Value 'sentinel' -NoNewline
+    New-Item -ItemType Junction -Path $stageJunctionLink -Target $stageJunctionTarget | Out-Null
+    Assert-InstallerRejected -Arguments @{ Prefix = $prefix; Uninstall = $true } `
+        -MessagePattern '*reparse point*' -Label 'junction inside updater stage'
+    Assert-PathPresent (Join-Path $stageJunctionTarget 'must-survive.txt') 'stage junction target sentinel'
+} finally {
+    if (Test-Path -LiteralPath $stageJunctionLink) {
+        [KettleInstaller.NativeFileSystemV1]::RemoveEmptyDirectory($stageJunctionLink)
+    }
+    Remove-Item -LiteralPath $stageJunctionDir, $stageJunctionTarget -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 $transactionId = '123-456'
@@ -1487,9 +1517,9 @@ try {
         throw 'The uninstall command does not quote the saved installer.'
     }
     $shortcut = $ws.CreateShortcut($shortcutPath)
-    Assert-Equal $shortcut.TargetPath (Join-Path $integrationPrefix 'kettle.exe') 'shortcut target'
+    Assert-PathEqual $shortcut.TargetPath (Join-Path $integrationPrefix 'kettle.exe') 'shortcut target'
     Assert-Equal $shortcut.Arguments '' 'shortcut arguments'
-    Assert-Equal $shortcut.WorkingDirectory $integrationPrefix 'shortcut working directory'
+    Assert-PathEqual $shortcut.WorkingDirectory $integrationPrefix 'shortcut working directory'
     & $installer -IntegrationTestRoot $integrationRoot | Out-Null
     # Exercise the updater-only metadata refresh path while the installed
     # executable remains in place. This must not attempt a self-copy.
@@ -1573,6 +1603,22 @@ try {
     }
     $profileAclAfterUserEdit = (Get-Acl -LiteralPath $profilePath).Sddl
     $profileWriteAfterUserEdit = [System.IO.File]::GetLastWriteTimeUtc($profilePath)
+
+    $heldExe = [IO.File]::Open(
+        (Join-Path $integrationPrefix 'kettle.exe'), [IO.FileMode]::Open,
+        [IO.FileAccess]::Read, [IO.FileShare]'Read, Delete'
+    )
+    try {
+        Assert-InstallerRejected -Script $installedHelper -Arguments @{ Uninstall = $true } `
+            -MessagePattern '*Cannot safely open*kettle.exe*' -Label 'default-install busy uninstall'
+    } finally {
+        $heldExe.Dispose()
+    }
+    Assert-PathPresent (Join-Path $integrationPrefix 'kettle.exe') 'busy-uninstall kettle.exe'
+    Assert-PathPresent $shortcutPath 'busy-uninstall shortcut'
+    Assert-PathPresent $testUninstallKey 'busy-uninstall registration'
+    Assert-Equal ([IO.File]::ReadAllText($testPathFile)) "$initialPath;$integrationPrefix" 'busy-uninstall PATH'
+    Assert-PathAbsent ($integrationPrefix + '.install-transaction') 'busy-uninstall transaction'
 
     & (Join-Path $integrationPrefix 'install.ps1') -Uninstall -IntegrationTestRoot $integrationRoot |
         Tee-Object -FilePath (Join-Path $tempRoot 'kettle-windows-default-uninstall.out')
@@ -2066,7 +2112,7 @@ try {
     Assert-KettleProtectedTree -Path $zipPrefix
     foreach ($record in ($canonicalManifest | ConvertFrom-Json).files) {
         $installed = Join-Path $zipPrefix $record.path
-        Assert-Equal (Get-FileHash -LiteralPath $installed -Algorithm SHA256).Hash $record.sha256 $record.path
+        Assert-Equal (Get-FileHash -LiteralPath $installed -Algorithm SHA256).Hash.ToLowerInvariant() $record.sha256 $record.path
     }
     Assert-PathAbsent (Join-Path $zipPrefix 'kettle-media-worker') 'Unix worker'
     # Only a stable installation takes the startup locks.
@@ -2171,4 +2217,17 @@ try {
         -ErrorAction SilentlyContinue
 }
 [IO.Directory]::Delete($tempRoot, $true)
+} finally {
+    if ($null -ne $tempRoot -and (Test-Path -LiteralPath $tempRoot)) {
+        try { [IO.Directory]::Delete($tempRoot, $true) } catch {}
+    }
+    foreach ($entry in @(Get-ChildItem Env:)) {
+        if (-not $savedEnv.ContainsKey($entry.Name)) {
+            Remove-Item -LiteralPath "Env:\$($entry.Name)" -ErrorAction SilentlyContinue
+        }
+    }
+    foreach ($key in $savedEnv.Keys) {
+        Set-Item -LiteralPath "Env:\$key" -Value $savedEnv[$key]
+    }
+}
 Write-Output 'windows-installer check: isolated smoke passed'

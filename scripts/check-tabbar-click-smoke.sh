@@ -28,7 +28,7 @@ cfg="$out/config"
 cat > "$cfg" <<'CFG'
 agent-server = full
 tab-bar = always
-tab-bar-pos = top
+tab-bar-position = top
 status-bar = off
 restore-session = false
 update-check = false
@@ -146,21 +146,24 @@ if segs and abs(segs[-1]["x"] + segs[-1]["width"] - buttons["x"]) >= 1.0:
 PY
 # A real click starts with the pointer arriving on the tab. Without this move,
 # the hover the `+` clicks left on the new-tab button clears in the press diff.
+screenshot_json() {
+  python3 -c 'import json, sys; print(json.dumps({"full_window": True, "path": sys.argv[1]}))' "$1"
+}
 "$KETTLE" ctl --pid "$pid" send_mouse --json "$(segment_center_event "$out/geometry-before-press.json" 1 move)" >/dev/null
 sleep 0.2
-"$KETTLE" ctl --pid "$pid" screenshot --json "{\"full_window\":true,\"path\":\"$out/before-press.png\"}" >/dev/null
+"$KETTLE" ctl --pid "$pid" screenshot --json "$(screenshot_json "$out/before-press.png")" >/dev/null
 "$KETTLE" ctl --pid "$pid" send_mouse --json "$(segment_center_event "$out/geometry-before-press.json" 1 press)" >/dev/null
 sleep 0.1
 "$KETTLE" ctl --pid "$pid" ui_geometry --raw >"$out/geometry-pressed.json"
-"$KETTLE" ctl --pid "$pid" screenshot --json "{\"full_window\":true,\"path\":\"$out/pressed.png\"}" >/dev/null
+"$KETTLE" ctl --pid "$pid" screenshot --json "$(screenshot_json "$out/pressed.png")" >/dev/null
 "$KETTLE" ctl --pid "$pid" send_mouse --json "$(move_jitter_from_cursor "$out/geometry-pressed.json")" >/dev/null
 sleep 0.1
 "$KETTLE" ctl --pid "$pid" ui_geometry --raw >"$out/geometry-jittered.json"
-"$KETTLE" ctl --pid "$pid" screenshot --json "{\"full_window\":true,\"path\":\"$out/jittered.png\"}" >/dev/null
+"$KETTLE" ctl --pid "$pid" screenshot --json "$(screenshot_json "$out/jittered.png")" >/dev/null
 "$KETTLE" ctl --pid "$pid" send_mouse --json "$(release_at_cursor "$out/geometry-jittered.json")" >/dev/null
 sleep 0.1
 "$KETTLE" ctl --pid "$pid" ui_geometry --raw >"$out/geometry-released.json"
-"$KETTLE" ctl --pid "$pid" screenshot --json "{\"full_window\":true,\"path\":\"$out/released.png\"}" >/dev/null
+"$KETTLE" ctl --pid "$pid" screenshot --json "$(screenshot_json "$out/released.png")" >/dev/null
 
 python3 - "$out" <<'PY'
 import json

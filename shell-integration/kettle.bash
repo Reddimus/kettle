@@ -89,7 +89,7 @@ __kettle_completion_encode() {
 # where SELECTED is empty or a zero-based row. Kettle presents the list but
 # never inserts or executes it.
 kettle_completion_show() {
-  local LC_ALL=C kind="${1:-completion}" source="${2:-bash}" selected="$3"
+  local LC_ALL=C kind="${1:-completion}" source="${2:-bash}" selected="${3-}"
   shift 3 || return
   local payload body='' label description addition emitted_selected=''
   local count=0 input_index=0
@@ -177,11 +177,13 @@ __kettle_correlation_install() {
   bind -m "$__kettle_map" -x '"\C-x\C-k":__kettle_correlation_arm' || return
   __kettle_correlation_snapshot=$(__kettle_correlation_inventory)
 }
-__kettle_command_token=''
-__kettle_active_token=''
-__kettle_correlation_enabled=0
-__kettle_correlation_snapshot=''
-if __kettle_correlation_install 2>/dev/null; then __kettle_correlation_enabled=1; fi
+: "${__kettle_command_token=}"
+: "${__kettle_active_token=}"
+: "${__kettle_correlation_enabled=0}"
+: "${__kettle_correlation_snapshot=}"
+if [[ -z ${__kettle_shell_integration_installed-} ]]; then
+  if __kettle_correlation_install 2>/dev/null; then __kettle_correlation_enabled=1; fi
+fi
 __kettle_command_begin() {
   __kettle_active_token=${__kettle_command_token-}
   __kettle_command_token=''
@@ -249,7 +251,7 @@ if [[ -z ${__kettle_shell_integration_installed-} ]]; then
     "declare -a"*) PROMPT_COMMAND=(__kettle_pc "${PROMPT_COMMAND[@]}" __kettle_prompt_ready) ;;
     *) PROMPT_COMMAND="__kettle_pc${PROMPT_COMMAND:+; $PROMPT_COMMAND}"$'\n__kettle_prompt_ready' ;;
   esac
-  PS1="$PS1"'\[\033]133;B\007\]'
+  PS1="${PS1-}"'\[\033]133;B\007\]'
   __kettle_command_ready=0
   # Readline sets READLINE_LINE only while a `bind -x` widget (fzf, Atuin)
   # runs at the prompt; that is not the typed command. Bash 3.2 sets none.
@@ -261,11 +263,28 @@ if [[ -z ${__kettle_shell_integration_installed-} ]]; then
   case "$(declare -p READLINE_LINE 2>/dev/null)" in
     "declare -x READLINE_LINE="*) unset -v READLINE_LINE ;;
   esac
-  trap 'if [[ ${__kettle_command_ready:-0} == 1 && -z ${READLINE_LINE+x} &&
+  __kettle_debug_body='if [[ ${__kettle_command_ready:-0} == 1 && -z ${READLINE_LINE+x} &&
       $BASH_COMMAND != __kettle_pc &&
       $BASH_COMMAND != __kettle_prompt_ready &&
       $BASH_COMMAND != __kettle_correlation_arm && ${FUNCNAME[0]-} != __kettle_correlation_arm ]]; then
     __kettle_command_ready=0
     __kettle_command_begin
-  fi' DEBUG
+  fi'
+  if [[ -n ${bash_preexec_imported-} ]]; then
+    preexec_functions+=(__kettle_command_begin)
+  else
+    __kettle_prev_debug=$(trap -p DEBUG)
+    if [[ -n $__kettle_prev_debug ]]; then
+      __kettle_prev_debug=${__kettle_prev_debug#"trap -- '"}
+      __kettle_prev_debug=${__kettle_prev_debug%"' DEBUG"}
+      __kettle_prev_debug=${__kettle_prev_debug//"'\''"/"'"}
+      # shellcheck disable=SC2064 # Expand both trap bodies at install time.
+      trap -- "${__kettle_debug_body}"$'\n'"${__kettle_prev_debug}" DEBUG
+    else
+      # shellcheck disable=SC2064 # Expand the trap body string at install time.
+      trap -- "$__kettle_debug_body" DEBUG
+    fi
+    unset -v __kettle_prev_debug
+  fi
+  unset -v __kettle_debug_body
 fi

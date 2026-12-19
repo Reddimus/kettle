@@ -29,8 +29,47 @@ jobs:
         with:
           persist-credentials: false
 
+      # Write the read-only helper from this workflow rather than executing a
+      # script from the PR checkout, and avoid allowlisting raw `gh api` where a
+      # trailing `-X POST` flag would override `--method GET`.
+      - name: Install read-only PR query helper
+        run: |
+          install -m 0700 /dev/null "$RUNNER_TEMP/gh-pr-get"
+          cat <<'EOF' > "$RUNNER_TEMP/gh-pr-get"
+          #!/usr/bin/env bash
+          set -euo pipefail
+          if [[ $# -ne 1 ]]; then
+            echo "usage: $0 <comments|reviews|files|commits|issue-comments>" >&2
+            exit 2
+          fi
+          case "$1" in
+            comments|reviews|files|commits)
+              suffix="pulls/${PR_NUMBER:?PR_NUMBER is required}/$1"
+              ;;
+            issue-comments)
+              suffix="issues/${PR_NUMBER:?PR_NUMBER is required}/comments"
+              ;;
+            *)
+              echo "error: unsupported PR endpoint: $1" >&2
+              exit 2
+              ;;
+          esac
+          if [[ ! "${GITHUB_REPOSITORY:-}" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]]; then
+            echo "error: invalid GITHUB_REPOSITORY" >&2
+            exit 2
+          fi
+          if [[ ! "${PR_NUMBER}" =~ ^[1-9][0-9]*$ ]]; then
+            echo "error: invalid PR_NUMBER" >&2
+            exit 2
+          fi
+          gh api --method GET --paginate --slurp \
+            "repos/${GITHUB_REPOSITORY}/${suffix}?per_page=100" | jq 'add // []'
+          EOF
+
       - id: review
         uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f # v1.0.296
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           prompt: |
@@ -39,12 +78,12 @@ jobs:
             Repository: ${{ github.repository }}
             Pull request: ${{ github.event.pull_request.number }}
 
-            Use inline comments only for concrete findings. Before posting, check existing review feedback and do not repeat equivalent findings. If no finding survives the repository policy, post nothing.
+            Use inline comments only for concrete findings. Before posting, check existing review feedback with `${{ runner.temp }}/gh-pr-get` (`comments`, `reviews`, `issue-comments`, `files`, `commits`), `gh pr view`, or `gh pr diff`, and do not repeat equivalent findings. If no finding survives the repository policy, post nothing.
 
           claude_args: >-
             --permission-mode default
             --allowedTools
-            "mcp__github_inline_comment__create_inline_comment,Bash(gh api --method GET:*),Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*)"
+            "mcp__github_inline_comment__create_inline_comment,Bash(${{ runner.temp }}/gh-pr-get:*),Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*)"
 
       # The action strips the SDK result message's `result` field out of the job
       # log (anthropics/claude-code-action#880), so a run that dies before its

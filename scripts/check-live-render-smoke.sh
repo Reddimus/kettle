@@ -92,7 +92,7 @@ PY
 done
 
 for i in $(seq 1 "$FRAMES"); do
-  "$KETTLE" ctl --pid "$pid" screenshot --json "{\"path\":\"$tmp/frame-$i.png\"}" >/dev/null
+  "$KETTLE" ctl --pid "$pid" screenshot --json "$(python3 -c 'import json, sys; print(json.dumps({"path": sys.argv[1]}))' "$tmp/frame-$i.png")" >/dev/null
   sleep "$SLEEP_SECS"
 done
 

@@ -420,8 +420,8 @@ def compare_pixels(helpers, kettle: str, out: Path) -> Dict[str, object]:
     analysis: Dict[str, object] = {}
     for shape in ("block", "bar", "underline"):
         for style, lines in (
-            ("opaque", ["background-opacity = 1.0", "background-blur = false"]),
-            ("translucent", ["background-opacity = 0.86", "background-blur = true"]),
+            ("opaque", ["background-opacity = 1.0", "window-blur = false"]),
+            ("translucent", ["background-opacity = 0.86", "window-blur = true"]),
         ):
             runs: Dict[bool, Dict[bool, Path]] = {}
             rect = None

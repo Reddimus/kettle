@@ -172,7 +172,7 @@ class PackageTemplateTests(unittest.TestCase):
             docs = root / "package/usr/share/doc/kettle"
             self.assert_installed_licenses(source, docs)
             self.assertEqual((docs / "NOTICE").read_bytes(), (source / "NOTICE").read_bytes())
-            installed_license = root / "package/usr/share/licenses/kettle/LICENSE"
+            installed_license = root / "package/usr/share/licenses/kettle-bin/LICENSE"
             self.assertEqual(installed_license.read_bytes(), (source / "LICENSE").read_bytes())
             snippets = docs / "shell-integration"
             self.assertEqual(

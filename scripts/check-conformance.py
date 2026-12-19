@@ -128,6 +128,10 @@ def in_kettle(kettle, out, label, command_for, config_extra=""):
             app.json_ctl("send_text", {"text": f"{command}; echo $? > {shlex.quote(str(done))}\r"})
             deadline = time.monotonic() + 3 * 3600
             while not done.exists():
+                if app.proc.poll() is not None:
+                    raise SystemExit(
+                        f"Kettle exited early during {label} (status {app.proc.returncode})"
+                    )
                 if time.monotonic() > deadline:
                     raise SystemExit(f"{label} did not finish within three hours")
                 time.sleep(2)

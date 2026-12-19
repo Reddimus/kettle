@@ -208,6 +208,7 @@ def check_video(app, native, binary, path, out):
     def frame(name):
         image = viewer()["image"]
         file = out / name
+        file.unlink(missing_ok=True)
         app.screenshot(file)
         _, _, rows = live.read_rgba_png(file)
         return [rows[y][x * 4:x * 4 + 4]

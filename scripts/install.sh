@@ -53,6 +53,10 @@ for arg in "$@"; do
   esac
 done
 
+if [[ "${PREFIX_ARG_SET}" -eq 1 && -z "${PREFIX}" ]]; then
+  echo "error: --prefix requires a non-empty directory" >&2
+  exit 2
+fi
 if [[ "${RECORD_DIR_ARG_SET}" -eq 1 && -z "${RECORD_DIR}" ]]; then
   echo "error: --record-dir requires a non-empty directory" >&2
   exit 2
@@ -112,6 +116,9 @@ if [[ "${PREFIX}" != /* ]]; then
 fi
 while [[ "${PREFIX}" != "/" && "${PREFIX}" == */ ]]; do
   PREFIX=${PREFIX%/}
+done
+while [[ -n "${RECORD_DIR}" && "${RECORD_DIR}" != "/" && "${RECORD_DIR}" == */ ]]; do
+  RECORD_DIR=${RECORD_DIR%/}
 done
 
 BIN_DIR="${PREFIX}/bin"

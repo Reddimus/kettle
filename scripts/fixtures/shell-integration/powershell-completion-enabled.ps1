@@ -3,6 +3,7 @@ param([Parameter(Mandatory = $true)][string]$IntegrationPath)
 $ErrorActionPreference = 'Stop'
 Remove-Variable __kettle_prompt_installed -Scope Global -ErrorAction SilentlyContinue
 Import-Module PSReadLine -ErrorAction Stop
+$env:TERM_PROGRAM = 'kettle'
 $env:KETTLE_COMPLETION_OVERLAY = '1'
 $env:TMUX = ''
 $env:STY = ''

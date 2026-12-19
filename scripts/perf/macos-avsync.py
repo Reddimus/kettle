@@ -470,8 +470,8 @@ def in_gui_session() -> bool:
     return out.stdout.strip() == "Aqua"
 
 
-def launch(kettle: Path, home: Path) -> int:
-    """Start a Kettle of its own with the isolated configuration; its pid."""
+def launch(kettle: Path, home: Path) -> tuple[subprocess.Popen, int]:
+    """Start a Kettle of its own with the isolated configuration; its process and pid."""
     config = home / "config"
     config.write_text(CONFIG)
     pid_file = home / "kettle.pid"
@@ -494,23 +494,43 @@ def launch(kettle: Path, home: Path) -> int:
                 process.kill()
                 process.wait(timeout=5)
             raise
-    return pid
+    return process, pid
 
 
-def close(kettle: Path, pid: int) -> None:
-    """Close the Kettle `launch` started, by its recorded pid alone."""
+def close(kettle: Path, process: subprocess.Popen, pid: int) -> None:
+    """Close the Kettle `launch` started and reap the child process when owned directly."""
     try:
         ctl(str(kettle), pid, "perform_action", "--text", "close_window")
     except subprocess.SubprocessError:
         pass
+    if process.pid == pid:
+        try:
+            process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=5)
+        return
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline:
         try:
             os.kill(pid, 0)
         except ProcessLookupError:
-            return
+            break
         time.sleep(0.2)
-    os.kill(pid, 15)
+    else:
+        try:
+            os.kill(pid, 15)
+        except ProcessLookupError:
+            pass
+    try:
+        process.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait(timeout=5)
 
 
 def prepare(kettle: Path, pid: int, fixture: Path) -> None:
@@ -633,14 +653,14 @@ def run(args: argparse.Namespace) -> int:
         for index in range(args.runs):
             home = private_dir / f"run-{index + 1}"
             home.mkdir(mode=0o700)
-            pid = launch(kettle, home)
+            process, pid = launch(kettle, home)
             try:
                 prepare(kettle, pid, fixture)
                 run_dir = out / f"run-{index + 1}"
                 run_dir.mkdir(mode=0o700)
                 results.append(measure(kettle, pid, probe, run_dir))
             finally:
-                close(kettle, pid)
+                close(kettle, process, pid)
     summary = summarize(results)
     (out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     print(json.dumps(summary, indent=2))

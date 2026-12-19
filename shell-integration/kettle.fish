@@ -163,13 +163,15 @@ function __kettle_correlation_install
     end
     set -g __kettle_correlation_snapshot (__kettle_correlation_inventory)
 end
-set -g __kettle_pending_token ''
-set -g __kettle_command_token ''
-set -g __kettle_active_token ''
-set -g __kettle_correlation_enabled 0
-set -g __kettle_correlation_snapshot ''
-if __kettle_correlation_install
-    set -g __kettle_correlation_enabled 1
+set -q __kettle_pending_token; or set -g __kettle_pending_token ''
+set -q __kettle_command_token; or set -g __kettle_command_token ''
+set -q __kettle_active_token; or set -g __kettle_active_token ''
+set -q __kettle_correlation_snapshot; or set -g __kettle_correlation_snapshot ''
+if not set -q __kettle_correlation_enabled
+    set -g __kettle_correlation_enabled 0
+    if __kettle_correlation_install
+        set -g __kettle_correlation_enabled 1
+    end
 end
 
 function __kettle_prompt --on-event fish_prompt

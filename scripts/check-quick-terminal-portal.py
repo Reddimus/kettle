@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Opt-in GlobalShortcuts fixture. Never connects to the account's desktop bus."""
 import argparse
+from contextlib import suppress
 import json
 import os
 from pathlib import Path
@@ -9,6 +10,7 @@ import subprocess
 import tempfile
 import time
 import unittest
+from xml.sax.saxutils import escape as xml_escape
 
 SERVICES = (
     "org.freedesktop.portal.Desktop",
@@ -104,8 +106,8 @@ def execute(binary, seed, seconds):
         config = root / "bus.conf"
         config.write_text(
             "<busconfig><type>session</type>"
-            f"<listen>{env['DBUS_SESSION_BUS_ADDRESS']}</listen>"
-            f"<servicedir>{services}</servicedir>"
+            f"<listen>{xml_escape(env['DBUS_SESSION_BUS_ADDRESS'])}</listen>"
+            f"<servicedir>{xml_escape(str(services))}</servicedir>"
             '<auth>EXTERNAL</auth><policy context="default">'
             '<allow user="*"/><allow own="*"/><allow send_destination="*"/>'
             '<allow receive_sender="*"/></policy></busconfig>'
@@ -166,12 +168,14 @@ def execute(binary, seed, seconds):
         finally:
             for process in reversed(children):
                 if process.poll() is None:
-                    os.killpg(process.pid, signal.SIGTERM)
+                    with suppress(ProcessLookupError):
+                        os.killpg(process.pid, signal.SIGTERM)
             for process in reversed(children):
                 try:
                     process.wait(timeout=5)
                 except subprocess.TimeoutExpired:
-                    os.killpg(process.pid, signal.SIGKILL)
+                    with suppress(ProcessLookupError):
+                        os.killpg(process.pid, signal.SIGKILL)
                     process.wait()
             for log in logs:
                 log.close()

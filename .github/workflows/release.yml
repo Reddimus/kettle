@@ -115,6 +115,7 @@ jobs:
         # scripts/check-arboard-uri-list.py (PR CI also lints there).
         run: |
           cargo test --locked --manifest-path vendor/Cargo.toml --workspace --exclude arboard
+          cargo test --locked --manifest-path vendor/Cargo.toml -p portable-pty --features serde_support
           cargo test --locked --manifest-path vendor/Cargo.toml -p arboard --lib platform::linux::
           cargo test --locked --manifest-path vendor/Cargo.toml -p arboard --lib file_uri_list::tests::
 
@@ -180,6 +181,7 @@ jobs:
         # so only its backport's display-free Linux tests run.
         run: |
           cargo test --locked --manifest-path vendor/Cargo.toml --workspace --exclude arboard
+          cargo test --locked --manifest-path vendor/Cargo.toml -p portable-pty --features serde_support
           if [ "$RUNNER_OS" = Linux ]; then
             cargo test --locked --manifest-path vendor/Cargo.toml -p arboard --lib platform::linux::
             cargo test --locked --manifest-path vendor/Cargo.toml -p arboard --lib file_uri_list::tests::
@@ -401,9 +403,10 @@ jobs:
               exit 1
             fi
           done
+          install -m 600 /dev/null "$CERT"
+          install -m 600 /dev/null "$API_KEY"
           printf '%s' "$APPLE_CERT_P12" | base64 -D > "$CERT"
           printf '%s' "$APPLE_API_PRIVATE_KEY" > "$API_KEY"
-          chmod 600 "$CERT" "$API_KEY"
           security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
           security set-keychain-settings -lut 3600 "$KEYCHAIN"
           security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
@@ -573,6 +576,7 @@ jobs:
           name: ${{ matrix.artifact }}
           retention-days: 7
           if-no-files-found: error
+          overwrite: true
           path: |
             ${{ matrix.artifact }}
             ${{ matrix.artifact }}.sha256
@@ -721,6 +725,7 @@ jobs:
           retention-days: 1
           compression-level: 0
           if-no-files-found: error
+          overwrite: true
           path: |
             dist/kettle-linux-x86_64.tar.gz
             dist/kettle-linux-x86_64.tar.gz.sha256
@@ -879,8 +884,8 @@ jobs:
           # interpolation: a tag carrying a quote or backslash would otherwise
           # be spliced into the filter itself.
           find_release() {
-            RELEASE_TAG="$tag" gh api --paginate "repos/${GITHUB_REPOSITORY}/releases" \
-              --jq 'map(select(.tag_name == env.RELEASE_TAG)) | .[0] |
+            gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/releases?per_page=100" |
+              RELEASE_TAG="$tag" jq -r '(add // []) | map(select(.tag_name == env.RELEASE_TAG)) | .[0] |
                     if . == null then empty else "\(.id) \(.draft)" end'
           }
 
