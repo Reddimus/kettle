@@ -7,95 +7,18 @@ condensed to user-visible changes; for the full original notes, run
 
 ## [Unreleased]
 
-### Added
-
-- **Windows quick-terminal hotkey:** `quick-terminal-hotkey` now registers
-  natively on Windows through Win32 `RegisterHotKey` with `MOD_NOREPEAT`
-  (resolving character keys against the active keyboard layout with
-  `VkKeyScanW`) and shows the existing notice when a chord is reserved or
-  already taken.
-
-### Changed
-
-- Numeric options in Settings now show `‹` and `›` stepper arrows (muted at
-  each option's bounds) and support direct inline editing: click a value or
-  press `Space`/`Enter` to highlight and replace it, or type `0`–`9` on a
-  focused row. `background-opacity` also accepts `0.0`–`1.0` (including bare
-  `1` for `100%`), decimal commas and thousands-grouped numbers parse cleanly,
-  values clamp to each option's bounds on `Enter` or left-clicking away, and
-  clicking **Reset** while editing discards the draft.
-- `kettle ctl --help` now lists the `show` method, and the duplicate
-  `Zenbones Light` theme entry now resolves to `Zenbones`.
-
-### Fixed
-
-- **macOS quick-terminal hotkey:** Fixed the Carbon hotkey event constant so
-  the quick terminal toggles on key press instead of once on release.
-- **Inline text selection & UI polish:** Inline editors (Find bar, prompt bars,
-  and Settings edits) now enforce readable selection-fill and text contrast
-  across all bundled themes, preserve caret and IME preedit legibility over
-  selections, avoid overwriting an active Find bar with a closing text-field
-  animation, draw undercurls without clipping at the cell bottom, avoid forcing
-  bold/italic faces onto color emoji, give focused Settings search its focus
-  stroke, keep update-toast pressed text readable, and avoid panicking when a
-  GPU surface reports no preferred swapchain formats.
-- **Security & trust boundaries:**
-  - `kettle-media-render` now checks WebP EXIF orientation using the bounded
-    container scan instead of letting the decoder follow an untrusted chunk
-    length, bounds SVG presentation-attribute matching, and refuses
-    caller-supplied `fallback_fonts` on external media requests.
-  - Lua plugins in `safe` and `restricted` modes no longer expose
-    `package.searchpath`; `restricted` mode also omits the filesystem
-    `package.searchers` loader, and runaway event callbacks have newly
-    registered handlers retired alongside them.
-  - On Windows, `kettle-ctl` named-pipe clients now set
-    `SECURITY_SQOS_PRESENT | SECURITY_ANONYMOUS`, track live server instances
-    when reopening a pipe, report peer-closed errors promptly, and read
-    discovery/presence files through trusted-file checks; `kettle-state`
-    restricts the `NT SERVICE` allowance to `TrustedInstaller`; `kettle update`
-    verifies executable digests on rollback handoff too; and `install.ps1`
-    pre-validates staged entries with exclusive handles before changing prefix
-    ACLs, checks conflicting switches and junction/file identities, keeps
-    integration removal ordered before advancing the install schema, and cleans
-    up incomplete registrations.
-  - On Unix, terminal PTY reader polling duplicates its `OwnedFd` instead of
-    borrowing a raw descriptor across drop; `file://` URL validation checks
-    local paths and rejects malformed Windows drive-relative paths; recording
-    discards failed private files safely; `XDG_ACTIVATION_TOKEN` is filtered
-    for valid tokens; SSH ports validate as non-zero 16-bit numbers; and
-    `video_preview` requires absolute `XDG_CACHE_HOME`/`HOME` paths.
-- **Wayland, Linux & shutdown stability:** Wayland clipboard shutdown now runs
-  cleanly before `wl_display` teardown, caps concurrent send threads, removes
-  devices on global removal, and cancels bounded reads on close; Linux D-Bus
-  notification setup times out after 1 s instead of hanging; image-paste PNG
-  encoding stops promptly on exit; media playback cancels decode threads and
-  drops Linux audio brokers cleanly on close or failure; and vendored X11
-  `INCR` clipboard reads grow buffers geometrically up to the configured cap.
-- **Animations, motion & interaction:** Fixed overdue redraw spin loops and
-  stale pane snapshots during terminal animations, guarded scrollbar ease and
-  bell flashes behind `reduce-motion` and active-tab visibility, avoided
-  dropping `zoomed` state inconsistently or firing stale `ScaledZoom` /
-  `EditWindowTitle` / duplicate-tab session writes, fixed alternate-scroll on
-  read-only panes, fixed submenu anchor offset and pending-hover cancellation,
-  gated Find-bar hover behind open modals, preserved active IME cancellation on
-  pointer clicks, kept Fish agent wrappers inactive when `KETTLE_PANE_ID` is
-  empty, and closed accessibility-tree identity, focus, and hash gaps
-  (including separate modal kind IDs and chaining notification toasts during
-  paste confirmation).
-- **Config & parsing:** Guarded solar theme-transition math against
-  non-finite inputs, handled `scrollback = 0` and empty resets for
-  `exit-action`, `theme-mode`, and `update-policy`, ignored invalid config
-  reloads cleanly without clearing active state, and hardened Unix install,
-  packaging, smoke, and shell-integration scripts (including signal traps and
-  atomic Windows ZIP staging).
-
-## [6.2.0] — 2026-12-16
+## [6.2.0] — 2026-12-19
 
 ### Added
 
 - Windows 11 x64 support returns with a [per-user ZIP installer](docs/INSTALL.md#windows-11-x64),
   a console launcher and signed updates. The media viewer and `kettle show`
   still require macOS or Linux.
+- **Windows quick-terminal hotkey:** `quick-terminal-hotkey` now registers
+  natively on Windows through Win32 `RegisterHotKey` with `MOD_NOREPEAT`
+  (resolving character keys against the active keyboard layout with
+  `VkKeyScanW`) and shows the existing notice when a chord is reserved or
+  already taken.
 - Play and pause short GIF, APNG and animated WebP images in the media
   viewer with `Space` or `K`. Zoom and pan while they play. Cards stay still.
 - **Settings → Background** now opens the native OS file picker (`NSOpenPanel`
@@ -122,6 +45,15 @@ condensed to user-visible changes; for the full original notes, run
 
 ### Changed
 
+- Numeric options in Settings now show `‹` and `›` stepper arrows (muted at
+  each option's bounds) and support direct inline editing: click a value or
+  press `Space`/`Enter` to highlight and replace it, or type `0`–`9` on a
+  focused row. `background-opacity` also accepts `0.0`–`1.0` (including bare
+  `1` for `100%`), decimal commas and thousands-grouped numbers parse cleanly,
+  values clamp to each option's bounds on `Enter` or left-clicking away, and
+  clicking **Reset** while editing discards the draft.
+- `kettle ctl --help` now lists the `show` method, and the duplicate
+  `Zenbones Light` theme entry now resolves to `Zenbones`.
 - With `histappend` enabled, Bash panes save commands at each prompt so
   new shells can recall them before the original pane closes. See
   [Bash history across panes](docs/SHELL-INTEGRATION.md#bash-history-across-panes)
@@ -149,6 +81,40 @@ condensed to user-visible changes; for the full original notes, run
 
 ### Fixed
 
+- **macOS quick-terminal hotkey:** Fixed the Carbon hotkey event constant so
+  the quick terminal toggles on key press instead of once on release.
+- **Inline text selection & UI polish:** Inline editors (Find bar, prompt bars,
+  and Settings edits) now enforce readable selection-fill and text contrast
+  across all bundled themes, preserve caret and IME preedit legibility over
+  selections, avoid overwriting an active Find bar with a closing text-field
+  animation, draw undercurls without clipping at the cell bottom, avoid forcing
+  bold/italic faces onto color emoji, give focused Settings search its focus
+  stroke, keep update-toast pressed text readable, and avoid panicking when a
+  GPU surface reports no preferred swapchain formats.
+- **Wayland, Linux & shutdown stability:** Wayland clipboard shutdown now runs
+  cleanly before `wl_display` teardown, caps concurrent send threads, removes
+  devices on global removal, and cancels bounded reads on close; Linux D-Bus
+  notification setup times out after 1 s instead of hanging; image-paste PNG
+  encoding stops promptly on exit; media playback cancels decode threads and
+  drops Linux audio brokers cleanly on close or failure; and vendored X11
+  `INCR` clipboard reads grow buffers geometrically up to the configured cap.
+- **Animations, motion & interaction:** Fixed overdue redraw spin loops and
+  stale pane snapshots during terminal animations, guarded scrollbar ease and
+  bell flashes behind `reduce-motion` and active-tab visibility, avoided
+  dropping `zoomed` state inconsistently or firing stale `ScaledZoom` /
+  `EditWindowTitle` / duplicate-tab session writes, fixed alternate-scroll on
+  read-only panes, fixed submenu anchor offset and pending-hover cancellation,
+  gated Find-bar hover behind open modals, preserved active IME cancellation on
+  pointer clicks, kept Fish agent wrappers inactive when `KETTLE_PANE_ID` is
+  empty, and closed accessibility-tree identity, focus, and hash gaps
+  (including separate modal kind IDs and chaining notification toasts during
+  paste confirmation).
+- **Config & parsing:** Guarded solar theme-transition math against
+  non-finite inputs, handled `scrollback = 0` and empty resets for
+  `exit-action`, `theme-mode`, and `update-policy`, ignored invalid config
+  reloads cleanly without clearing active state, and hardened Unix install,
+  packaging, smoke, and shell-integration scripts (including signal traps and
+  atomic Windows ZIP staging).
 - Narrow media previews shorten long filenames in the middle and hide
   dimensions that don't fit beside the page buttons.
 - Clicking a pasted image receipt dismisses it when the media viewer is
@@ -190,13 +156,38 @@ condensed to user-visible changes; for the full original notes, run
   exposed as a `TabList`/`Tab` group to screen readers, `agent-display-agy`
   shows the parent-toggle footer hint when agent previews are off, and hovered
   Settings value/text chips compute contrast against the pressable well.
-- **Security & trust boundaries:** macOS `KERN_PROCARGS2` inspection in
-  `kettle-ctl` now probes the full argument-area size and respects pointer
-  alignment (preventing tail truncation and empty-`argv[0]` shifts); the Linux
-  media sandbox now blocks POSIX message queue syscalls (`mq_*`) and restricts
-  `sched_setaffinity` to the calling process; OSC 9;9 rejects `..` traversal
-  and invalid WSL share names; and OSC 7 host matching handles short vs.
-  qualified local hostnames symmetrically while refusing distinct domains.
+- **Security & trust boundaries:**
+  - `kettle-media-render` now checks WebP EXIF orientation using the bounded
+    container scan instead of letting the decoder follow an untrusted chunk
+    length, bounds SVG presentation-attribute matching, and refuses
+    caller-supplied `fallback_fonts` on external media requests.
+  - Lua plugins in `safe` and `restricted` modes no longer expose
+    `package.searchpath`; `restricted` mode also omits the filesystem
+    `package.searchers` loader, and runaway event callbacks have newly
+    registered handlers retired alongside them.
+  - On Windows, `kettle-ctl` named-pipe clients now set
+    `SECURITY_SQOS_PRESENT | SECURITY_ANONYMOUS`, track live server instances
+    when reopening a pipe, report peer-closed errors promptly, and read
+    discovery/presence files through trusted-file checks; `kettle-state`
+    restricts the `NT SERVICE` allowance to `TrustedInstaller`; `kettle update`
+    verifies executable digests on rollback handoff too; and `install.ps1`
+    pre-validates staged entries with exclusive handles before changing prefix
+    ACLs, checks conflicting switches and junction/file identities, keeps
+    integration removal ordered before advancing the install schema, and cleans
+    up incomplete registrations.
+  - On Unix, terminal PTY reader polling duplicates its `OwnedFd` instead of
+    borrowing a raw descriptor across drop; `file://` URL validation checks
+    local paths and rejects malformed Windows drive-relative paths; recording
+    discards failed private files safely; `XDG_ACTIVATION_TOKEN` is filtered
+    for valid tokens; SSH ports validate as non-zero 16-bit numbers; and
+    `video_preview` requires absolute `XDG_CACHE_HOME`/`HOME` paths.
+  - macOS `KERN_PROCARGS2` inspection in `kettle-ctl` now probes the full
+    argument-area size and respects pointer alignment (preventing tail
+    truncation and empty-`argv[0]` shifts); the Linux media sandbox now blocks
+    POSIX message queue syscalls (`mq_*`) and restricts `sched_setaffinity` to
+    the calling process; OSC 9;9 rejects `..` traversal and invalid WSL share
+    names; and OSC 7 host matching handles short vs. qualified local hostnames
+    symmetrically while refusing distinct domains.
 - **Prompt navigation, selection, SSH launcher, and window sizing:**
   - `Previous Prompt` / `Next Prompt` now preserve prompt marks across column
     reflows (splits and resizes), step through on-screen prompts without
