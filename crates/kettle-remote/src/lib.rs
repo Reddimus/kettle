@@ -2812,7 +2812,7 @@ fn ssh_destination_parts(raw: &str) -> Option<(Option<String>, &str, Option<&str
         }
     };
     if let Some(port) = port
-        && (!ssh_port_is_safe(port) || port.parse::<u16>().ok()? == 0)
+        && !ssh_port_is_safe(port)
     {
         return None;
     }
@@ -2846,7 +2846,9 @@ const SSH_VALUE_OPTIONS: &str = "BbcDEeFIiJLlmOoPpQRSWw";
 
 /// A TCP port as `-p` accepts it.
 fn ssh_port_is_safe(port: &str) -> bool {
-    !port.is_empty() && port.len() <= 5 && port.chars().all(|c| c.is_ascii_digit())
+    port.len() <= 5
+        && port.bytes().all(|b| b.is_ascii_digit())
+        && port.parse::<u16>().is_ok_and(|n| n != 0)
 }
 
 /// Does this `-o Keyword=value` decide where the session lands?
@@ -4826,6 +4828,12 @@ mod tests {
                 None,
                 "{destination}"
             );
+        }
+        for bad in ["", "0", "00", "65536", "+22"] {
+            assert!(!ssh_port_is_safe(bad), "{bad:?}");
+        }
+        for good in ["1", "22", "65535"] {
+            assert!(ssh_port_is_safe(good), "{good:?}");
         }
     }
 

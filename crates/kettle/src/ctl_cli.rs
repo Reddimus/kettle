@@ -309,7 +309,9 @@ fn page_notice(request_params: &Value, result: &Value) -> String {
     let mut continuation = request_params.as_object().cloned().unwrap_or_default();
     continuation.insert("cursor".into(), Value::String(cursor.to_string()));
     continuation.insert("snapshot".into(), Value::String(snapshot.to_string()));
-    let json = Value::Object(continuation);
+    let json = Value::Object(continuation)
+        .to_string()
+        .replace('\'', r"'\''");
     format!("\n[more: repeat with --json '{json}']\n")
 }
 
@@ -377,6 +379,12 @@ mod tests {
         let output = pretty("list_panes", &serde_json::json!({}), &result);
         assert!(output.contains(r#""cursor":"10""#));
         assert!(output.contains(r#""snapshot":"abc""#));
+        let quoted = pretty(
+            "list_panes",
+            &serde_json::json!({}),
+            &serde_json::json!({"panes": [], "truncated": true, "next_cursor": "a'b"}),
+        );
+        assert!(quoted.contains(r#""cursor":"a'\''b""#), "{quoted:?}");
     }
 
     #[test]

@@ -32,7 +32,7 @@ use std::io::Read as _;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
-#[cfg(windows)]
+#[cfg(all(windows, test))]
 use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, PSID};
 
 #[cfg(unix)]
@@ -756,25 +756,19 @@ fn registry_entry_is_valid(dir: &std::path::Path, file_pid: u32, entry: &Registr
 }
 
 fn read_registry_entry(path: &std::path::Path) -> Option<String> {
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    }
     #[cfg(windows)]
-    {
-        // Reject a reparse-point leaf before opening it. The registry directory
-        // is private, so only the owning user can race this check.
-        if std::fs::symlink_metadata(path)
-            .ok()
-            .is_none_or(|metadata| metadata.file_type().is_symlink())
+    let mut file = kettle_state::open_trusted_file_read(path).ok()?;
+    #[cfg(not(windows))]
+    let mut file = {
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
         {
-            return None;
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
         }
-    }
-    let mut file = options.open(path).ok()?;
+        options.open(path).ok()?
+    };
     let metadata = file.metadata().ok()?;
     if !metadata.file_type().is_file() || metadata.len() > MAX_REGISTRY_ENTRY_BYTES as u64 {
         return None;
@@ -783,15 +777,6 @@ fn read_registry_entry(path: &std::path::Path) -> Option<String> {
     {
         use std::os::unix::fs::MetadataExt as _;
         if metadata.uid() != rustix::process::geteuid().as_raw() || metadata.mode() & 0o077 != 0 {
-            return None;
-        }
-    }
-    #[cfg(windows)]
-    {
-        // Like the Unix uid check above, trust a `<pid>.json` in the registry
-        // dir only if its owning SID matches this process's, so another user
-        // cannot spoof an entry.
-        if !owned_by_current_user(path) {
             return None;
         }
     }
@@ -1088,7 +1073,7 @@ pub fn remove_own_endpoint(endpoint: &str) {
 /// deallocation for the `TOKEN_USER` buffer `GetTokenInformation` fills (the
 /// SID it returns points inside that same buffer). Either way, `sid()` is
 /// only valid for as long as this value is alive.
-#[cfg(windows)]
+#[cfg(all(windows, test))]
 enum OwnedSid {
     Descriptor(PSECURITY_DESCRIPTOR, PSID),
     // `u64`-backed (rather than `Vec<u8>`) so the buffer is pointer-aligned:
@@ -1099,7 +1084,7 @@ enum OwnedSid {
     TokenBuffer(#[allow(dead_code)] Vec<u64>, PSID),
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, test))]
 impl OwnedSid {
     fn sid(&self) -> PSID {
         match self {
@@ -1108,7 +1093,7 @@ impl OwnedSid {
     }
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, test))]
 impl Drop for OwnedSid {
     fn drop(&mut self) {
         if let OwnedSid::Descriptor(descriptor, _) = self {
@@ -1122,11 +1107,9 @@ impl Drop for OwnedSid {
 }
 
 /// True if `path`'s Win32 security-descriptor owner SID matches the current
-/// process token's user SID or default owner SID. This is the Windows
-/// equivalent of the Unix `metadata.uid() == geteuid()` check; without it,
-/// `private_dir_is_valid`/`read_registry_entry` on Windows would trust whatever
-/// ACL the directory or file has rather than verifying ownership.
-#[cfg(windows)]
+/// process token's user SID or default owner SID. Production callers use
+/// `kettle_state` handle-based validation instead of this path lookup.
+#[cfg(all(windows, test))]
 pub(crate) fn owned_by_current_user(path: &std::path::Path) -> bool {
     let Some(owner) = path_owner_sid(path) else {
         return false;
@@ -1153,7 +1136,7 @@ pub(crate) fn owned_by_current_user(path: &std::path::Path) -> bool {
 }
 
 /// The current process token's user SID (the identity behind the token).
-#[cfg(windows)]
+#[cfg(all(windows, test))]
 fn current_user_sid() -> Option<OwnedSid> {
     use windows_sys::Win32::Security::{TOKEN_USER, TokenUser};
     // SAFETY: for a `TokenUser` query `GetTokenInformation` writes a
@@ -1167,7 +1150,7 @@ fn current_user_sid() -> Option<OwnedSid> {
 /// The current process token's default OWNER SID — the SID Windows stamps as
 /// owner on new objects the process creates. Equal to the user SID for an
 /// ordinary token, but the Administrators group SID for an elevated token.
-#[cfg(windows)]
+#[cfg(all(windows, test))]
 fn current_owner_sid() -> Option<OwnedSid> {
     use windows_sys::Win32::Security::{TOKEN_OWNER, TokenOwner};
     // SAFETY: for a `TokenOwner` query `GetTokenInformation` writes a
@@ -1183,7 +1166,7 @@ fn current_owner_sid() -> Option<OwnedSid> {
 /// first call fails but reports the required buffer size), then extract the
 /// SID from the filled buffer with `sid_of`. The buffer is retained in the
 /// returned `OwnedSid` so the SID pointer it hands back stays valid.
-#[cfg(windows)]
+#[cfg(all(windows, test))]
 fn token_information_sid(
     info_class: windows_sys::Win32::Security::TOKEN_INFORMATION_CLASS,
     sid_of: impl Fn(*const u8) -> PSID,
@@ -1237,7 +1220,7 @@ fn token_information_sid(
 }
 
 /// `path`'s owning SID, via `GetNamedSecurityInfoW(OWNER_SECURITY_INFORMATION)`.
-#[cfg(windows)]
+#[cfg(all(windows, test))]
 fn path_owner_sid(path: &std::path::Path) -> Option<OwnedSid> {
     use std::os::windows::ffi::OsStrExt as _;
     use windows_sys::Win32::Foundation::ERROR_SUCCESS;

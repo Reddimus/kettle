@@ -2132,7 +2132,11 @@ impl LinuxPidHandle {
         if stat.identity != self.identity {
             return Ok(true);
         }
-        Ok(matches!(stat.state, b'T' | b't' | b'Z' | b'X'))
+        match stat.state {
+            b'T' | b't' | b'X' => Ok(true),
+            b'Z' => self.exited_or_gone(),
+            _ => Ok(false),
+        }
     }
 
     /// Whether every thread of the process has exited. The pidfd turns
@@ -2357,7 +2361,7 @@ fn linux_kill_adopted_as(
                 unsafe { libc::kill(pid, libc::SIGKILL) };
             }
             if Instant::now() >= deadline {
-                return timed_out(children.len());
+                return timed_out(killed.len());
             }
         }
         // SIGKILL cannot be blocked, but a child in uninterruptible sleep
@@ -2371,7 +2375,7 @@ fn linux_kill_adopted_as(
                 reaped.push(pid);
             }
             if Instant::now() >= deadline {
-                return timed_out(children.len());
+                return timed_out(killed.len() - reaped.len());
             }
         }
         for pid in reaped {

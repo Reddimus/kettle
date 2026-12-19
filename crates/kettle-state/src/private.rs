@@ -4979,8 +4979,9 @@ mod windows {
             let mut options = std::fs::OpenOptions::new();
             options
                 .access_mode(FILE_READ_ATTRIBUTES | READ_CONTROL)
-                // Keep each reparse object and its parents from being renamed
-                // until the final target has been opened and verified.
+                // Retain the handle and parent guard until the final target is
+                // opened and verified; Windows does not enforce omitted
+                // FILE_SHARE_DELETE on metadata-only opens.
                 .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
                 .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT);
             let link = options.open(&stable_path)?;
@@ -5099,10 +5100,10 @@ mod windows {
     }
 
     pub(crate) struct PreservedDacl {
-        // Keep the exact destination object open without FILE_SHARE_DELETE
-        // until publication. FileRenameInfoEx with POSIX replacement semantics
-        // can replace that held name, while another process cannot swap the
-        // object between this snapshot and the rename.
+        // Retain the captured destination handle until publication. Because
+        // `capture_destination_dacl` requests only metadata access
+        // (FILE_READ_ATTRIBUTES / READ_CONTROL), omitting FILE_SHARE_DELETE
+        // does not enforce delete or rename sharing on Windows.
         _source: File,
         permissions: std::fs::Permissions,
         encrypted: bool,
@@ -5332,7 +5333,17 @@ mod windows {
         })
     }
 
-    fn sid_is_nt_service(sid: PSID) -> bool {
+    fn sid_is_trusted_installer(sid: PSID) -> bool {
+        // NT SERVICE\TrustedInstaller
+        // (S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464).
+        const SUBAUTHORITIES: [u32; 6] = [
+            80,
+            956_008_885,
+            3_418_522_649,
+            1_831_038_044,
+            1_853_292_631,
+            2_271_478_464,
+        ];
         // SAFETY: Callers pass SID storage from a retained Windows security
         // descriptor; the null case short-circuits before IsValidSid.
         if sid.is_null() || unsafe { IsValidSid(sid) } == 0 {
@@ -5340,17 +5351,18 @@ mod windows {
         }
         // SAFETY: IsValidSid accepted sid and its backing descriptor is still retained.
         let len = unsafe { GetLengthSid(sid) } as usize;
-        if len < 12 {
+        if len != 8 + SUBAUTHORITIES.len() * 4 {
             return false;
         }
-        // A service SID is S-1-5-80-..., where authority 5 is encoded in the
-        // six big-endian identifier-authority bytes and subauthorities are
-        // little-endian u32 values.
-        // SAFETY: IsValidSid and GetLengthSid validated at least 12 bytes.
+        // SAFETY: IsValidSid and GetLengthSid validated exact 32-byte SID storage.
         let bytes = unsafe { std::slice::from_raw_parts(sid.cast::<u8>(), len) };
-        bytes[2..8] == [0, 0, 0, 0, 0, 5]
-            && u32::from_le_bytes(bytes[8..12].try_into().expect("four-byte SID subauthority"))
-                == 80
+        bytes[..8] == [1, 6, 0, 0, 0, 0, 0, 5]
+            && bytes[8..]
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(SUBAUTHORITIES)
+                .all(|(chunk, sub)| *chunk == sub.to_le_bytes())
     }
 
     fn trusted_windows_sid(
@@ -5367,7 +5379,7 @@ mod windows {
                 || unsafe { EqualSid(sid, administrators) } != 0
                 // SAFETY: sid and system are SIDs in retained descriptor/SID buffers.
                 || unsafe { EqualSid(sid, system) } != 0
-                || sid_is_nt_service(sid))
+                || sid_is_trusted_installer(sid))
     }
 
     /// Rights that redirect the PATH. Checked on every component, because
@@ -5955,7 +5967,11 @@ mod windows {
             .access_mode(FILE_READ_ATTRIBUTES)
             .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
-        let linked = options.open(&stable_path)?;
+        let linked = match options.open(&stable_path) {
+            Ok(linked) => linked,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(error),
+        };
         require_regular_non_reparse(&linked, &path)?;
         parent.verify()?;
         Ok(file_identity(file)? == file_identity(&linked)?)

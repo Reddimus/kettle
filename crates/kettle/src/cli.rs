@@ -593,7 +593,7 @@ pub(crate) struct CtlArgs {
     /// The method to call (`get_state`, `list_tabs`, `list_panes`,
     /// `read_screen`, `read_cells`, `ui_geometry`, `screenshot`, `send_text`,
     /// `send_keys`, `dispatch_ui_key`, `dispatch_keybind`, `send_mouse`, `resize_window`,
-    /// `perform_action`, `wait_for`, `run_command`), `events` to stream the event feed,
+    /// `perform_action`, `wait_for`, `run_command`, `show`), `events` to stream the event feed,
     /// or `schema` to print the protocol's JSON Schema, which needs no running Kettle.
     pub(crate) method: String,
     /// Target a specific pane id (else the focused pane).

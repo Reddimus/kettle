@@ -185,6 +185,10 @@ where
     }
 }
 
+fn filter_activation_token(token: Option<String>) -> Option<String> {
+    token.filter(|token| kettle_ctl::activation::is_valid_token(token))
+}
+
 fn launch_activation_request(
     quick_terminal: bool,
     reopen: bool,
@@ -642,9 +646,11 @@ fn main() -> anyhow::Result<()> {
     // exit with the subcommand's own code — `kettle exec`'s exit code is the
     // child's, so it must drive `std::process::exit`, not `return Ok(())`.
     let quick_terminal = matches!(cli.cmd, Some(Cmd::QuickTerminal));
-    let quick_terminal_activation_token = (quick_terminal && cfg!(target_os = "linux"))
-        .then(|| std::env::var("XDG_ACTIVATION_TOKEN").ok())
-        .flatten();
+    let quick_terminal_activation_token = filter_activation_token(
+        (quick_terminal && cfg!(target_os = "linux"))
+            .then(|| std::env::var("XDG_ACTIVATION_TOKEN").ok())
+            .flatten(),
+    );
     if let Some(cmd) = cli.cmd.take() {
         match cmd {
             Cmd::QuickTerminal => {}
@@ -4423,6 +4429,27 @@ mod quick_terminal_cli_tests {
         assert_eq!(json["action"], "toggle_quick_terminal");
         assert!(json["launch_id"].is_string());
         assert_eq!(json["activation_token"], "desktop-issued-token");
+    }
+
+    #[test]
+    fn activation_token_filter_drops_empty_or_invalid_values() {
+        assert_eq!(filter_activation_token(None), None);
+        assert_eq!(
+            filter_activation_token(Some("desktop-issued-token".into())).as_deref(),
+            Some("desktop-issued-token")
+        );
+        assert_eq!(
+            filter_activation_token(Some("x".repeat(4096))).map(|token| token.len()),
+            Some(4096)
+        );
+        for bad in [
+            String::new(),
+            "x".repeat(4097),
+            "bad\ntoken".into(),
+            "\x00".into(),
+        ] {
+            assert_eq!(filter_activation_token(Some(bad)), None);
+        }
     }
 
     #[test]
