@@ -114,7 +114,7 @@ class ReleaseAssetTests(unittest.TestCase):
 gh() {
   printf '%s\\n' "$*" >> "$CALLS"
   case "$*" in
-    'api --paginate '*) printf '42 %s\\n' "$DRAFT" ;;
+    'api --paginate --slurp '*) printf '[[{"id":7,"tag_name":"v0.0.0","draft":false}],[{"id":42,"tag_name":"v2.43.0","draft":%s}]]\\n' "$DRAFT" ;;
     'api repos/fixture/kettle/releases/42') cat "$RESPONSE" ;;
     'release upload '*|'api -X PATCH '*) return 0 ;;
     *) return 1 ;;
