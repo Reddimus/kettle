@@ -966,8 +966,8 @@ fn labels_keep_their_discriminating_path_tail() {
         "completion labels must shed their middle, not their tail"
     );
     assert_eq!(
-        super::middle_ellipsis("/home/kevim/Repos/kettle/crates/kettle-vt/src/lib.rs", 24),
-        "/home/kevim/Repo…/lib.rs"
+        super::middle_ellipsis("/home/alice/Repos/kettle/crates/kettle-vt/src/lib.rs", 24),
+        "/home/alice/Repo…/lib.rs"
     );
 }
 

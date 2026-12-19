@@ -493,9 +493,10 @@ impl App {
     }
 
     /// Read and install the process-wide portion of a live configuration once.
-    /// Returns whether the configured font size changed, which controls whether
-    /// each window keeps its session-local zoom.
-    pub(super) fn load_reloaded_config(&mut self) -> bool {
+    /// Returns `None` when the reload is refused; otherwise returns whether the
+    /// configured font size changed, which controls whether each window keeps
+    /// its session-local zoom.
+    pub(super) fn load_reloaded_config(&mut self) -> Option<bool> {
         self.profile_inventory.refresh();
         self.refresh_config_watcher();
         let previous_config_font_size = self.cfg.font_size;
@@ -529,7 +530,7 @@ impl App {
                             &error.to_string(),
                         ),
                     );
-                    return false;
+                    return None;
                 }
             },
             None => (Config::default(), Vec::new()),
@@ -602,7 +603,7 @@ impl App {
         // A reloaded `update-policy` changes what the update notice says, so
         // read its facts now rather than at the next focus or hourly tick.
         self.request_update_facts(true);
-        font_size_changed
+        Some(font_size_changed)
     }
 
     pub(super) fn apply_reloaded_config(&mut self, ws: &mut WindowState, font_size_changed: bool) {
@@ -627,11 +628,20 @@ impl App {
                 self.font_choices.iter().map(String::as_str),
                 &self.cfg.font_family,
             );
-            nav.reconcile(
-                &crate::settings::categories(&self.gpu_choices, &self.font_choices),
-                &self.cfg,
-                &self.ui_text,
-            );
+            let cats = crate::settings::categories(&self.gpu_choices, &self.font_choices);
+            nav.reconcile(&cats, &self.cfg, &self.ui_text);
+            let fields = nav.visible_fields_for(&cats, &self.cfg, &self.ui_text);
+            let focused = nav.focused_result(&cats, &fields).map(|(_, f)| f.key);
+            if let Some(edit) = ws.settings_text_edit.as_ref()
+                && (focused != Some(edit.key)
+                    || crate::settings::field_disabled(&self.cfg, edit.key))
+            {
+                ws.settings_text_edit = None;
+                super::modals::cancel_active_ime_composition(ws);
+            }
+        }
+        if !self.motion_allowed() {
+            ws.scrollbar_ease.clear();
         }
         if !self.cfg.macos_cursor_blink_layer && !ws.blink_layer.is_active() {
             Self::retire_cursor_layer(ws);
@@ -739,7 +749,9 @@ impl App {
             self.cfg.background_image.clone(),
             self.cfg.background_blur,
         );
-        let font_size_changed = self.load_reloaded_config();
+        let Some(font_size_changed) = self.load_reloaded_config() else {
+            return;
+        };
         if reconcile_background(previous, &self.cfg, &mut self.background_edit, reload_image) {
             for state in current
                 .as_deref_mut()

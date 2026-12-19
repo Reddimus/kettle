@@ -71,7 +71,11 @@ fn hovered_value_and_text_chips_compute_contrast_against_pressable_well() {
         super::settings::settings_pressable(palette.well),
     );
     assert_ne!(expected, colors.text(theme.foreground, palette.well));
-    for control in [SettingsControl::Value, SettingsControl::Text] {
+    for control in [
+        SettingsControl::Value,
+        SettingsControl::Text,
+        SettingsControl::Number,
+    ] {
         let mut set = panel("");
         set.rows[0].control = control;
         set.hover = Some(SettingsHover::Value(0));
@@ -489,10 +493,11 @@ fn choice_step_zones_fit_their_chevrons() {
     };
     let mut set = hover_panel();
     set.rows[0].value = "Catppuccin Macchiato".into();
-    let theme = kettle_config::Theme::by_name("TokyoNight Night");
+    let theme = kettle_config::Theme::by_name("TokyoNight Day");
     let (fg, bg) = (theme.foreground, theme.background);
     let mut colors = chrome::Colors::default();
     let palette = settings_colors(&theme, theme.accent, true, &mut colors);
+    assert_ne!(colors.text(fg, bg), colors.text(fg, settings_pressable(bg)));
     let centred = |ink: (f32, f32, f32, f32), (x, y, w, h): Rect4, what: &str| {
         let (l, t, r, b) = ink;
         assert!(
@@ -581,7 +586,7 @@ fn choice_step_zones_fit_their_chevrons() {
                 colors.text(fg, bg),
                 "{scale}x: the value's ink follows its own fill"
             );
-            let chevrons = settings_chevrons(&set, &layout, &theme, &mut colors);
+            let chevrons = settings_chevrons(&set, &layout, &palette, &theme, &mut colors);
             let ours: Vec<_> = chevrons
                 .iter()
                 .filter(|chevron| chevron.rect == back || chevron.rect == forward)
@@ -601,7 +606,7 @@ fn choice_step_zones_fit_their_chevrons() {
         }
         // The row that does not apply mutes its chevrons like its value.
         let disabled = layout.rows.iter().find(|row| row.index == 3).unwrap();
-        let chevrons = settings_chevrons(&set, &layout, &theme, &mut colors);
+        let chevrons = settings_chevrons(&set, &layout, &palette, &theme, &mut colors);
         for dir in [-1, 1] {
             let chevron = chevrons
                 .iter()
@@ -793,5 +798,104 @@ fn settings_cursor_preview_reflects_shape_blink_unfocused_and_header_room() {
     assert!(
         hidden[3].rect.3 < 4.0,
         "underline cursor is a bottom stroke"
+    );
+}
+
+#[test]
+fn number_chips_step_hover_and_hold_width_while_editing() {
+    use super::settings::{settings_chevrons, settings_pressable};
+    let theme = kettle_config::Theme::by_name("TokyoNight Day");
+    let mut colors = chrome::Colors::default();
+    let palette = settings_colors(&theme, theme.accent, true, &mut colors);
+    let well_ink = colors.text(theme.foreground, palette.well);
+    assert_ne!(
+        well_ink,
+        colors.text(theme.foreground, settings_pressable(palette.well))
+    );
+    assert_ne!(well_ink, colors.text(theme.foreground, theme.background));
+    let mut set = hover_panel();
+    set.rows[0].control = SettingsControl::Number;
+    set.rows[0].value = "86%".into();
+    set.rows[0].value_cols = 4;
+    assert!(set.rows[0].steps());
+    let layout = settings_layout(&set, (8.4, 17.5), (1280.0, 820.0), 8.4, 1.0);
+    let row = layout.rows.iter().find(|r| r.index == 0).unwrap();
+    let (back, fwd, mid) = (
+        row.choice_step_rect(-1),
+        row.choice_step_rect(1),
+        row.choice_value_rect(),
+    );
+    let center = |r: Rect4| (r.0 + r.2 * 0.5, r.1 + r.3 * 0.5);
+    assert_eq!(
+        layout.hover_at(&set, center(back)),
+        Some(SettingsHover::ChoiceStep(0, -1))
+    );
+    assert_eq!(
+        layout.hover_at(&set, center(fwd)),
+        Some(SettingsHover::ChoiceStep(0, 1))
+    );
+    assert_eq!(
+        layout.hover_at(&set, center(mid)),
+        Some(SettingsHover::Value(0))
+    );
+    for (hover, expect_back, expect_fwd) in [
+        (None, palette.well, palette.well),
+        (
+            Some(SettingsHover::ChoiceStep(0, -1)),
+            settings_pressable(palette.well),
+            palette.well,
+        ),
+        (
+            Some(SettingsHover::Value(0)),
+            settings_pressable(palette.well),
+            settings_pressable(palette.well),
+        ),
+    ] {
+        set.hover = hover;
+        let chevrons = settings_chevrons(&set, &layout, &palette, &theme, &mut colors);
+        for (rect, bg) in [(back, expect_back), (fwd, expect_fwd)] {
+            let ink = chevrons.iter().find(|c| c.rect == rect).unwrap().ink;
+            assert_eq!(ink, colors.text(theme.foreground, bg), "{hover:?}");
+        }
+    }
+    set.rows[0].step_at_bound = (true, false);
+    assert_eq!(layout.choice_click_direction(&set, 0, center(back)), None);
+    assert_eq!(
+        layout.hover_at(&set, center(back)),
+        Some(SettingsHover::Row(0))
+    );
+    set.hover = Some(SettingsHover::ChoiceStep(0, -1));
+    assert_eq!(
+        settings_chevrons(&set, &layout, &palette, &theme, &mut colors)
+            .iter()
+            .find(|c| c.rect == back)
+            .unwrap()
+            .ink,
+        colors.muted(theme.foreground, palette.well)
+    );
+    set.hover = Some(SettingsHover::Value(0));
+    assert_eq!(
+        settings_chevrons(&set, &layout, &palette, &theme, &mut colors)
+            .iter()
+            .find(|c| c.rect == back)
+            .unwrap()
+            .ink,
+        colors.muted(theme.foreground, settings_pressable(palette.well))
+    );
+    set.hover = None;
+    set.rows[0].value.clear();
+    assert!(!set.rows[0].steps());
+    let editing = settings_layout(&set, (8.4, 17.5), (1280.0, 820.0), 8.4, 1.0);
+    assert_eq!(
+        editing.hover_at(&set, center(back)),
+        Some(SettingsHover::Value(0))
+    );
+    let edit_row = editing.rows.iter().find(|r| r.index == 0).unwrap();
+    assert_eq!(edit_row.chip_rect, row.chip_rect);
+    assert_eq!(edit_row.reset, row.reset);
+    assert!(
+        !settings_chevrons(&set, &editing, &palette, &theme, &mut colors)
+            .iter()
+            .any(|c| c.rect == back || c.rect == fwd)
     );
 }

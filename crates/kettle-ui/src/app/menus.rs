@@ -1391,6 +1391,7 @@ impl App {
             && let Some(delta) =
                 self.context_menu_scroll_edge_in(ws, ((active.0, active.1), (active.2, active.3)))
         {
+            ws.context_menu_session.pointer.cancel_pending();
             self.scroll_context_menu(ws, delta);
             return;
         }
@@ -1582,6 +1583,11 @@ impl App {
                     .and_then(|menu| menu.select_parent_row(depth, index));
                 if let Some(chosen) = chosen {
                     self.dispatch_context_menu_click(ws, chosen, event_loop);
+                } else {
+                    ws.context_menu_session.pointer.cancel_pending();
+                    if let Some(w) = &ws.window {
+                        w.request_redraw();
+                    }
                 }
             }
             // Keep the menu open: swap the visible level for the submenu.
@@ -2010,7 +2016,7 @@ impl App {
     }
 
     fn enter_context_submenu(&self, ws: &mut WindowState, index: usize) {
-        let Some((anchor, (width, _))) = self.context_menu_geometry(ws) else {
+        let Some((anchor, (width, height))) = self.context_menu_geometry(ws) else {
             return;
         };
         let (_, ch) = self.menu_cell(ws);
@@ -2018,6 +2024,8 @@ impl App {
         let Some(menu) = ws.context_menu.as_mut() else {
             return;
         };
+        let (inset, _) =
+            context_menu_content_geometry(&menu.items, height, row_h, kettle_render::menu::SEP_H);
         let row_y: f32 = menu
             .items
             .iter()
@@ -2040,7 +2048,7 @@ impl App {
         };
         let x = submenu_anchor_x(anchor.0, width, child_size.0, surface.0 as f32);
         if let Some(menu) = ws.context_menu.as_mut() {
-            menu.anchor = (x, anchor.1 + row_y);
+            menu.anchor = (x, anchor.1 + inset + row_y);
         }
         self.reclamp_context_menu(ws, (surface.0 as f32, surface.1 as f32));
         ws.accessibility_pending = true;

@@ -114,6 +114,48 @@ pub(super) fn background_image_focused(
         })
 }
 
+/// Outcome of inspecting an open inline editor for a numeric Settings row.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum NumberEditCommit {
+    Invalid,
+    Unchanged,
+    Save(&'static str, String),
+}
+
+pub(super) fn classify_number_edit(
+    cfg: &kettle_config::Config,
+    field: &crate::settings::Field,
+    raw: &str,
+) -> Option<NumberEditCommit> {
+    if !crate::settings::is_number(field) {
+        return None;
+    }
+    let text = raw.trim();
+    if crate::settings::number_edit_initial(cfg, field).as_deref() == Some(text) {
+        return Some(NumberEditCommit::Unchanged);
+    }
+    Some(match crate::settings::parse_number_input(field, text) {
+        Some(val) => NumberEditCommit::Save(field.key, val),
+        None => NumberEditCommit::Invalid,
+    })
+}
+
+pub(super) fn begin_settings_number_edit(
+    cfg: &kettle_config::Config,
+    field: &crate::settings::Field,
+    initial_digit: Option<char>,
+) -> Option<crate::settings::SettingsTextEdit> {
+    let initial = match initial_digit {
+        Some(digit) => digit.to_string(),
+        None => crate::settings::number_edit_initial(cfg, field)?,
+    };
+    let mut edit = begin_settings_text_edit(field.key, &initial)?;
+    if initial_digit.is_none() {
+        edit.buf.select_all();
+    }
+    Some(edit)
+}
+
 pub(super) fn begin_settings_text_edit(
     key: &'static str,
     cur: &str,
@@ -230,6 +272,16 @@ impl App {
         let Some((kind, inside)) = self.modal_press_target(ws) else {
             return false;
         };
+        if !inside
+            && kind == ModalKind::SettingsCapture
+            && button == 0
+            && !self.try_commit_settings_number_edit(ws)
+        {
+            if let Some(window) = &ws.window {
+                window.request_redraw();
+            }
+            return true;
+        }
         let consumed = dispatch_modal_press(ws, kind, inside, button);
         if !inside && matches!(kind, ModalKind::Settings | ModalKind::SettingsCapture) {
             self.cancel_background_file_picker(ws);
@@ -301,19 +353,23 @@ impl App {
                         .as_ref()
                         .map_or(1.0, |window| window.scale_factor() as f32),
                 );
-                rect_contains(
-                    if kind == ModalKind::Settings {
-                        layout.rect
-                    } else {
-                        layout
-                            .rows
-                            .iter()
-                            .find(|row| row.index == set.focused_row)
-                            .map_or(layout.empty_rect, |row| row.rect)
-                    },
-                    x,
-                    y,
-                )
+                if kind == ModalKind::Settings {
+                    rect_contains(layout.rect, x, y)
+                } else {
+                    layout
+                        .rows
+                        .iter()
+                        .find(|row| row.index == set.focused_row)
+                        .map_or_else(
+                            || rect_contains(layout.empty_rect, x, y),
+                            |row| {
+                                rect_contains(row.rect, x, y)
+                                    || row
+                                        .reset
+                                        .is_some_and(|reset| rect_contains(reset.rect, x, y))
+                            },
+                        )
+                }
             })
         } else {
             field_hit
@@ -534,9 +590,28 @@ impl App {
         }
     }
 
+    fn settings_edit_chip_rect(&self, ws: &WindowState) -> Option<Rect> {
+        if ws.settings_text_edit.is_none()
+            || ws.palette_input.is_some()
+            || ws.theme_picker_input.is_some()
+        {
+            return None;
+        }
+        let set = self.settings_overlay_projection(ws)?;
+        let layout = self.settings_layout_for(ws, &set);
+        layout
+            .rows
+            .iter()
+            .find(|row| row.index == set.focused_row)
+            .map(|row| row.chip_rect)
+    }
+
     /// Where a press reaches the open modal text field to place its caret
     /// (`modal_text_pointer`), the rect that takes the I-beam.
     pub(super) fn modal_text_press_rect(&self, ws: &WindowState) -> Option<Rect> {
+        if let Some(chip) = self.settings_edit_chip_rect(ws) {
+            return Some(chip);
+        }
         let field = self.modal_text_projection(ws)?;
         Some(text_field_press_rect(
             &field,
@@ -553,7 +628,9 @@ impl App {
             return false;
         };
         let (x, y) = (ws.cursor.x as f32, ws.cursor.y as f32);
-        let reach = text_field_press_rect(&field, self.modal_field_cell_width(ws, &field));
+        let reach = self.settings_edit_chip_rect(ws).unwrap_or_else(|| {
+            text_field_press_rect(&field, self.modal_field_cell_width(ws, &field))
+        });
         if press && !rect_contains(reach, x, y) {
             return false;
         }
@@ -1161,6 +1238,9 @@ impl App {
                             | crate::settings::FieldKind::ChoiceOwned { .. } => {
                                 kettle_render::SettingsControl::Choice
                             }
+                            crate::settings::FieldKind::Number { .. } => {
+                                kettle_render::SettingsControl::Number
+                            }
                             crate::settings::FieldKind::Text { .. } => {
                                 kettle_render::SettingsControl::Text
                             }
@@ -1170,6 +1250,7 @@ impl App {
                         disabled: crate::settings::field_disabled(&self.cfg, f.key)
                             || (f.key == "gpu" && self.gpu_discovery_pending),
                         reset: crate::settings::reset_state(&self.cfg, f),
+                        step_at_bound: crate::settings::number_step_at_bound(&self.cfg, f),
                         unavailable: context.unavailable(f),
                         value_cols: if crate::settings::is_keybind(f) {
                             0
@@ -1196,7 +1277,11 @@ impl App {
                 .collect(),
             focused_row: focused.map_or(0, |(index, _)| index),
             title: settings_title(tr, active.name, nav.filter_query()),
-            hints: settings_hints(tr, self.cfg.vim_menu_nav),
+            hints: if ws.settings_text_edit.is_some() {
+                super::settings_text::settings_edit_hints(tr)
+            } else {
+                settings_hints(tr, self.cfg.vim_menu_nav)
+            },
             reset_label: tr.text(kettle_i18n::Text::SettingsResetButton).to_string(),
             // Only the painter shows hover (`settings_hover`).
             hover: None,
@@ -1387,22 +1472,57 @@ impl App {
         {
             if is_click {
                 // Keep unsaved inline text intact when secondary-clicking
-                // inside the active text editor box.
+                // inside the active text editor box (including chip padding).
                 if ws.settings_text_edit.is_some()
                     && dir < 0
-                    && self.modal_text_projection(ws).is_some_and(|field| {
-                        rect_contains(field.rect, ws.cursor.x as f32, ws.cursor.y as f32)
+                    && self.modal_text_press_rect(ws).is_some_and(|rect| {
+                        rect_contains(rect, ws.cursor.x as f32, ws.cursor.y as f32)
                     })
                 {
                     return true;
                 }
+                // Primary-clicking the focused row's Reset button while editing
+                // discards the draft and resets the row instead of saving it.
+                let reset_row = (dir > 0 && ws.settings_text_edit.is_some())
+                    .then(|| self.settings_overlay_projection(ws))
+                    .flatten()
+                    .and_then(|set| {
+                        let layout = self.settings_layout_for(ws, &set);
+                        match layout.pointer_hit((ws.cursor.x as f32, ws.cursor.y as f32), None) {
+                            kettle_render::SettingsHit::Reset(idx) if idx == set.focused_row => {
+                                Some(idx)
+                            }
+                            _ => None,
+                        }
+                    });
                 self.background_edit.cancel_path_check(ws);
+                if reset_row.is_none() && dir > 0 && !self.try_commit_settings_number_edit(ws) {
+                    if let Some(w) = &ws.window {
+                        w.request_redraw();
+                    }
+                    return true;
+                }
                 ws.settings_text_edit = None;
                 if let Some(nav) = ws.settings_nav.as_mut() {
                     nav.capturing = false;
                     nav.capture_refused = false;
                 }
+                cancel_active_ime_composition(ws);
                 end_modal_composition(ws);
+                if let Some(idx) = reset_row {
+                    let cats = crate::settings::categories(&self.gpu_choices, &self.font_choices);
+                    let identity = ws.settings_nav.as_mut().and_then(|nav| {
+                        nav.apply_hit(
+                            &cats,
+                            &self.cfg,
+                            &self.ui_text,
+                            kettle_render::SettingsHit::Reset(idx),
+                        )
+                    });
+                    if let Some((cat, fld)) = identity {
+                        self.settings_reset(ws, &cats, cat, fld);
+                    }
+                }
                 ws.accessibility_pending = true;
             }
             if let Some(w) = &ws.window {
@@ -1539,6 +1659,18 @@ impl App {
                 } else {
                     None
                 };
+                let blocked_step = is_click
+                    && choice_dir.is_none()
+                    && set.rows.get(visible_idx).is_some_and(|data| data.steps())
+                    && layout
+                        .rows
+                        .iter()
+                        .find(|row| row.index == visible_idx)
+                        .is_some_and(|row| {
+                            [-1, 1]
+                                .into_iter()
+                                .any(|d| rect_contains(row.choice_step_rect(d), mx, my))
+                        });
                 let chip_hit = layout
                     .rows
                     .iter()
@@ -1569,7 +1701,9 @@ impl App {
                             choice_dir,
                             chip_hit,
                         };
-                        if let Some(dir) = settings_field_pointer_dir(&cats[cat].fields[f], pointer)
+                        if !blocked_step
+                            && let Some(dir) =
+                                settings_field_pointer_dir(&cats[cat].fields[f], pointer)
                         {
                             self.settings_adjust(ws, &cats, cat, f, dir);
                         }
@@ -2377,6 +2511,13 @@ impl App {
                     if self.persist_pref("quick-terminal-hotkey", &value) {
                         self.cfg.quick_terminal_hotkey = trigger;
                         self.reconcile_quick_hotkey();
+                    } else {
+                        fire_notify(
+                            self.ui_text
+                                .text(kettle_i18n::Text::NotifyTitleSettingNotSaved),
+                            self.ui_text
+                                .text(kettle_i18n::Text::NotifyBodySettingNotApplied),
+                        );
                     }
                 }
             }
@@ -2514,8 +2655,16 @@ impl App {
                     self.settings_adjust(ws, &cats, cat, fld, dir);
                 }
             }
+            Some(RowCommand::TypeDigit(digit)) if row_visible => {
+                let field = &cats[cat].fields[fld];
+                if crate::settings::is_number(field)
+                    && !crate::settings::field_disabled(&self.cfg, field.key)
+                {
+                    self.open_settings_number_edit(ws, field, Some(digit));
+                }
+            }
             Some(RowCommand::Reset) if row_visible => self.settings_reset(ws, &cats, cat, fld),
-            Some(RowCommand::Value(_) | RowCommand::Reset) | None => {}
+            Some(RowCommand::Value(_) | RowCommand::TypeDigit(_) | RowCommand::Reset) | None => {}
         }
     }
 
@@ -2633,6 +2782,14 @@ impl App {
             self.open_theme_picker(ws);
             return;
         }
+        if dir == 0 && crate::settings::is_number(field) {
+            if let Some(n) = ws.settings_nav.as_mut() {
+                n.category = cat;
+                n.field = fld;
+            }
+            self.open_settings_number_edit(ws, field, None);
+            return;
+        }
         // A Text row (`background-image`) opens the native OS file picker on
         // activate (dir 0), falling back to the inline prompt if no OS chooser
         // is available; ←/→ no-op. A gated/disabled Text row cannot be edited.
@@ -2663,6 +2820,9 @@ impl App {
                 crate::settings::next_value(&self.cfg, field, dir),
             )
         };
+        if crate::settings::number_matches_persisted(&self.cfg, field, &new_val) {
+            return;
+        }
         self.settings_store(ws, key_str, new_val);
         if let Some((key, prev_on)) = toggle_key {
             let next_on = crate::settings::read_bool(&self.cfg, key);
@@ -2937,8 +3097,9 @@ impl App {
     }
 
     /// Persist `new_val` for `key_str` from Settings, with the companion keys
-    /// and restart notes some settings need, then reload.
-    fn settings_store(&mut self, ws: &mut WindowState, key_str: &str, new_val: String) {
+    /// and restart notes some settings need, then reload. Returns whether the
+    /// primary config write succeeded.
+    fn settings_store(&mut self, ws: &mut WindowState, key_str: &str, new_val: String) -> bool {
         if matches!(key_str, "background-type" | "background-image") {
             self.cancel_background_file_picker(ws);
             self.background_edit.cancel_all();
@@ -2955,7 +3116,7 @@ impl App {
                 self.ui_text
                     .text(kettle_i18n::Text::NotifyBodySettingNotApplied),
             );
-            return;
+            return false;
         }
         // The GPU device picker is one row but persists THREE keys
         // (vendor/device/name). "auto" clears the pin; "<vendor>:<device>:<name>"
@@ -2993,7 +3154,7 @@ impl App {
                 );
             }
             self.reload_config(ws);
-            return;
+            return saved;
         }
         let saved = self.persist_pref(key_str, &new_val);
         if !saved {
@@ -3003,7 +3164,7 @@ impl App {
                 self.ui_text
                     .text(kettle_i18n::Text::NotifyBodySettingNotApplied),
             );
-            return;
+            return false;
         }
         // The single "Window padding" control sets *uniform* padding, so
         // mirror the value to the Y axis. Leaving `window-padding-y` at its
@@ -3037,6 +3198,83 @@ impl App {
         }
         // A theme pick needs no `save_session()`. `persist_pref` above durably
         // writes the config `theme =` line, the single source of truth on restart.
+        true
+    }
+
+    /// Open the inline editor for a numeric row. Clicking or pressing Enter/Space
+    /// pre-fills and highlights the current value so typing replaces it; typing
+    /// a digit directly seeds the buffer with that digit.
+    pub(super) fn open_settings_number_edit(
+        &mut self,
+        ws: &mut WindowState,
+        field: &crate::settings::Field,
+        initial_digit: Option<char>,
+    ) {
+        if let Some(nav) = ws.settings_nav.as_mut() {
+            nav.scroll_offset = None;
+        }
+        ws.settings_text_edit = begin_settings_number_edit(&self.cfg, field, initial_digit);
+        self.finish_settings_number_edit(ws);
+    }
+
+    fn settings_number_edit_commit(&self, ws: &WindowState) -> Option<NumberEditCommit> {
+        let edit = ws.settings_text_edit.as_ref()?;
+        let cats = crate::settings::categories(&self.gpu_choices, &self.font_choices);
+        let field = cats
+            .iter()
+            .flat_map(|cat| cat.fields.iter())
+            .find(|field| field.key == edit.key && crate::settings::is_number(field))?;
+        if crate::settings::field_disabled(&self.cfg, field.key) {
+            return Some(NumberEditCommit::Unchanged);
+        }
+        classify_number_edit(&self.cfg, field, edit.buf.text())
+    }
+
+    fn finish_settings_number_edit(&self, ws: &mut WindowState) {
+        ws.accessibility_pending = true;
+        self.update_ime_cursor_area(ws);
+        if let Some(w) = &ws.window {
+            w.request_redraw();
+        }
+    }
+
+    /// Commit a changed, valid numeric inline edit when clicking away. Returns
+    /// `false` only when persisting the new value failed so callers keep the
+    /// editor open to retry.
+    fn try_commit_settings_number_edit(&mut self, ws: &mut WindowState) -> bool {
+        if let Some(NumberEditCommit::Save(key, val)) = self.settings_number_edit_commit(ws) {
+            return self.settings_store(ws, key, val);
+        }
+        true
+    }
+
+    /// Handle `Enter` for an active numeric inline edit. Returns `true` if the
+    /// active edit belonged to a numeric field.
+    fn handle_settings_number_enter(&mut self, ws: &mut WindowState) -> bool {
+        let Some(commit) = self.settings_number_edit_commit(ws) else {
+            return false;
+        };
+        match commit {
+            NumberEditCommit::Invalid => {
+                if let Some(edit) = ws.settings_text_edit.as_mut() {
+                    edit.buf.select_all();
+                }
+                if let Some(w) = &ws.window {
+                    w.request_redraw();
+                }
+            }
+            NumberEditCommit::Unchanged => {
+                ws.settings_text_edit = None;
+                self.finish_settings_number_edit(ws);
+            }
+            NumberEditCommit::Save(key, val) => {
+                if self.settings_store(ws, key, val) {
+                    ws.settings_text_edit = None;
+                    self.finish_settings_number_edit(ws);
+                }
+            }
+        }
+        true
     }
 
     /// Open the inline text prompt for a [`crate::settings::FieldKind::Text`]
@@ -3050,6 +3288,9 @@ impl App {
             }
             _ => String::new(),
         };
+        if let Some(nav) = ws.settings_nav.as_mut() {
+            nav.scroll_offset = None;
+        }
         ws.settings_text_edit = begin_settings_text_edit(key, &cur);
         if let Some(w) = &ws.window {
             w.request_redraw();
@@ -3251,11 +3492,12 @@ impl App {
         match key {
             Key::Named(NamedKey::Escape) => {
                 ws.settings_text_edit = None;
-                if let Some(w) = &ws.window {
-                    w.request_redraw();
-                }
+                self.finish_settings_number_edit(ws);
             }
             Key::Named(NamedKey::Enter) => {
+                if self.handle_settings_number_enter(ws) {
+                    return;
+                }
                 if let Some(e) = ws.settings_text_edit.as_ref() {
                     let val = e.buf.trim().to_string();
                     if !self.persist_pref(e.key, &val) {
@@ -5992,8 +6234,9 @@ pub(super) struct SettingsFieldPointer {
 /// Keybind and text rows activate on a click (capture, or the inline
 /// prompt); a wheel just focuses them. A click on the Theme row opens the
 /// theme picker, except on its chevrons, which step the theme as on any
-/// other choice. A wheel never flips a switch, and steps another value only
-/// inside its chip.
+/// other choice. On a number row, chevrons step, a primary click starts
+/// inline editing, and a secondary click steps back. A wheel never flips a
+/// switch, and steps another value only inside its chip.
 pub(super) fn settings_field_pointer_dir(
     field: &crate::settings::Field,
     pointer: SettingsFieldPointer,
@@ -6014,6 +6257,7 @@ pub(super) fn settings_field_pointer_dir(
     match choice_dir {
         Some(step) => Some(step),
         None if crate::settings::opens_theme_picker(field) => Some(0),
+        None if crate::settings::is_number(field) => Some(if dir > 0 { 0 } else { -1 }),
         None => Some(dir),
     }
 }

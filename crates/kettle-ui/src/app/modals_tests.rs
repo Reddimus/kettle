@@ -2502,6 +2502,7 @@ fn settings_field_pointer_routes_chevrons_clicks_and_wheels() {
     };
     let theme = field(&|field| field.key == "theme");
     let mode = field(&|field| field.key == "theme-mode");
+    let number = field(&|field| field.key == "background-opacity");
     let switch = field(&|field| matches!(field.kind, FieldKind::Toggle));
     let keybind = field(&|field| is_keybind(field));
     let text = field(&|field| is_text(field));
@@ -2529,6 +2530,13 @@ fn settings_field_pointer_routes_chevrons_clicks_and_wheels() {
         ("mode › right click", mode, click(-1, Some(1)), Some(1)),
         ("mode middle", mode, click(1, None), Some(1)),
         ("mode middle right click", mode, click(-1, None), Some(-1)),
+        ("number ‹", number, click(1, Some(-1)), Some(-1)),
+        ("number ›", number, click(1, Some(1)), Some(1)),
+        ("number › right click", number, click(-1, Some(1)), Some(1)),
+        ("number middle", number, click(1, None), Some(0)),
+        ("number middle right click", number, click(-1, None), Some(-1)),
+        ("number wheel", number, wheel(1, true), Some(1)),
+        ("number wheel off chip", number, wheel(1, false), None),
         ("switch click", switch, click(1, None), Some(1)),
         ("switch wheel", switch, wheel(1, true), None),
         ("keybind click", keybind, click(1, None), Some(0)),
@@ -2605,4 +2613,47 @@ fn delayed_chooser_fallback_leaves_the_new_focus_alone() {
     assert!(focused(&ws));
     ws.settings_nav.as_mut().unwrap().focus_search();
     assert!(!focused(&ws));
+}
+
+#[test]
+fn number_edit_selects_initial_value_or_seeds_typed_digit_and_commits_outside() {
+    let cats = crate::settings::categories(&[], &[]);
+    let opacity = cats
+        .iter()
+        .flat_map(|c| c.fields.iter())
+        .find(|f| f.key == "background-opacity")
+        .unwrap();
+    let cfg = kettle_config::Config {
+        background_opacity: 0.86,
+        ..Default::default()
+    };
+    let activated = super::begin_settings_number_edit(&cfg, opacity, None).unwrap();
+    assert_eq!(activated.buf.text(), "86");
+    assert_eq!(activated.buf.selection(), Some(0..2));
+    let typed = super::begin_settings_number_edit(&cfg, opacity, Some('7')).unwrap();
+    assert_eq!(typed.buf.text(), "7");
+    assert_eq!(typed.buf.selection(), None);
+    assert_eq!(
+        super::classify_number_edit(&cfg, opacity, "86"),
+        Some(super::NumberEditCommit::Unchanged)
+    );
+    assert_eq!(
+        super::classify_number_edit(&cfg, opacity, "nope"),
+        Some(super::NumberEditCommit::Invalid)
+    );
+    assert_eq!(
+        super::classify_number_edit(&cfg, opacity, "1"),
+        Some(super::NumberEditCommit::Save("background-opacity", "1.00".into()))
+    );
+    let dismiss = finding_body(include_str!("modals.rs"), "dismiss_modal_outside");
+    let before: String = dismiss
+        .split_once("dispatch_modal_press")
+        .unwrap()
+        .0
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(before.contains(
+        "if !inside && kind == ModalKind::SettingsCapture && button == 0 && !self.try_commit_settings_number_edit(ws)"
+    ));
 }

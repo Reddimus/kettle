@@ -730,7 +730,9 @@ impl ConfirmDialogLayout {
                 token_spans: m.token_spans,
             }
         });
-        if let (Some(text_rect), Some(box_rect)) = (checkbox_text_rect, checkbox_box) {
+        if let (Some(text_rect), Some(box_full), Some(box_rect)) =
+            (checkbox_text_rect, checkbox_box_full, checkbox_box)
+        {
             let label_cols = (text_rect.2 / body_cell.max(1.0)).floor().max(1.0) as usize;
             items.push(TextItem {
                 role: TextRole::Checkbox,
@@ -748,7 +750,7 @@ impl ConfirmDialogLayout {
                     String::new()
                 },
                 marks: Vec::new(),
-                full: box_rect,
+                full: box_full,
                 clip: box_rect,
                 lines: 1,
             });

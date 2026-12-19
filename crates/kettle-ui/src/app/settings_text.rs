@@ -215,6 +215,18 @@ pub(super) fn settings_hints(tr: &kettle_i18n::Translator, vim_nav: bool) -> Vec
         .collect()
 }
 
+/// The Settings footer while an inline text or numeric editor is open.
+pub(super) fn settings_edit_hints(tr: &kettle_i18n::Translator) -> Vec<(String, String)> {
+    use kettle_i18n::Text;
+    [
+        ("Enter", Text::EditHintApply),
+        ("Esc", Text::PickerHintCancel),
+    ]
+    .into_iter()
+    .map(|(keys, what)| (keys.to_string(), tr.text(what).to_string()))
+    .collect()
+}
+
 /// A GPU kind from the renderer's adapter info, in the UI's language. An
 /// unknown kind shows as the renderer gave it.
 pub(super) fn gpu_kind_text<'a>(tr: &kettle_i18n::Translator, kind: &'a str) -> &'a str {

@@ -817,6 +817,7 @@ fn the_painter_uses_the_swept_helpers() {
     // sidebar divider keep the quiet border.
     assert_eq!(source.matches("border,1.0,6.0);").count(), 1);
     assert!(!source.contains("{acc}else{border}"));
+    assert!(!source.contains("{acc}else{control}"));
 }
 
 /// Media viewer/lane toolbar chips, unverified-sender warnings, and inline

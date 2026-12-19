@@ -501,6 +501,7 @@ fn shaped_lane(search: &SearchOverlay) -> Vec<Vec<super::SearchEditorCluster>> {
                 metrics,
                 glyphon::Family::Name("JetBrains Mono"),
                 true,
+                None,
             );
             super::segment_clusters(&buffer, segment)
                 .into_iter()

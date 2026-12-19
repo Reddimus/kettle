@@ -2104,9 +2104,10 @@ pub(super) fn ssh_row_a11y_key(
 pub(super) fn settings_change_key(control: kettle_render::SettingsControl) -> Option<&'static str> {
     use kettle_render::SettingsControl;
     match control {
-        SettingsControl::Toggle(_) | SettingsControl::Choice | SettingsControl::Text => {
-            Some("Space")
-        }
+        SettingsControl::Toggle(_)
+        | SettingsControl::Choice
+        | SettingsControl::Number
+        | SettingsControl::Text => Some("Space"),
         SettingsControl::Value => None,
     }
 }

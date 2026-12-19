@@ -442,6 +442,7 @@ pub(crate) fn settings_quieter_ink(
 pub enum SettingsControl {
     Toggle(bool),
     Choice,
+    Number,
     Text,
     #[default]
     Value,
@@ -470,13 +471,31 @@ pub struct SettingsRow {
     /// Optional normalized toggle position in `0.0..=1.0` while an interactive
     /// switch ease animation is in flight.
     pub toggle_progress: Option<f32>,
+    /// Whether the backward or forward step chevron sits at a numeric bound.
+    pub step_at_bound: (bool, bool),
 }
 
 impl SettingsRow {
-    /// A choice showing a value: its chip steps back and forward from a
-    /// chevron at each end ([`SettingsRowGeometry::choice_step_rect`]).
+    fn step_blocked(&self, dir: i32) -> bool {
+        if dir < 0 {
+            self.step_at_bound.0
+        } else {
+            self.step_at_bound.1
+        }
+    }
+    /// A choice or number row reserves a step zone at each end of its chip so
+    /// opening an inline editor never shifts the chip or its Reset button.
+    fn has_step_zones(&self) -> bool {
+        matches!(
+            self.control,
+            SettingsControl::Choice | SettingsControl::Number
+        )
+    }
+
+    /// A choice or number showing a value: its chip steps back and forward from
+    /// a chevron at each end ([`SettingsRowGeometry::choice_step_rect`]).
     pub fn steps(&self) -> bool {
-        self.control == SettingsControl::Choice && !self.value.is_empty()
+        self.has_step_zones() && !self.value.is_empty()
     }
 
     /// Columns the chip's value is sized for: the value shown, or the widest
@@ -714,9 +733,21 @@ impl SettingsLayout {
                 .is_some_and(|reset| reset.enabled && contains(reset.rect, cursor))
             {
                 SettingsHover::Reset(row.index)
-            } else if data.control == SettingsControl::Choice && contains(row.chip_rect, cursor) {
+            } else if matches!(
+                data.control,
+                SettingsControl::Choice | SettingsControl::Number
+            ) && contains(row.chip_rect, cursor)
+            {
                 if let Some(dir) = self.choice_click_direction(set, row.index, cursor) {
                     SettingsHover::ChoiceStep(row.index, dir)
+                } else if data.steps()
+                    && [-1, 1].into_iter().any(|dir| {
+                        data.step_blocked(dir) && contains(row.choice_step_rect(dir), cursor)
+                    })
+                {
+                    SettingsHover::Row(row.index)
+                } else if data.control == SettingsControl::Number {
+                    SettingsHover::Value(row.index)
                 } else {
                     SettingsHover::Choice(row.index)
                 }
@@ -735,23 +766,24 @@ impl SettingsLayout {
     }
 
     /// Click direction (`-1` on `‹`, `1` on `›`, `None` in the middle) for a
-    /// stepping choice chip at `cursor`: its step zones
+    /// stepping choice or number chip at `cursor`: its step zones
     /// ([`SettingsRowGeometry::choice_step_rect`]). `None` for every other
-    /// control: a number row draws no chevrons, so a click anywhere on it
-    /// steps forward.
+    /// control, while an inline numeric editor hides the chevrons, or on a step
+    /// chevron blocked at a numeric bound.
     pub fn choice_click_direction(
         &self,
         set: &SettingsOverlay,
         row_index: usize,
         cursor: (f32, f32),
     ) -> Option<i32> {
-        if !set.rows.get(row_index)?.steps() {
+        let data = set.rows.get(row_index)?;
+        if !data.steps() {
             return None;
         }
         let row = self.rows.iter().find(|row| row.index == row_index)?;
         [-1, 1]
             .into_iter()
-            .find(|&dir| contains(row.choice_step_rect(dir), cursor))
+            .find(|&dir| !data.step_blocked(dir) && contains(row.choice_step_rect(dir), cursor))
     }
 
     fn category_page(&self, direction: i32) -> Option<usize> {
@@ -1263,9 +1295,13 @@ pub fn settings_layout(
                 inner.2 * 0.48
             } else {
                 let label_need = display_width(&row.label) as f32 * text_cw;
-                // A stepping choice adds a square step zone at each end to
-                // the padding every chip's value has.
-                let zones = if row.steps() { 2.0 * control_h } else { 0.0 };
+                // A stepping choice or number adds a square step zone at each
+                // end to the padding every chip's value has.
+                let zones = if row.has_step_zones() {
+                    2.0 * control_h
+                } else {
+                    0.0
+                };
                 (row.chip_cols() as f32 * text_cw + 20.0 + zones)
                     .max(8.0 * text_cw + 20.0)
                     .min((inner.2 - 18.0 - label_need).max(inner.2 * 0.48))
@@ -1722,7 +1758,10 @@ pub(crate) fn settings_text_color(
             settings_pressable(palette.well)
         }
         SettingsTextKind::Value(_)
-            if matches!(row.control, SettingsControl::Value | SettingsControl::Text) =>
+            if matches!(
+                row.control,
+                SettingsControl::Value | SettingsControl::Text | SettingsControl::Number
+            ) =>
         {
             palette.well
         }
@@ -1763,16 +1802,17 @@ pub(crate) struct SettingsChevron {
 }
 
 /// Every chevron in the panel: the category strip's arrows, in their boxes,
-/// and a stepping choice's `‹` and `›`, each centred in its step zone. They
-/// are drawn as icons rather than text, so they keep one size and weight
-/// whatever the font, and sit where the pointer acts on them.
+/// and a stepping choice or number's `‹` and `›`, each centred in its step
+/// zone. They are drawn as icons rather than text, so they keep one size and
+/// weight whatever the font, and sit where the pointer acts on them.
 ///
-/// Each keeps the label floor against what it sits on: the panel, or a
-/// pressed fill where the pointer is over its zone or its whole chip. A
-/// choice that does not apply is muted like its value.
+/// Each keeps the label floor against what it sits on: the panel (or well, for
+/// a number), or a pressed fill where the pointer is over its zone or chip. A
+/// row that does not apply is muted like its value.
 pub(crate) fn settings_chevrons(
     set: &SettingsOverlay,
     layout: &SettingsLayout,
+    palette: &SettingsColors,
     theme: &kettle_config::Theme,
     colors: &mut super::chrome::Colors,
 ) -> Vec<SettingsChevron> {
@@ -1807,16 +1847,30 @@ pub(crate) fn settings_chevrons(
         let Some(data) = set.rows.get(row.index).filter(|data| data.steps()) else {
             continue;
         };
+        let base = if data.control == SettingsControl::Number {
+            palette.well
+        } else {
+            bg
+        };
         for dir in [-1, 1] {
-            let pressed = matches!(
-                set.hover,
-                Some(SettingsHover::ChoiceStep(index, step)) if index == row.index && step == dir
-            ) || set.hover == Some(SettingsHover::Choice(row.index));
-            let surface = if pressed { settings_pressable(bg) } else { bg };
+            let blocked = data.step_blocked(dir);
+            let pressed = (!blocked
+                && matches!(
+                    set.hover,
+                    Some(SettingsHover::ChoiceStep(index, step)) if index == row.index && step == dir
+                ))
+                || set.hover == Some(SettingsHover::Choice(row.index))
+                || (data.control == SettingsControl::Number
+                    && set.hover == Some(SettingsHover::Value(row.index)));
+            let surface = if pressed {
+                settings_pressable(base)
+            } else {
+                base
+            };
             chevrons.push(SettingsChevron {
                 icon: icon(dir),
                 rect: row.choice_step_rect(dir),
-                ink: if data.disabled {
+                ink: if data.disabled || blocked {
                     colors.muted(fg, surface)
                 } else {
                     colors.text(fg, surface)
@@ -1891,7 +1945,10 @@ pub(crate) fn settings_row_surfaces(
         0.0
     };
     let switch_active = switch && !data.unavailable && switch_t >= 0.5;
-    let well = matches!(data.control, SettingsControl::Value | SettingsControl::Text);
+    let well = matches!(
+        data.control,
+        SettingsControl::Value | SettingsControl::Text | SettingsControl::Number
+    );
     // A switch or a choice under the pointer moves its own fill, so it
     // answers the pointer on the focused row too, whose fill stays.
     let pressed = matches!(
@@ -1965,7 +2022,10 @@ pub(crate) fn settings_row_surfaces(
     let joined = row.reset.filter(|_| {
         matches!(
             data.control,
-            SettingsControl::Value | SettingsControl::Choice | SettingsControl::Text
+            SettingsControl::Value
+                | SettingsControl::Choice
+                | SettingsControl::Number
+                | SettingsControl::Text
         )
     });
     if let Some(reset) = joined {
@@ -2016,8 +2076,8 @@ pub(crate) fn settings_row_surfaces(
     } else {
         shape(row.chip_rect, fill, control, scale, 4.0 * scale);
     }
-    if let Some(dir) = choice_step.filter(|_| data.steps()) {
-        let step_fill = settings_pressable(bg);
+    if let Some(dir) = choice_step.filter(|&dir| data.steps() && !data.step_blocked(dir)) {
+        let step_fill = settings_pressable(if well { palette.well } else { bg });
         shape(
             inset(row.choice_step_rect(dir), scale),
             step_fill,

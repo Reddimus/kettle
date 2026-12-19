@@ -1362,7 +1362,7 @@ fn screenshot_grid_emits_cell_locked_glyphs() {
         buf.set_size(Some(2048.0), Some(512.0));
         buf.set_wrap(Wrap::None);
         buf.set_text(
-            "kevim@kettle:~/Repos/kettle$ cargo test",
+            "alice@kettle:~/Repos/kettle$ cargo test",
             &Attrs::new().family(Family::Name(&family)),
             Shaping::Advanced,
             None,

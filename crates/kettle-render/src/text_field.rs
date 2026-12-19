@@ -1,8 +1,8 @@
 //! Modal text uses search's shaping, grapheme clusters and selection geometry.
-use super::{Attrs, Family, FontSystem, Metrics, Rect4, Shaping, TextBuffer};
+use super::{Attrs, Family, FontSystem, GColor, Metrics, Rect4, Shaping, TextBuffer};
 use crate::search::{
-    SearchBarSegment, SearchControl, cluster_spans, cluster_stops, segment_clusters,
-    shape_search_segment, starts_right_to_left, stop_x,
+    SearchBarSegment, SearchControl, clamped_editor_selection, cluster_spans, cluster_stops,
+    segment_clusters, shape_search_segment, starts_right_to_left, stop_x,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -176,6 +176,18 @@ pub(crate) fn prepare_text_field(
     metrics: Metrics,
     family: &str,
 ) -> TextFieldLayout {
+    prepare_text_field_with_selection(fonts, buffer, field, cw, metrics, family, None)
+}
+
+pub(crate) fn prepare_text_field_with_selection(
+    fonts: &mut FontSystem,
+    buffer: &mut TextBuffer,
+    field: &TextFieldOverlay,
+    cw: f32,
+    metrics: Metrics,
+    family: &str,
+    selection_color: Option<GColor>,
+) -> TextFieldLayout {
     let cw = text_field_cell_width(field, cw, metrics.line_height);
     let scale = crate::tab_text_scale(field.rect.3, metrics.line_height);
     let metrics = Metrics::new(metrics.font_size * scale, metrics.line_height * scale);
@@ -187,6 +199,10 @@ pub(crate) fn prepare_text_field(
         text: field.text.clone(),
         rtl: starts_right_to_left(&field.text),
     };
+    let selection = selection_color.and_then(|color| {
+        clamped_editor_selection(&field.text, field.selection, 0)
+            .map(|(start, end)| (start, end, color))
+    });
     shape_search_segment(
         fonts,
         buffer,
@@ -194,6 +210,7 @@ pub(crate) fn prepare_text_field(
         Metrics::new(metrics.font_size, editor.3.max(metrics.font_size)),
         Family::Name(family),
         true,
+        selection,
     );
     let clusters = segment_clusters(buffer, &segment);
     let stops = cluster_stops(&clusters);
@@ -674,6 +691,61 @@ mod tests {
                 assert!(editor.2 >= width * 0.39);
             }
         }
+    }
+
+    #[test]
+    fn selection_span_offsets_past_direction_mark_and_clears() {
+        assert_eq!(
+            clamped_editor_selection("\u{65e5}", Some((1, 2)), 0),
+            Some((0, 3))
+        );
+        assert_eq!(clamped_editor_selection("\u{65e5}", Some((0, 3)), 3), None);
+        let mut fonts = FontSystem::new();
+        let metrics = Metrics::new(13.0, 26.0);
+        let mut buffer = TextBuffer::new(&mut fonts, metrics);
+        let mut field = TextFieldOverlay {
+            picker_header: false,
+            placeholder: String::new(),
+            text: "abcd".into(),
+            cursor_byte: 1,
+            selection: Some((3, 1)),
+            horizontal_scroll: 0,
+            rect: (0.0, 0.0, 200.0, 26.0),
+            prefix: String::new(),
+            hint: String::new(),
+            accent_palette: 4,
+        };
+        let ink = GColor::rgba(10, 20, 30, 128);
+        prepare_text_field_with_selection(
+            &mut fonts,
+            &mut buffer,
+            &field,
+            8.0,
+            metrics,
+            "JetBrains Mono",
+            Some(ink),
+        );
+        let got: Vec<_> = (0..4)
+            .map(|i| buffer.lines[0].attrs_list().get_span(3 + i).color_opt)
+            .collect();
+        assert_eq!(got, vec![None, Some(ink), Some(ink), None]);
+        field.selection = None;
+        prepare_text_field_with_selection(
+            &mut fonts,
+            &mut buffer,
+            &field,
+            8.0,
+            metrics,
+            "JetBrains Mono",
+            Some(ink),
+        );
+        assert!((0..4).all(|i| {
+            buffer.lines[0]
+                .attrs_list()
+                .get_span(3 + i)
+                .color_opt
+                .is_none()
+        }));
     }
 }
 

@@ -2265,19 +2265,22 @@ impl App {
             None
         };
         let modal_text_hover = self.modal_text_hover_icon(ws);
-        let search_hover = self.search_geometry(ws).and_then(|geometry| {
-            let (x, y) = (ws.cursor.x as f32, ws.cursor.y as f32);
-            geometry
-                .hit_test(x, y)
-                .map(|control| {
-                    if control == kettle_render::SearchControl::Editor {
-                        CursorIcon::Text
-                    } else {
-                        CursorIcon::Pointer
-                    }
-                })
-                .or_else(|| rect_contains(geometry.rect, x, y).then_some(CursorIcon::Default))
-        });
+        let search_hover = (!self.pointer_modal_open(ws))
+            .then(|| self.search_geometry(ws))
+            .flatten()
+            .and_then(|geometry| {
+                let (x, y) = (ws.cursor.x as f32, ws.cursor.y as f32);
+                geometry
+                    .hit_test(x, y)
+                    .map(|control| {
+                        if control == kettle_render::SearchControl::Editor {
+                            CursorIcon::Text
+                        } else {
+                            CursorIcon::Pointer
+                        }
+                    })
+                    .or_else(|| rect_contains(geometry.rect, x, y).then_some(CursorIcon::Default))
+            });
         let media_receipt_hover = media_receipt_action_hovered.then_some(CursorIcon::Pointer);
         let settings_hover_icon = if ws.settings_scrollbar_drag.is_some() {
             Some(CursorIcon::Grabbing)
@@ -2291,6 +2294,7 @@ impl App {
             .map(|_| CursorIcon::Pointer)
         };
         let picker_menu = (ws.context_menu.is_none()
+            && ws.confirm_dialog.is_none()
             && ws.native_pointer.is_some()
             && (ws.palette_input.is_some()
                 || ws.theme_picker_input.is_some()
@@ -2344,6 +2348,7 @@ impl App {
         }
         let theme_footer_hover_icon = (ws.theme_picker_input.is_some()
             && ws.context_menu.is_none()
+            && ws.confirm_dialog.is_none()
             && ws.native_pointer.is_some())
         .then(|| {
             let menu = picker_menu.as_ref()?;

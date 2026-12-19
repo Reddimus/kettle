@@ -4275,6 +4275,7 @@ fn the_change_button_names_space_only_where_space_changes_the_row() {
     for (control, key) in [
         (SettingsControl::Toggle(true), Some("Space")),
         (SettingsControl::Choice, Some("Space")),
+        (SettingsControl::Number, Some("Space")),
         (SettingsControl::Text, Some("Space")),
         (SettingsControl::Value, None),
     ] {
