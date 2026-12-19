@@ -76,6 +76,7 @@ fn main() {
         if !metadata.is_file() {
             continue;
         }
+        println!("cargo:rerun-if-changed={}", path.display());
         let contents = fs::read_to_string(&path)
             .unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()));
         entries.push((name, contents));

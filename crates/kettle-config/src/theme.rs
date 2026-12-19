@@ -195,7 +195,7 @@ impl Theme {
         // `eq_ignore_ascii_case` compares in place — no per-element
         // `to_ascii_lowercase` String alloc (this runs on every theme keypress
         // / session restore over 500+ bundled names).
-        let want = name.trim();
+        let want = canonical_theme_query(name);
         for (n, body) in BUNDLED_THEMES.iter() {
             if n.eq_ignore_ascii_case(want) {
                 return Theme::parse(body);
@@ -208,7 +208,7 @@ impl Theme {
     /// (with the original casing the theme file ships under) for a
     /// case-insensitive user-typed name, or `None` if no bundled theme matches.
     pub fn find_name(name: &str) -> Option<&'static str> {
-        let want = name.trim();
+        let want = canonical_theme_query(name);
         BUNDLED_THEMES
             .iter()
             .find_map(|(n, _)| n.eq_ignore_ascii_case(want).then_some(*n))
@@ -245,7 +245,7 @@ impl Theme {
     /// [`Theme::look_order`], staying with `current`'s appearance and
     /// wrapping within it. An unknown `current` starts the dark order.
     pub fn cycle_by_look(current: &str, forward: bool) -> &'static str {
-        let want = current.trim();
+        let want = canonical_theme_query(current);
         for dark in [true, false] {
             let order = Theme::look_order(dark);
             if let Some(i) = order.iter().position(|n| n.eq_ignore_ascii_case(want)) {
@@ -267,7 +267,7 @@ impl Theme {
     /// the next popular theme of `current`'s appearance in look order, from
     /// wherever `current` sits in that order, popular or not.
     pub fn cycle_popular_by_look(current: &str, forward: bool) -> &'static str {
-        let want = current.trim();
+        let want = canonical_theme_query(current);
         let popular = |name: &str| Theme::POPULAR.iter().any(|p| p.eq_ignore_ascii_case(name));
         for dark in [true, false] {
             let order = Theme::look_order(dark);
@@ -287,6 +287,16 @@ impl Theme {
             }
         }
         Theme::POPULAR[0]
+    }
+}
+
+fn canonical_theme_query(name: &str) -> &str {
+    let want = name.trim();
+    // `Zenbones Light` was byte-identical to `Zenbones` and is deduplicated.
+    if want.eq_ignore_ascii_case("Zenbones Light") {
+        "Zenbones"
+    } else {
+        want
     }
 }
 
@@ -645,6 +655,12 @@ mod tests {
             format!("{:?}", Theme::by_name(first)),
         );
         assert_eq!(Theme::find_name("no such theme zzz"), None);
+        assert_eq!(Theme::find_name("  zenbones light  "), Some("Zenbones"));
+        assert!(!Theme::list().contains(&"Zenbones Light"));
+        assert_eq!(
+            format!("{:?}", Theme::by_name("Zenbones Light")),
+            format!("{:?}", Theme::by_name("Zenbones")),
+        );
     }
 
     /// The four Terminator-app built-in palettes (linux / xterm /
