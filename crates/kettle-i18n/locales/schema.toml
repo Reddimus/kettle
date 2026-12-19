@@ -2890,7 +2890,7 @@ context = "crates/kettle-ui: Settings > Quick terminal > Animation row descripti
 context = "crates/kettle-ui: Settings autohide description."
 
 [messages.quick_terminal_hotkey_failed]
-context = "crates/kettle-ui: Notice when Carbon or X11 rejects global hotkey registration."
+context = "crates/kettle-ui: Notice when Carbon, X11, or Windows rejects global hotkey registration."
 
 [messages.settings_category_text_rendering]
 context = "crates/kettle-ui/src/settings.rs: Settings category for text rendering options."

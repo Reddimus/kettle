@@ -7,6 +7,13 @@ condensed to user-visible changes; for the full original notes, run
 
 ## [Unreleased]
 
+### Added
+
+- **Windows quick-terminal hotkey:** `quick-terminal-hotkey` now registers
+  natively on Windows through Win32 `RegisterHotKey` with `MOD_NOREPEAT` (using
+  US virtual-key positions, matching macOS) and shows the existing notice when a
+  chord is reserved or already taken.
+
 ### Changed
 
 - Numeric options in Settings now show `‹` and `›` stepper arrows (muted at
