@@ -253,18 +253,40 @@ impl Recorder {
             RecordingTarget::Directory(directory) => {
                 let (path, file) = create_unique_private_recording(directory)?;
                 if let Err(error) = prepare_private_directory(directory) {
-                    drop(file);
-                    let _ = std::fs::remove_file(&path);
+                    kettle_state::discard_created_private_file(file, &path);
                     return Err(error);
                 }
-                let recorder =
-                    match Self::start_with_file(file, cols, rows, raw_input, record_max_bytes()) {
-                        Ok(recorder) => recorder,
-                        Err(error) => {
-                            let _ = std::fs::remove_file(&path);
-                            return Err(error);
+                let max_bytes = record_max_bytes();
+                let mut writer = ReplaySafeCastWriter::new(file);
+                let header_bytes = match write_header(&mut writer, cols, rows, max_bytes) {
+                    Ok(bytes) => bytes,
+                    Err(error) => {
+                        kettle_state::discard_created_private_file(
+                            writer.file.into_unlocked(),
+                            &path,
+                        );
+                        return Err(error);
+                    }
+                };
+                // Hold a duplicate handle across thread spawn so a spawn
+                // failure still discards only the file we created.
+                let cleanup = writer.file.try_clone().ok();
+                let recorder = match Self::spawn_writer(
+                    Box::new(writer),
+                    header_bytes,
+                    raw_input,
+                    max_bytes,
+                    PersistenceLimits::default(),
+                ) {
+                    Ok(recorder) => recorder,
+                    Err(error) => {
+                        if let Some(cleanup) = cleanup {
+                            kettle_state::discard_created_private_file(cleanup, &path);
                         }
-                    };
+                        return Err(error);
+                    }
+                };
+                drop(cleanup);
                 if let Err(error) = prune_recording_directory(
                     directory,
                     record_max_directory_bytes(),
@@ -351,16 +373,17 @@ impl Recorder {
         max_bytes: u64,
         limits: PersistenceLimits,
     ) -> std::io::Result<Self> {
-        let header = header_line(cols, rows);
-        let header_bytes = u64::try_from(header.len() + 1).unwrap_or(u64::MAX);
-        if header_bytes > max_bytes {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "recording limit is too small for the asciicast header",
-            ));
-        }
-        writeln!(writer, "{header}")?;
-        writer.flush()?;
+        let header_bytes = write_header(&mut writer, cols, rows, max_bytes)?;
+        Self::spawn_writer(writer, header_bytes, raw_input, max_bytes, limits)
+    }
+
+    fn spawn_writer(
+        writer: Box<dyn Write + Send>,
+        header_bytes: u64,
+        raw_input: bool,
+        max_bytes: u64,
+        limits: PersistenceLimits,
+    ) -> std::io::Result<Self> {
         let writer = AsyncFileWriter::spawn_with_limits("kettle-record-writer", writer, limits)?;
         Ok(Self {
             writer,
@@ -815,6 +838,25 @@ impl Write for LazyTargetCastWriter {
     }
 }
 
+fn write_header(
+    writer: &mut impl Write,
+    cols: u16,
+    rows: u16,
+    max_bytes: u64,
+) -> std::io::Result<u64> {
+    let header = header_line(cols, rows);
+    let header_bytes = u64::try_from(header.len() + 1).unwrap_or(u64::MAX);
+    if header_bytes > max_bytes {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "recording limit is too small for the asciicast header",
+        ));
+    }
+    writeln!(writer, "{header}")?;
+    writer.flush()?;
+    Ok(header_bytes)
+}
+
 /// Open `path` for explicit-file recording. Lock before truncating so two
 /// launches targeting the same path cannot corrupt an active trace.
 fn open_private(path: &Path) -> std::io::Result<File> {
@@ -857,11 +899,11 @@ fn create_unique_private_recording_before_lock(
                     let unlinked = error.kind() == std::io::ErrorKind::WouldBlock
                         && std::fs::symlink_metadata(&path)
                             .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
-                    drop(file);
                     if unlinked {
+                        drop(file);
                         continue;
                     }
-                    let _ = std::fs::remove_file(&path);
+                    kettle_state::discard_created_private_file(file, &path);
                     return Err(error);
                 }
                 let current = match std::fs::symlink_metadata(&path) {

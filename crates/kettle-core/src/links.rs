@@ -754,7 +754,7 @@ pub fn is_safe_url(uri: &str) -> bool {
         "http" | "https" | "ftp" | "ftps" => names_a_host(rest) && decodes_visibly(rest),
         "mailto" => !rest.is_empty() && decodes_visibly(rest),
         // Allow LOCAL files only — never a remote authority.
-        "file" => is_local_file_url(uri),
+        "file" => is_local_file_url(uri) && decodes_visibly(rest),
         _ => false,
     }
 }
@@ -811,14 +811,18 @@ pub fn local_file_path(uri: &str) -> Option<std::path::PathBuf> {
         return None;
     }
     let decoded = decoded_file_url_path(uri)?;
-    // `file:///C:/x` names `C:/x` on Windows.
-    let decoded = match decoded.as_bytes() {
-        [b'/', drive, b':', ..] if cfg!(windows) && drive.is_ascii_alphabetic() => {
-            decoded[1..].to_string()
-        }
-        _ => decoded,
-    };
+    let decoded = normalize_local_file_path(decoded, cfg!(windows))?;
     Some(std::path::PathBuf::from(decoded))
+}
+
+fn normalize_local_file_path(decoded: String, windows: bool) -> Option<String> {
+    // `file:///C:/x` names `C:/x` on Windows; refuse drive-relative `/C:x`.
+    match decoded.as_bytes() {
+        [b'/', _, b':', ..] if windows => {
+            is_windows_drive_path(&decoded[1..]).then(|| decoded[1..].to_string())
+        }
+        _ => Some(decoded),
+    }
 }
 
 /// The path of a `file://` URI, decoded strictly: up to its `?` or `#`, as a
@@ -2192,6 +2196,24 @@ mod tests {
         assert_eq!(local_file_path("file:///a/../etc/passwd"), None);
         assert_eq!(local_file_path("file:///a%zz"), None);
         assert_eq!(local_file_path("file:///a%2"), None);
+    }
+
+    #[test]
+    fn windows_file_uri_drive_paths_require_a_separator() {
+        use super::normalize_local_file_path as norm;
+        assert_eq!(norm("/C:/x".into(), true).as_deref(), Some("C:/x"));
+        for bad in ["/C:x", "/C:", "/1:x"] {
+            assert_eq!(norm(bad.into(), true), None, "{bad}");
+            assert_eq!(norm(bad.into(), false).as_deref(), Some(bad), "{bad}");
+        }
+        #[cfg(windows)]
+        {
+            assert_eq!(
+                super::local_file_path("file:///C:/x"),
+                Some(std::path::PathBuf::from("C:/x"))
+            );
+            assert_eq!(super::local_file_path("file:///C:x"), None);
+        }
     }
 
     #[test]
@@ -3684,6 +3706,8 @@ mod tests {
             "file:///tmp/a%E2%80%A9b.pdf",
             "file://localhost/tmp/a%EF%BB%BFb.pdf",
             "file:///tmp/a%C2%85b.pdf",
+            "file:///tmp/a.pdf?q=%E2%80%AE",
+            "file:///tmp/a.pdf#%E2%80%8B",
             "https://x.test/a%E2%80%8Bb",
             "https://ex%E2%80%8Bample.test/",
             "https://x.test/?q=%E2%80%AE",
@@ -3700,6 +3724,7 @@ mod tests {
         }
         for uri in [
             "file:///tmp/a%20b.pdf",
+            "file:///tmp/a.pdf?note=a%0Ab",
             "file:///tmp/caf%C3%A9.pdf",
             "file:///tmp/a..b.pdf",
             "https://x.test/a%20b",

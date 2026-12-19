@@ -1630,6 +1630,30 @@ fn relative_replacement_preserves_anonymous_descendant_depth() {
 }
 
 #[test]
+fn deleting_anonymous_physical_keeps_surviving_anonymous_relative_in_extractor() {
+    let mut harness = SyncGraphicsHarness::new();
+    harness.feed(b"\x1b[1;1H\x1b_Ga=T,i=1,p=1,q=2,f=24,s=1,v=1,c=1,r=1,C=1;AAAA\x1b\\");
+    for placement in 2..=8 {
+        let cmd = format!(
+            "\x1b_Ga=p,i=1,p={placement},P=1,Q={},q=2\x1b\\",
+            placement - 1
+        );
+        harness.feed(cmd.as_bytes());
+    }
+    harness.feed(b"\x1b[3;1H\x1b_Ga=p,i=1,p=0,q=2,c=1,r=1,C=1\x1b\\");
+    harness.feed(b"\x1b_Ga=p,i=1,p=0,P=1,Q=8,q=2\x1b\\");
+    harness.feed(b"\x1b_Ga=d,d=y,y=3,q=2\x1b\\");
+    assert_eq!(harness.images.lock().unwrap().len(), 1);
+    assert!(harness.relatives.lock().unwrap().contains_key(&(1, 0)));
+    harness.feed(b"\x1b_Ga=p,i=1,p=20,P=1,Q=1,q=2\x1b\\\x1b_Ga=p,i=1,p=2,P=1,Q=20\x1b\\");
+    let replies = ordinary_reply_bytes(&harness);
+    assert!(
+        replies.len() == 1 && replies[0].contains(";EINVAL:"),
+        "{replies:?}"
+    );
+}
+
+#[test]
 fn relative_depth_replacement_preserves_descendant_visibility() {
     let mut harness = SyncGraphicsHarness::new();
     harness.feed(b"\x1b_Ga=T,i=1,p=1,q=2,f=24,s=1,v=1,C=1;AAAA\x1b\\");

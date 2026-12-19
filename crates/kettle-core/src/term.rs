@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use std::io::{self, Read, Write};
 use std::ops::ControlFlow;
 #[cfg(unix)]
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -6436,10 +6436,19 @@ impl Terminal {
         };
         let process_launch = ProcessLaunch(cmd.clone());
         #[cfg(unix)]
-        let reader_poll_fd = pair
-            .master
-            .as_raw_fd()
-            .context("PTY master has no Unix descriptor for reader polling")?;
+        let reader_poll_owner = {
+            let raw = pair
+                .master
+                .as_raw_fd()
+                .context("PTY master has no Unix descriptor for reader polling")?;
+            // SAFETY: `pair.master` owns `raw` as an open descriptor for this borrow.
+            let borrowed = unsafe { BorrowedFd::borrow_raw(raw) };
+            Arc::new(
+                borrowed
+                    .try_clone_to_owned()
+                    .context("duplicate Unix PTY master descriptor for reader polling")?,
+            )
+        };
         // Kettle serializes all input/replies through bounded priority
         // workers. On ConPTY this opts our side of the synchronous byte pipe
         // into PIPE_NOWAIT, so a child that stops reading cannot monopolize a
@@ -6650,6 +6659,8 @@ impl Terminal {
             let reader_progress = Arc::clone(&pty_read_progress);
             #[cfg(unix)]
             let reader_child_exit_at = Arc::clone(&direct_child_exit_at);
+            #[cfg(unix)]
+            let pump_poll_owner = Arc::clone(&reader_poll_owner);
             std::thread::Builder::new()
                 .name("kettle-pty-reader".into())
                 .spawn(move || {
@@ -6703,6 +6714,13 @@ impl Terminal {
                                 // Kettle's own slave descriptor: see
                                 // `RETAIN_SLAVE_UNTIL_DRAINED` for how long the
                                 // pump keeps it. Pane teardown can close it too.
+                                // Keep the duplicate master descriptor alive
+                                // until after `lifecycle_watcher` drops so
+                                // `Terminal::drop` cannot close or reuse it.
+                                #[cfg(unix)]
+                                let poll_owner = pump_poll_owner;
+                                #[cfg(unix)]
+                                let reader_poll_fd = poll_owner.as_raw_fd();
                                 #[cfg(unix)]
                                 let retained_slave = reader_retained_slave;
                                 #[cfg(unix)]
@@ -7626,10 +7644,11 @@ impl Terminal {
             *retained_slave
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(pair.slave);
-            let lifecycle_watcher = UnixPtyWatcher::new(child_pid, reader_poll_fd);
+            let lifecycle_watcher = UnixPtyWatcher::new(child_pid, reader_poll_owner.as_raw_fd());
             startup_slave_tx
                 .send(lifecycle_watcher)
                 .map_err(|_| anyhow::anyhow!("PTY pump stopped before accepting startup guard"))?;
+            drop(reader_poll_owner);
         }
         #[cfg(not(unix))]
         drop(pair.slave);
@@ -8716,11 +8735,15 @@ impl Terminal {
         if kept.is_empty() {
             return Vec::new();
         }
-        let _registry = self
-            .images
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        kept.iter().filter_map(WeakPlacement::upgrade).collect()
+        let mut upgraded: Vec<Placement> = {
+            let _registry = self
+                .images
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            kept.iter().filter_map(WeakPlacement::upgrade).collect()
+        };
+        self.apply_animation_frames(&mut upgraded);
+        upgraded
     }
 
     /// Swap each placement's image for the frame its animation's playback
@@ -10812,6 +10835,7 @@ fn apply_kitty_delete(
             &mut removed_keys,
             &mut removed_ids,
         );
+        removed_keys.retain(|k| !relative_placements.contains_key(&(k.image_id, k.placement_id)));
     }
 
     let mut freed_ids = Vec::new();
@@ -11540,13 +11564,17 @@ fn place_image(
         }
     }
     if !removed.is_empty() {
-        cascade_removed_relatives(
-            &mut relatives
+        {
+            let mut relative_placements = relatives
                 .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner()),
-            &mut removed,
-            &mut std::collections::HashSet::new(),
-        );
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            cascade_removed_relatives(
+                &mut relative_placements,
+                &mut removed,
+                &mut std::collections::HashSet::new(),
+            );
+            removed.retain(|k| !relative_placements.contains_key(&(k.image_id, k.placement_id)));
+        }
         context
             .extractor
             .apply_kitty_delete_result(&removed.into_iter().collect::<Vec<_>>(), &[]);
