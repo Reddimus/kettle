@@ -9,11 +9,13 @@ app's code lives inside `kettle-ui`.
 ```mermaid
 graph TD
     accTitle: Crate dependency graph
-    accDescr: The kettle binary sits on kettle-ui and the control, update, and media crates, and each arrow points to a crate the source depends on. Edges the binary shares with kettle-ui are left out.
+    accDescr: The kettle binary sits on kettle-ui and the control, update, media, kettle-media-native (Unix), and kettle-vt crates, and each arrow points to a crate the source depends on. Other direct edges the binary shares with kettle-ui are left out.
     bin["kettle (bin)<br/>CLI · entry · exec/ctl/mcp subcommands"] --> ui
     bin --> ctl
     bin --> update
     bin --> media
+    bin -->|unix| mnative
+    bin --> vt
     ui["kettle-ui<br/>winit multi-window app · per-window tab/split mux · input<br/>regex search · SSH launcher · command palette · session<br/>context menu · Preferences submenu · settings overlay (Ctrl+,)"] --> render
     ui --> core
     ui --> cfg

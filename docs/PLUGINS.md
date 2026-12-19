@@ -98,10 +98,12 @@ that raises an error is logged and kept.
 - `safe` (the default) removes the Lua functions that run programs or touch
   files: `os.execute`, `os.remove`, `os.rename`, `io.open`, `io.popen`,
   `io.tmpfile` (raises an error naming the sandbox mode),
-  `loadfile`, `dofile` and the like. `os.time` and `os.date` stay.
-  `require` loads preloaded modules or bounded Lua source from owner-trusted
-  absolute paths on `package.path`.
-- `restricted` is `safe`, and `send_text` and `exec_action` return false.
+  `loadfile`, `dofile`, `package.searchpath` and the like. `os.time` and
+  `os.date` stay. `require` loads preloaded modules or bounded Lua source from
+  owner-trusted absolute paths on `package.path`.
+- `restricted` keeps `safe`'s removals (including `package.searchpath`), limits
+  `require` to preloaded modules (no `package.path` file searcher), and
+  `send_text` and `exec_action` return false.
 - `trusted` restores the command and file functions.
 
 No level allows the `debug` library or native C modules. `safe` still lets

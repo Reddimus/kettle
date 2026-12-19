@@ -270,8 +270,9 @@ of at most 255 bytes each are kept. The file is opened the way Kettle opens its
 own config: a symlinked dotfile is followed only through trusted folders, and
 the file is skipped if anyone other than you, root or an administrator can
 change it or a folder above it, if it has more than one hard link, or if it is
-not a regular file. A skip leaves the list empty and logs a fixed reason, never the
-path or any alias. A missing file is not an error.
+not a regular file. A skip leaves the imported list empty (configured `ssh-host`
+entries stay), shows a diagnostic banner in the launcher, and logs a fixed
+reason, never the path or any alias. A missing file is not an error.
 
 **Privacy.** The list of imported aliases is never saved: not to the config, the
 session file or the log. While the launcher is open, its rows are visible to
@@ -577,7 +578,7 @@ table. For example, `show-titlebar` and `show_titlebar` are equivalent.
 | `title-transmit-bg-color` / `-fg-color` | color | `focused-split-color` → window accent / theme `cursor-text` | Focused-pane (broadcast-source) titlebar colors; unset values follow the active theme cascade |
 | `title-receive-bg-color` / `-fg-color` | color | window accent / theme `cursor-text` | Titlebar colors of a pane that receives broadcast input; unset values follow the active theme cascade |
 | `title-inactive-bg-color` / `-fg-color` | color | theme `palette[8]` / theme foreground | Idle-pane titlebar colors; unset values follow the active theme cascade |
-| `background-type` | enum | `solid` | `solid` \| `transparent` \| `image` \| `starfield` (a zero-config procedural GPU starfield that needs no `background-image`; a fixed built-in example whose look is not tunable). Surfaced in Settings → Background. See **[BACKGROUNDS.md](BACKGROUNDS.md)** |
+| `background-type` | enum | `solid` | `solid` \| `transparent` \| `image` \| `starfield` (a zero-config procedural starfield that needs no `background-image`; a fixed built-in example whose look is not tunable). Surfaced in Settings → Background. See **[BACKGROUNDS.md](BACKGROUNDS.md)** |
 | `background-image` | path | — | Wallpaper image (for `background-type = image`). Supports PNG/JPEG/WebP/BMP/GIF, **animated GIF / APNG / animated WebP** (plays as a moving background — see `background-animation`). Choose a file in Settings → Background or use Shift+Enter to edit the path (`~/` works). Curated sources in **[BACKGROUNDS.md](BACKGROUNDS.md)** |
 | `chrome-background` | enum | `theme` | When a wallpaper (`image` or `starfield`) is set, the opaque fill of the window chrome strips (tab bar, status bar) so the background never bleeds through them: `theme` (the theme's chrome color — default) \| `auto` (the background's average color, kept readable under the tab text; black over the starfield) \| `black` \| `white`. Without a wallpaper, strips use a slightly darker theme background instead of the ANSI bright-black colour, in every mode |
 | `background-animation` | enum | `always` | How an animated background (a `starfield` or an animated `background-image`) plays: `always` (`on`/`true`, the default; animate even when unfocused, but still freeze when the window is minimized/occluded) \| `when-focused` (`focused`, animate only while focused, zero idle otherwise — battery-friendly) \| `off` (`static`/`false`, freeze on first frame). While `reduce-motion` holds motion back, `always` and `when-focused` hold the frame showing when motion stopped and schedule no frames; `off` still shows the first frame. Surfaced in Settings → Background |
@@ -1235,7 +1236,7 @@ the `›` and `‹` on its detail line, PageDown and PageUp do ("Next page in
 preview" and "Previous page in preview"; `preview_next_diagram` and
 `preview_previous_diagram`, their first names, still bind), and `preview_source`,
 `preview_canvas`, `preview_copy`, `preview_reload`, `preview_zoom_in`,
-`preview_zoom_out` and `preview_fit` as its `≡`, `◐`, `⧉`, `↻`, `+`, `−` and
+`preview_zoom_out` and `preview_fit` as its `{}`, `◐`, `⧉`, `↻`, `+`, `−` and
 `⤢` do ("Show preview source", "Next preview canvas", "Copy preview",
 "Reload preview", "Zoom preview in", "Zoom preview out" and "Fit preview to
 lane"), and `preview_play` ("Play or stop the silent preview") plays a
@@ -1253,8 +1254,9 @@ the picture (or scroll a source), Page Up and Page Down show the previous
 and next page of a PDF, Markdown document or gallery, Home and End (or `g` and `G` with
 `vim-menu-nav`) its first and last, `+` and
 `-` zoom, `0` fits it (or shows a source
-from its start), `c` copies, Space or `k` plays or pauses a video (or stops its
-silent preview), `m` mutes or unmutes its sound, `t` toggles theater mode,
+from its start), `c` copies, Space or `k` plays or pauses a video or animated
+GIF/APNG/WebP (or stops a video's silent preview), `m` mutes or unmutes a
+video's sound, `t` toggles theater mode,
 `f` toggles fullscreen, and the Context Menu key or Shift+F10 opens the
 preview menu. Left and Right step a video five seconds while it shows
 in the lane, and every other key and chord, Enter,

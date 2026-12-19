@@ -1,7 +1,7 @@
 .\" kettle.1 - manual page for kettle terminal emulator
 .\" Format: man-pages macros. Render preview: `man -l packaging/linux/kettle.1`
 .\" Render to text: `groff -man -Tutf8 packaging/linux/kettle.1 | less`
-.TH KETTLE 1 "2026-12-02" "kettle" "User Commands"
+.TH KETTLE 1 "2026-12-18" "kettle" "User Commands"
 .
 .SH NAME
 kettle \- fast terminal emulator for Linux, macOS and Windows 11 x64
@@ -287,8 +287,8 @@ when the bounds or GPU texture limit affect the result.
 .TP
 .BI \-\-tab\-handoff \ PATH
 .B Deprecated
-(receive parsing kept for one release, for handoff files written
-by older kettles). Restore a tab from a JSON handoff file.
+(receive parsing kept for compatibility during upgrades, for handoff files
+written by older kettles). Restore a tab from a JSON handoff file.
 Nothing writes these files any more: tab tear-off is now a live
 in-process move \(em drag a tab outside the window, or use the
 .B move_tab_to_new_window
@@ -356,7 +356,7 @@ Restore a named saved layout on startup. Layouts are stored
 under
 .IR ~/.config/kettle/layouts/ " ;"
 see
-.B Action::SaveLayoutAs " / " Action::RestoreLayout
+.BR Action::SaveLayout " / " Action::OpenLayoutPicker
 for in-window save/restore.
 .TP
 .B \-\-restore
@@ -655,15 +655,14 @@ runs an in-process handshake +
 and exits, for CI.
 .B \-\-display
 offers only
-.BR kettle_show ,
-which sends an image, SVG, Mermaid, Markdown, PDF or video file to the media
-shelf of the
-kettle pane the
-server runs in and needs agent previews, never full control.
+.B kettle_show
+(macOS and Linux only), which sends an image, SVG, Mermaid, Markdown, PDF or
+video file to the media shelf of the kettle pane the server runs in and needs
+agent previews, never full control.
 .TP
 .B kettle show \fR[\fIPATH\fR|\fB\-\fR] [\fB\-\-mermaid\fR] [\fB\-\-title \fITITLE\fR] [\fB\-\-key \fIKEY\fR] [\fB\-\-inline\fR] [\fB\-\-page \fIN\fR]
 Media previews require the worker, available only on macOS and Linux.
-Send a local image (PNG, JPEG, WebP, BMP, GIF or TIFF, plus HEIF and AVIF
+Send a local image (PNG, APNG, JPEG, WebP, BMP, GIF or TIFF, plus HEIF and AVIF
 stills via AVFoundation/ImageIO on macOS or user ffmpeg on Linux), SVG, Mermaid diagram,
 Markdown document (paged, with embedded Mermaid diagrams), PDF or video
 (shown as its poster, with its length; it plays only after the user starts
@@ -708,6 +707,7 @@ Needs agent previews
 never full control. Exits 0 once the item is on the shelf, 1 otherwise.
 .TP
 .B kettle video\-frames \fIPATH\fR \fB\-o\fR|\fB\-\-output \fIOUT.jpg\fR [\fB\-\-start \fISECONDS\fR] [\fB\-\-end \fISECONDS\fR] [\fB\-\-at \fISECONDS\fR] [\fB\-\-count \fIN\fR] [\fB\-\-max\-edge \fIPIXELS\fR]
+Requires the media worker, available only on macOS and Linux.
 Read a video's or animation's frames as one JPEG contact sheet, for a model to
 inspect, and print which time each frame shows, with the video's duration,
 size, codec, frame rate and audio. This command opens
@@ -789,8 +789,10 @@ identity, not vendor authentication.
 reports whether this shell reaches the kettle it runs in with agent previews
 on, whether Codex launched from it would get the server, whether kettle
 defines the function for you, and whether this pane started with kettle's
-plugin for Claude Code (or that Claude Code's managed policy here forbids it;
-a policy managed remotely is not visible to kettle).
+plugin for Claude Code (or that Claude Code's managed policy here, including
+cached remote policy, forbids it; uncached remote policy, helper commands and
+.B \-\-managed\-settings
+are not visible to kettle).
 .B \-\-uninstall
 prints how to remove the function. Both say that Codex and Claude Code still
 write their usual history and session files.
@@ -920,8 +922,10 @@ untouched, and the window inherits the source window's size. Dropping
 a torn window onto another kettle window's tab bar merges the tab
 there at the marked insertion slot; dragging a lone-tab
 window's tab drags the whole window, which is how a torn-off window
-re-docks. Esc before the tear cancels. On Wayland, where clients
-cannot position windows, the tear happens at release instead. The
+re-docks. Esc before the tear cancels. On Wayland, kettle uses
+.B xdg_toplevel_drag_manager_v1
+when the compositor exposes it, falling back to tearing at release when absent.
+The
 .B move_tab_to_new_window
 action (alias
 .BR detach_tab )
@@ -972,6 +976,9 @@ aliases
 .B keybind
 config entry if you want a hotkey).
 .SS Overlays
+.TP
+.B Ctrl+,
+open the Settings overlay (Cmd+, on macOS)
 .TP
 .B Ctrl+Shift+K
 command palette (fuzzy actions)
@@ -1301,8 +1308,12 @@ of it from before the first edit.
 OpenSSH client config. Read, never written, each time the SSH launcher opens,
 for its literal
 .B Host
-aliases only; at most 256 KiB and 256 aliases. Skipped when anyone other than
-the user, root or an administrator can change the file or a folder above it.
+aliases only, following unconditional
+.B Include
+directives (up to 32 files, four levels deep; conditional includes are
+skipped); at most 256 KiB and 256 aliases across all files. Skipped when anyone
+other than the user, root or an administrator can change the file or a folder
+above it.
 Set
 .B ssh-config-hosts = false
 to stop kettle reading it.
@@ -1341,7 +1352,10 @@ Default install location for the
 paths.
 .TP
 .I ~/.local/share/applications/kettle.desktop
-XDG launcher (GNOME Activities / KDE Krunner / rofi).
+XDG launcher (GNOME Activities / KDE Krunner / rofi), with
+.B xdg\-terminal\-exec
+metadata so desktop environments can use kettle as the default terminal (for
+example, Ctrl+Alt+T).
 .TP
 .I ~/.local/share/icons/hicolor/scalable/apps/kettle.svg
 Scalable launcher icon (plus PNG fallbacks at 16 / 24 / 32 / 48 / 64 / 128 / 256).

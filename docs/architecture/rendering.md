@@ -15,12 +15,26 @@ source guards join the production parts of every module.
 | Module | Responsibility |
 | --- | --- |
 | `gpu` | Device/adapter selection, display-handle ownership, surface setup, constructors, resize and recovery |
+| `pipeline_build` | Background worker compilation of independent render pipelines during renderer setup |
 | `backend` | The seam between building a frame and drawing it: `RendererBackend` and `preferred_backend`, the device handle and scene pass both backends share, each pipeline's GPU-or-CPU layer, glyphon's stand-ins, the CPU backend's draw list, its rasterizer (`SoftRaster`) and its window presenter seam (`CpuSurface`) |
 | `cpu_raster` | Software equivalents of the eight wgpu pipelines over the same instance structs, the packed `CpuFramebuffer`/`CpuTarget` they draw into, sRGB tables and banded threads; parity-tested against lavapipe |
 | `batching` | Shared pipelines, retained text damage keys, quad helpers, glyph emission and ordered scene encoding |
+| `frame_cache` | Bounded generational memo tables for per-cell results kept across frames |
+| `bidi_rows` | Per-row bidirectional display layouts cached per frame for rows with strong right-to-left text and shared with UI hit tests |
 | `arabic_join` | Reciprocal Arabic seam ownership, base placement and coloured connector fragments |
+| `emoji_raster` | Emoji bitmap clusters resampled at their exact cell-fitted pixel size |
+| `mark_fallback` | Fallback placement for combining marks left unplaced by their shaping font's GPOS table |
+| `cursor_marks` | Dedicated custom-glyph atlas for block-cursor positioned masks, moved marks and Arabic connectors |
 | `terminal` | Pane projections, cell/run painting, selection/search projection, cursor glyphs, decorations and painted-card access |
+| `selection_outline` | Exposed-edge inner outline quads for merged selection runs |
+| `scrollback` | Scrollback jump-to-bottom pill, kept-history label, scrollbar geometry and vi-mode chip layout |
+| `link_status` | Passive pane status-line layout for hovered links, hint legends and selection hints, kept clear of hint labels |
 | `overlays` | Tab/status bars, menus, title editing, IME projections, toasts, receipts, confirmation projections and shared overlay state |
+| `reveal` | Overlay open/close transition opacity and pixel offset applied after layout so hit tests see settled geometry |
+| `tab_strip` | Horizontal tab content layout, activity/badge geometry and chrome scaling shared by painting and UI geometry |
+| `header_icons` | Coverage-mask symbolic icons for the GNOME header and window-button discs, plus the Settings Reset icon and step chevrons |
+| `header_title` | Centered, ellipsized GNOME header title shaped with the bundled Fira Sans Bold face |
+| `theme_picker` | Theme picker footer wording, layout and colors, including the sample, contrast readout and minimum-contrast control |
 | `update_toast` | Theme-derived toast surfaces and control contrast, using shared rounded geometry |
 | `completion` | Completion projections, card layout, visible rows, selection and scroll chrome |
 | `search` | Search projections, responsive bar layout, shaped editor clusters and pointer stops |
@@ -52,7 +66,7 @@ for glyphon. Its `RendererBackend` decides what executes them.
   CPU on Linux and the GPU elsewhere, and `gpu-force-software` also means the
   CPU on Linux. `cpu` on macOS or Windows is logged and ignored. A CPU
   presenter that cannot start falls back to the GPU; on Linux a GPU that
-  cannot start, or is only llvmpipe or lavapipe, falls back to the CPU.
+  cannot start falls back to the CPU.
 - **`Cpu`** creates no wgpu instance, adapter, device or surface, so no GPU
   driver is loaded into the process; `kettle-ui` also skips the early Vulkan
   instance and the Settings adapter list. Each pipeline has a CPU twin
@@ -549,8 +563,8 @@ layer (`macos-cursor-blink-layer`, on by default):
   calls back into the app.
 - **Fallback.** A layer that cannot be set up logs once under
   `kettle::cursor_blink` and keeps GPU blink for that window. Linux and
-  Windows always use GPU blink, and hidden, offscreen and vi cursors never ask
-  for a patch.
+  Windows do not use the native cursor layer (they blink on the active
+  renderer), and hidden, offscreen and vi cursors never ask for a patch.
 - **Diagnostics.** `ui_geometry.cursor_blink` reports who draws the blink,
   the patch rectangle, the shown phase and the layer's counters, without
   drawing a frame.

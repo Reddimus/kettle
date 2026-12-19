@@ -129,7 +129,7 @@ not a valid substitute.
 ## Paste dialog and menus
 
 Native acceptance still needs clipboard, PRIMARY and PuTTY-style text paste,
-mixed bracketed and raw broadcast recipients, each of the three dialog
+mixed bracketed and raw broadcast recipients, each of the four dialog
 buttons, and hover, click and arrow-key menu navigation at 800x600 in English
 and Spanish. Check VoiceOver and AccessKit nesting, resize and DPI changes, and
 `kettle ctl ui_geometry` parent-panel bounds against the painted panels. Whether

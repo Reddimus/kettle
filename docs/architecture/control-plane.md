@@ -192,7 +192,8 @@ item. [Shelf and preview lanes](media.md#shelf-and-preview-lanes) covers what
 happens next.
 
 A file shown by path that the worker refuses to draw (`media::FileWhy::of_job`:
-unsupported media, no decoder here, too large; never `SandboxUnavailable`)
+unsupported media, password-protected PDF (`PdfPasswordRequired`), no decoder
+here, too large; never `SandboxUnavailable`)
 becomes an item for the file itself rather than a failure. A job that asked
 for a specific kind (a PDF page, Mermaid) keeps its failure, since the file is
 not that kind. Kettle publishes a placeholder and asks the worker for the

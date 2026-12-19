@@ -36,20 +36,27 @@ every category, ignoring case and Spanish accents.
 | `Page Up` / `Page Down` | Move one page less one row |
 | `←` / `→` | Step or toggle the highlighted value (`Shift` steps numbers by ten; on rows where `0` means no limit, a step down stops on the smallest limit first) |
 | `Delete` / `Backspace` | Reset the highlighted option, except Theme and GPU |
-| `Space` / `Enter` | Toggle/cycle the option, edit text/shortcuts, or open the Theme picker |
+| `Space` / `Enter` | Toggle/cycle the option, edit numbers/text/shortcuts, open the OS file picker for **Background → Image or GIF file**, or open the Theme picker |
+| `0`–`9` | Start typing a value directly on a focused numeric option (clamped to its bounds on `Enter` or when clicking away) |
 | `Tab` / `Shift+Tab`, `Ctrl+Page Down` / `Ctrl+Page Up` | Next / previous category |
-| `Esc` | Clear search query, or close Settings |
+| `Esc` | Cancel an inline edit, clear search query, or close Settings |
 
 Every control also works with the mouse. Left-click toggles a switch or steps
-a value forward, and right-click steps it back; on a choice, `‹` and `›` step
-backward or forward under either button. Clicking the Theme row anywhere but
-its `‹` and `›` opens the Theme picker. Clicking a text or shortcut row starts
-editing it.
-The wheel scrolls the list when it is longer than the panel. When the list fits,
-the wheel steps a value only while the pointer is on its chip, and it never
-flips a switch. **Reset** restores the default, and clicking outside closes the
-panel. Screen readers expose dedicated **Change** and **Reset** controls on the
-active row naming its default value.
+a choice forward, and right-click steps it back; on choices and numbers, `‹`
+and `›` step backward or forward under either button and mute at each option's
+bounds. Left-clicking a numeric row outside `‹` and `›` opens inline editing
+with its value highlighted; right-clicking outside `‹` and `›` steps it back by
+one. Left-clicking away commits valid changes (clamped to the option's bounds, and
+keeping the editor open if saving fails). For `background-opacity`, inline
+editing also accepts `0.0`–`1.0` (including bare `1` for `100%`) alongside
+percentages. Clicking the Theme row anywhere but its `‹` and `›` opens the
+Theme picker, clicking **Background → Image or GIF file** opens the OS file
+picker, and clicking another text or shortcut row starts editing it. The wheel
+scrolls the list when it is longer than the panel. When the list fits, the
+wheel steps a value only while the pointer is on its chip, and it never flips a
+switch. **Reset** restores the default (and discards the draft if clicked while
+editing), and clicking outside closes the panel. Screen readers expose dedicated
+**Change** and **Reset** controls on the active row naming its default value.
 
 - **Vim navigation (`vim-menu-nav = true` by default):** Use `j`/`k` to move,
   `h`/`l` to adjust values (or step into/out of menus), `g`/`G` to jump to the
@@ -62,7 +69,8 @@ active row naming its default value.
 ## When changes apply
 
 Settings write straight to your config file (`kettle --config-path`). If saving
-fails, the change does not apply and inline editors stay open to retry.
+fails, the change does not apply and inline editors stay open to retry, whether
+committed with `Enter` or by clicking away.
 
 - Most changes take effect immediately across open panes.
 - **Applies on restart:** Graphics (`Renderer`, GPU preference/backend/pin,

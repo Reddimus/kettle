@@ -237,7 +237,8 @@ never the original path. `media::external` checks the viewer before copying
 and starts it under the store's lock once the copy is still Kettle's and exit
 has not begun:
 
-- **Images** go to root-owned `/usr/bin/loupe`, else `/usr/bin/eog`, on Linux.
+- **Images** go to Preview on macOS (checked against Apple's signature
+  requirement), or root-owned `/usr/bin/loupe`, else `/usr/bin/eog`, on Linux.
   `media::external::loupe` resolves Loupe's unique session-bus name and checks
   its UID, process and held executable before sending the private PNG URI to
   that connection, so a bus alias cannot redirect it.

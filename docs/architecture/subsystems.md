@@ -267,7 +267,7 @@ flowchart TD
     A --> B["LuaEngine"]
     B -->|registers| C["kettle.on / notify / set_theme<br/>send_text / exec_action<br/>add_url_handler / add_menu_item"]
     B --> D["App.lua_engine"]
-    D -->|fire_event| E["Startup · Bell · TabAdd · TabClose ·<br/>Output(bytes) ·<br/>PaneFocus(prev?, cur) ·<br/>TitleChanged(pane, str) ·<br/>UrlClicked(uri)"]
+    D -->|fire_event| E["Startup · Bell · TabAdd · TabClose ·<br/>PaneClose · Output(bytes) ·<br/>PaneFocus(prev?, cur) ·<br/>TitleChanged(pane, str) ·<br/>UrlClicked(uri)"]
     D --> F["LuaCommand queue"]
     F -->|drain| G["App dispatch:<br/>SendText · ExecAction ·<br/>Notify · SetTheme"]
 ```
@@ -306,12 +306,18 @@ reference.
 ```mermaid
 stateDiagram-v2
     accTitle: Settings overlay states
-    accDescr: Settings opens to browsing, edits a value or records a key chord, saves each change to the config file, and closes with Esc.
+    accDescr: Settings opens to browsing, steps or toggles a value, edits numbers or text inline, opens the background file picker or records a key chord, saves each change to the config file, and closes with Esc.
     [*] --> Closed
     Closed --> Browsing: Ctrl+, / right-click ▸ Settings…
     Browsing --> Browsing: ↑/↓ select field · Tab/⇧Tab switch category
     Browsing --> EditValue: ←/→ step · Space/Enter toggle-or-cycle
     EditValue --> Browsing: persist_pref(key,value) → reload_config()
+    Browsing --> InlineEdit: click / Space/Enter / 0–9 on number or text
+    InlineEdit --> Browsing: Esc cancels · Reset discards draft and resets
+    InlineEdit --> EditValue: Enter or click away commits
+    Browsing --> FilePicker: click / Space/Enter on background image
+    FilePicker --> Browsing: cancel
+    FilePicker --> EditValue: path chosen
     Browsing --> Capturing: Space/Enter on a Keybind row
     Capturing --> Browsing: Esc cancels
     Capturing --> Browsing: chord → keybinds.insert + append_keybind()
