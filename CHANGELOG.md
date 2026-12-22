@@ -12,7 +12,7 @@ condensed to user-visible changes; for the full original notes, run
 ### Changed
 
 - Updated `windows` and `windows-sys` to `0.101.0` across Windows crates and
-  `fuzz/Cargo.lock`, deduplicating `windows-sys` alongside `zip 9.10.0`.
+  `fuzz/Cargo.lock`, aligning direct `windows-sys` usage with `zip 9.10.0`.
 - Updated `tracing` (`0.1.45`), `tracing-subscriber` (`0.3.24`), `tar`
   (`0.4.47`), `zip` (`9.10.0`), and `swash` (`0.2.11`).
 
