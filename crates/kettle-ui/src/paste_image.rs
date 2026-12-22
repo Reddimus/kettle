@@ -2074,7 +2074,7 @@ fn discard_private_file(file: File, path: &Path) {
         FILE_DISPOSITION_INFO, FileDispositionInfo, SetFileInformationByHandle,
     };
 
-    let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
+    let disposition = FILE_DISPOSITION_INFO { DeleteFile: 1 };
     // The private creator requested DELETE on this exact handle. Marking that
     // kernel object is both race-free and compatible with its intentionally
     // restrictive share mode.
@@ -2688,7 +2688,7 @@ fn remove_session_directory(directory: SessionDirectory) -> io::Result<()> {
             "pasted-image session changed while acquiring delete access",
         ));
     }
-    let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
+    let disposition = FILE_DISPOSITION_INFO { DeleteFile: 1 };
     // SAFETY: `deletion` has DELETE access and the buffer exactly matches the
     // requested information class.
     unsafe {
