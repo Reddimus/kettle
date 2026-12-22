@@ -7,6 +7,21 @@ condensed to user-visible changes; for the full original notes, run
 
 ## [Unreleased]
 
+## [6.2.1] — 2026-12-22
+
+### Changed
+
+- Updated `windows` and `windows-sys` to `0.101.0` across Windows crates and
+  `fuzz/Cargo.lock`, deduplicating `windows-sys` alongside `zip 9.10.0`.
+- Updated `tracing` (`0.1.45`), `tracing-subscriber` (`0.3.24`), `tar`
+  (`0.4.47`), `zip` (`9.10.0`), and `swash` (`0.2.11`).
+
+### Fixed
+
+- Avoided a Windows PowerShell 5.1 `Start-Process` fast-exit race in
+  `scripts/check-windows-installer.ps1` by running child checks directly
+  through `System.Diagnostics.Process`.
+
 ## [6.2.0] — 2026-12-19
 
 ### Added
