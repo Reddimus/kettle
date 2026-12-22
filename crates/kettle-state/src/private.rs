@@ -4820,7 +4820,7 @@ mod windows {
     }
 
     pub(super) fn mark_for_deletion(handle: HANDLE) -> io::Result<()> {
-        let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
+        let disposition = FILE_DISPOSITION_INFO { DeleteFile: 1 };
         // SAFETY: `handle` has DELETE access and the buffer matches
         // FileDispositionInfo.
         if unsafe {
@@ -5624,7 +5624,7 @@ mod windows {
                 (*info).Anonymous.Flags =
                     FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS;
             } else {
-                (*info).Anonymous.ReplaceIfExists = false;
+                (*info).Anonymous.ReplaceIfExists = 0;
             }
             (*info).RootDirectory = std::ptr::null_mut();
             (*info).FileNameLength = u32::try_from(name_bytes).map_err(|_| {

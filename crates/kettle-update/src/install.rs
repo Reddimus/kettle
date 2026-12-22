@@ -4786,7 +4786,7 @@ fn mark_windows_handle_for_deletion(file: &File) -> Result<(), UpdateError> {
         FILE_DISPOSITION_INFO, FileDispositionInfo, SetFileInformationByHandle,
     };
 
-    let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
+    let disposition = FILE_DISPOSITION_INFO { DeleteFile: 1 };
     // SAFETY: the held handle was opened with DELETE and `disposition` exactly
     // matches the FileDispositionInfo contract.
     if unsafe {
@@ -4837,7 +4837,7 @@ fn rename_windows_held_file(
     // SAFETY: `storage` is aligned, zeroed, and sized for the fixed header plus
     // every UTF-16 unit. Both handles remain owned for the call.
     unsafe {
-        (*info).Anonymous.ReplaceIfExists = false;
+        (*info).Anonymous.ReplaceIfExists = 0;
         (*info).RootDirectory = std::ptr::null_mut();
         (*info).FileNameLength = u32::try_from(name_bytes)
             .map_err(|_| UpdateError::Transaction("rename destination is too long".into()))?;

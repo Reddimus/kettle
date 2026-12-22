@@ -653,7 +653,7 @@ mod windows_impl {
         FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR, FOS_PATHMUSTEXIST, FileOpenDialog,
         IFileOpenDialog, IShellItem, SHCreateItemFromParsingName, SIGDN_FILESYSPATH,
     };
-    use windows::core::{HRESULT, PCWSTR};
+    use windows::core::PCWSTR;
     use winit::event_loop::EventLoopProxy;
     use winit::raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
     use winit::window::Window;
@@ -748,7 +748,7 @@ mod windows_impl {
             let owner = (hwnd_raw != 0).then_some(HWND(hwnd_raw as *mut _));
             match dialog.Show(owner) {
                 Ok(()) => {}
-                Err(e) if e.code() == HRESULT::from_win32(ERROR_CANCELLED.0) => {
+                Err(e) if e.code() == ERROR_CANCELLED.to_hresult() => {
                     return FilePickerResult::Cancelled;
                 }
                 Err(_) => return FilePickerResult::Unavailable,
