@@ -68,6 +68,43 @@ function Assert-PathEqual {
     }
 }
 
+function Invoke-ChildProcess {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string] $FilePath,
+        [string] $Arguments = '',
+        [switch] $CaptureStdOut
+    )
+
+    # PowerShell 5.1 Start-Process -NoNewWindow -PassThru -Wait races
+    # fast-exiting children and throws InvalidOperationException.
+    $startInfo = New-Object System.Diagnostics.ProcessStartInfo
+    $startInfo.FileName = $FilePath
+    $startInfo.Arguments = $Arguments
+    $startInfo.UseShellExecute = $false
+    $startInfo.CreateNoWindow = $true
+    if ($CaptureStdOut) {
+        $startInfo.RedirectStandardOutput = $true
+    }
+    $process = [System.Diagnostics.Process]::Start($startInfo)
+    try {
+        $pidValue = $process.Id
+        $stdout = if ($CaptureStdOut) {
+            $process.StandardOutput.ReadToEnd()
+        } else {
+            $null
+        }
+        $process.WaitForExit()
+        [PSCustomObject]@{
+            Id = $pidValue
+            ExitCode = $process.ExitCode
+            StdOut = $stdout
+        }
+    } finally {
+        $process.Dispose()
+    }
+}
+
 function Assert-KettleProtectedAcl {
     param(
         [Parameter(Mandatory = $true)]
@@ -623,10 +660,10 @@ Write-Output 'windows-installer check: permanent ACL migration OK'
 # Rust atomic writes use a distinct PID-bearing staging grammar. Remove only
 # exact leaves whose owner process is provably dead; retain live or linked
 # lookalikes and fail before managed payload mutation.
-$deadProcess = Start-Process -FilePath (Join-Path ([Environment]::SystemDirectory) 'cmd.exe') `
-    -ArgumentList @('/d', '/c', 'exit', '0') -NoNewWindow -PassThru -Wait
+$deadProcess = Invoke-ChildProcess `
+    -FilePath (Join-Path ([Environment]::SystemDirectory) 'cmd.exe') `
+    -Arguments '/d /c exit 0'
 $deadProcessId = $deadProcess.Id
-$deadProcess.Dispose()
 $deadRustTemp = Join-Path $prefix (
     ".README.md.tmp.$deadProcessId.1.0"
 )
@@ -917,12 +954,11 @@ if (-not $broadRejected) {
 Assert-PathPresent $redirectSentinel 'broad-target sentinel'
 
 function Get-InstalledVersion([string] $Directory) {
-    $output = Join-Path $tempRoot 'kettle-windows-install-version.txt'
-    $process = Start-Process -FilePath (Join-Path $Directory 'kettle.exe') `
-        -ArgumentList '--version' -NoNewWindow -Wait -PassThru `
-        -RedirectStandardOutput $output
+    $process = Invoke-ChildProcess `
+        -FilePath (Join-Path $Directory 'kettle.exe') `
+        -Arguments '--version' -CaptureStdOut
     Assert-Equal $process.ExitCode 0 'installed version exit code'
-    [IO.File]::ReadAllText($output).Trim()
+    $process.StdOut.Trim()
 }
 
 $version = Get-InstalledVersion $prefix
@@ -1726,13 +1762,13 @@ try {
         [void][System.IO.Directory]::CreateDirectory($hardKillRoot)
         $env:KETTLE_INSTALLER_HARD_KILL_PHASE = $hardKillPhase
         try {
-            $hardKillChild = Start-Process -FilePath $hardKillShell `
-                -ArgumentList @(
-                    '-NoLogo', '-NoProfile', '-NonInteractive',
-                    '-File', "`"$zipInstaller`"",
-                    '-Prefix', "`"$hardKillPrefix`"",
-                    '-IntegrationTestRoot', "`"$hardKillRoot`""
-                ) -NoNewWindow -PassThru -Wait
+            $hardKillChild = Invoke-ChildProcess -FilePath $hardKillShell `
+                -Arguments (
+                    '-NoLogo -NoProfile -NonInteractive ' +
+                    "-File `"$zipInstaller`" " +
+                    "-Prefix `"$hardKillPrefix`" " +
+                    "-IntegrationTestRoot `"$hardKillRoot`""
+                )
         } finally {
             Remove-Item Env:\KETTLE_INSTALLER_HARD_KILL_PHASE `
                 -ErrorAction SilentlyContinue
@@ -1743,7 +1779,6 @@ try {
                 "$($hardKillChild.ExitCode), expected 197"
             )
         }
-        $hardKillChild.Dispose()
         if ($hardKillPhase -cne 'after-package-commit') {
             Assert-PathPresent ($hardKillPrefix + '.install-transaction') `
                 "hard-kill transaction $hardKillPhase"
@@ -1865,13 +1900,13 @@ try {
             [System.IO.File]::ReadAllBytes($upgradeOwnership)
         $env:KETTLE_INSTALLER_HARD_KILL_PHASE = $upgradeKillPhase
         try {
-            $upgradeKillChild = Start-Process -FilePath $hardKillShell `
-                -ArgumentList @(
-                    '-NoLogo', '-NoProfile', '-NonInteractive',
-                    '-File', "`"$zipInstaller`"",
-                    '-Prefix', "`"$upgradeKillPrefix`"",
-                    '-IntegrationTestRoot', "`"$upgradeKillRoot`""
-                ) -NoNewWindow -PassThru -Wait
+            $upgradeKillChild = Invoke-ChildProcess -FilePath $hardKillShell `
+                -Arguments (
+                    '-NoLogo -NoProfile -NonInteractive ' +
+                    "-File `"$zipInstaller`" " +
+                    "-Prefix `"$upgradeKillPrefix`" " +
+                    "-IntegrationTestRoot `"$upgradeKillRoot`""
+                )
         } finally {
             Remove-Item Env:\KETTLE_INSTALLER_HARD_KILL_PHASE `
                 -ErrorAction SilentlyContinue
@@ -1882,7 +1917,6 @@ try {
                 "$($upgradeKillChild.ExitCode), expected 197"
             )
         }
-        $upgradeKillChild.Dispose()
         $publishedOwnership =
             [System.IO.File]::ReadAllBytes($upgradeOwnership)
         $ownershipChanged = (
@@ -1952,16 +1986,16 @@ try {
     }
     $env:KETTLE_INSTALLER_HARD_KILL_PHASE = 'uninstall-ownership'
     try {
-        $child = Start-Process -FilePath $hardKillShell -ArgumentList @(
-            '-NoLogo', '-NoProfile', '-NonInteractive',
-            '-File', "`"$savedHelper`"", '-Uninstall',
-            '-IntegrationTestRoot', "`"$upgradeKillRoot`""
-        ) -NoNewWindow -PassThru -Wait
+        $child = Invoke-ChildProcess -FilePath $hardKillShell `
+            -Arguments (
+                '-NoLogo -NoProfile -NonInteractive ' +
+                "-File `"$savedHelper`" -Uninstall " +
+                "-IntegrationTestRoot `"$upgradeKillRoot`""
+            )
     } finally {
         Remove-Item Env:\KETTLE_INSTALLER_HARD_KILL_PHASE -ErrorAction SilentlyContinue
     }
     Assert-Equal $child.ExitCode '197' 'interrupted uninstall'
-    $child.Dispose()
     Assert-PathAbsent $savedHelper 'interrupted uninstall helper'
     Assert-PathAbsent (Join-Path $upgradeKillPrefix '.kettle-install-prefix') 'moved prefix marker'
     Assert-PathAbsent $upgradeOwnership 'moved ownership marker'
