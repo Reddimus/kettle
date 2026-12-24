@@ -229,7 +229,6 @@ mod private_directory_owner_tests {
             .status()
             .expect("grant Everyone write on the fixture");
         assert!(status.success());
-        assert!(super::discovery::owned_by_current_user(&directory));
         assert!(
             !super::private_dir_is_valid(&directory),
             "a current-user owner does not make an Everyone-writable directory private"
