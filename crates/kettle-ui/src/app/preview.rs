@@ -16,6 +16,22 @@ pub(super) fn pane_preview_holds_keyboard(
         .is_some_and(|window| window.preview_focus.is_some())
 }
 
+pub(super) fn sync_preview_theater(ws: &mut WindowState, pane: u64) {
+    if !preview_item(ws, pane)
+        .is_some_and(|item| item.kind.media() == Some(kettle_media::MediaKind::Video))
+        && let Some(open) = ws.preview_overlay.as_mut().filter(|open| open.pane == pane)
+    {
+        open.theater = false;
+    }
+}
+
+pub(super) fn missing_viewer_control(ws: &mut WindowState, key: &Key) -> bool {
+    if let Some(open) = &mut ws.preview_overlay {
+        open.control = None;
+    }
+    key != &Key::Named(NamedKey::Space)
+}
+
 impl App {
     /// Note the card a primary press at the pointer would take, for the hand
     /// cursor and the hover outline: one settled under it, with no Shift,
@@ -102,6 +118,10 @@ impl App {
             }
         };
         let had_panel = ws.preview_panels.insert(pane, panel).is_some();
+        sync_preview_theater(ws, pane);
+        if ws.lane_previews.contains_key(&pane) && current_lane_preview(ws, pane).is_none() {
+            self.end_lane_preview(ws, pane);
+        }
         let resized = if overlay {
             if ws.preview_overlay.is_none() {
                 ws.install_preview_overlay(crate::media::Overlay {
@@ -275,11 +295,7 @@ impl App {
     /// Start `pane`'s silent preview, or stop the one that is made or plays:
     /// the lane's button, key and action.
     pub(super) fn toggle_lane_preview(&mut self, ws: &mut WindowState, pane: u64) {
-        if ws
-            .lane_previews
-            .get(&pane)
-            .is_some_and(crate::media::LanePreview::active)
-        {
+        if active_lane_preview(ws, pane) {
             if let Some(preview) = ws.lane_previews.get_mut(&pane)
                 && !preview.stop()
             {
@@ -468,11 +484,7 @@ impl App {
     /// `video_play`: stop a silent preview that plays, else play or pause
     /// the video itself, opening it where it stands when it has no session.
     pub(super) fn toggle_lane_play(&mut self, ws: &mut WindowState, pane: u64) {
-        if preview_item(ws, pane).is_some_and(|item| item.animated)
-            || ws
-                .lane_previews
-                .get(&pane)
-                .is_some_and(crate::media::LanePreview::active)
+        if preview_item(ws, pane).is_some_and(|item| item.animated) || active_lane_preview(ws, pane)
         {
             return self.toggle_lane_preview(ws, pane);
         }
@@ -2258,8 +2270,8 @@ impl App {
                     self.toggle_lane_play(ws, open.pane);
                 } else if let Some(hit) = hit {
                     self.act_on_preview(ws, open.pane, hit);
-                } else if open.control.is_none() && key == &Key::Named(NamedKey::Space) {
-                    return false;
+                } else {
+                    return missing_viewer_control(ws, key);
                 }
             }
         }

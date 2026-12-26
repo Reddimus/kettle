@@ -671,6 +671,7 @@ fn a_preview_reply_must_still_own_its_ticket_and_displayed_item() {
     };
     assert!(super::preview_pending(&ws, &render, 7));
     assert!(!super::preview_pending(&ws, &render, 6));
+    assert!(super::active_lane_preview(&ws, pane));
     ws.mux
         .panes
         .get_mut(&pane)
@@ -680,6 +681,7 @@ fn a_preview_reply_must_still_own_its_ticket_and_displayed_item() {
         .unwrap()
         .generation = 1;
     assert!(!super::preview_pending(&ws, &render, 7));
+    assert!(!super::active_lane_preview(&ws, pane));
     ws.mux
         .panes
         .get_mut(&pane)
@@ -690,6 +692,7 @@ fn a_preview_reply_must_still_own_its_ticket_and_displayed_item() {
         .generation = 0;
     ws.preview_panels.get_mut(&pane).unwrap().item = 5;
     assert!(!super::preview_pending(&ws, &render, 7));
+    assert!(!super::active_lane_preview(&ws, pane));
 }
 
 /// A lane offers a silent preview only for a video with a length, shown
@@ -861,6 +864,11 @@ fn the_silent_preview_is_wired() {
     assert!(finish.contains(
         ".is_some_and(|preview| preview.overdue(now)) { return fail(self, ws, LaneNotice::PreviewTimedOut); }"
     ));
+    assert!(
+        body("show_media_item").contains(
+            "current_lane_preview(ws, pane).is_none() { self.end_lane_preview(ws, pane); }"
+        )
+    );
     assert!(body("close_preview").contains("self.end_lane_preview(ws, pane);"));
     assert!(flat.contains(
         "self.lua_driving = true; self.handle_action(ws, action, event_loop); self.lua_driving = false;"
@@ -2982,4 +2990,50 @@ fn hovered_lane_picture_allows_centered_viewer_and_blocks_other_modals() {
     assert!(!super::non_search_modal(&ws));
     ws.palette_input = Some((Default::default(), 0));
     assert!(super::non_search_modal(&ws));
+}
+
+#[test]
+fn switching_preview_to_an_image_exits_theater() {
+    let (mux, panes) = super::tests::title_test_tab_mux(1);
+    let pane = panes[0];
+    let mut ws = super::WindowState::new(1, mux);
+    ws.install_preview_overlay(crate::media::Overlay {
+        pane,
+        origin: None,
+        control: None,
+        theater: true,
+        fullscreen: false,
+    });
+    for (id, kind, theater) in [
+        (1, kettle_media::MediaKind::Video, true),
+        (2, kettle_media::MediaKind::Raster, false),
+    ] {
+        ws.mux.panes.get_mut(&pane).unwrap().media_shelf.publish(
+            item(id, kind, b"clip"),
+            None,
+            &[],
+        );
+        ws.preview_panels
+            .insert(pane, crate::window_state::PreviewPanel::new(id));
+        super::preview::sync_preview_theater(&mut ws, pane);
+        assert_eq!(ws.preview_overlay.unwrap().theater, theater);
+    }
+}
+
+#[test]
+fn stale_viewer_control_releases_space_to_playback() {
+    use winit::keyboard::{Key, NamedKey};
+    let mut ws = super::WindowState::new(1, crate::mux::Mux::new());
+    ws.install_preview_overlay(crate::media::Overlay {
+        pane: 1,
+        origin: None,
+        control: Some(19),
+        theater: false,
+        fullscreen: false,
+    });
+    assert!(!super::preview::missing_viewer_control(
+        &mut ws,
+        &Key::Named(NamedKey::Space)
+    ));
+    assert_eq!(ws.preview_overlay.unwrap().control, None);
 }

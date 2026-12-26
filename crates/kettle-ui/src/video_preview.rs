@@ -515,9 +515,9 @@ impl VideoPreviewer {
 
 #[cfg(unix)]
 fn block_sigpipe_on_current_thread() -> bool {
-    let mut signals = std::mem::MaybeUninit::<libc::sigset_t>::uninit();
-    // SAFETY: `signals` is initialized by sigemptyset before it is read, then
-    // passed only to pthread_sigmask for this worker thread.
+    let mut signals = std::mem::MaybeUninit::<libc::sigset_t>::zeroed();
+    // SAFETY: glibc may initialize only the kernel-sized prefix of sigset_t.
+    // Zeroing the whole set keeps the remaining words initialized too.
     unsafe {
         if libc::sigemptyset(signals.as_mut_ptr()) != 0 {
             return false;
@@ -2447,7 +2447,7 @@ mod tests {
         std::thread::spawn(|| {
             assert!(block_sigpipe_on_current_thread());
 
-            let mut current = std::mem::MaybeUninit::<libc::sigset_t>::uninit();
+            let mut current = std::mem::MaybeUninit::<libc::sigset_t>::zeroed();
             // SAFETY: a null set queries the current thread mask into `current`.
             let queried = unsafe {
                 libc::pthread_sigmask(
@@ -2458,8 +2458,8 @@ mod tests {
             };
             assert_eq!(queried, 0);
             assert_eq!(
-                // SAFETY: pthread_sigmask initialized current on success; SIGPIPE is a valid
-                // signal.
+                // SAFETY: the query succeeded and zeroing initialized any words
+                // beyond the kernel-sized prefix written by glibc.
                 unsafe { libc::sigismember(&current.assume_init(), libc::SIGPIPE) },
                 1
             );

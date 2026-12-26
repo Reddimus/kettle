@@ -29,6 +29,7 @@ fn field(kind: ModalKind) -> WindowState {
             ws.settings_nav = Some(crate::settings::SettingsNav::default());
             ws.settings_text_edit = Some(crate::settings::SettingsTextEdit {
                 key: "background-image",
+                initial_number: None,
                 buf: editor,
             });
         }

@@ -1169,6 +1169,7 @@ pub(crate) fn value_key_dir(cfg: &Config, field: &Field, key: ValueKey) -> Optio
 #[derive(Debug, Clone)]
 pub struct SettingsTextEdit {
     pub key: &'static str,
+    pub(crate) initial_number: Option<String>,
     pub(crate) buf: crate::text_editor::TextEditor,
 }
 
@@ -2445,6 +2446,13 @@ pub fn number_matches_persisted(cfg: &Config, field: &Field, new_val: &str) -> b
     let FieldKind::Number { suffix, .. } = field.kind else {
         return false;
     };
+    if field.key == "scrollback-bytes" {
+        return new_val
+            .strip_suffix("MB")
+            .and_then(|value| value.parse::<usize>().ok())
+            .and_then(|mb| mb.checked_mul(1_000_000))
+            == Some(cfg.scrollback_bytes);
+    }
     write_number(field.key, read_number(cfg, field.key), suffix) == new_val
         && (field.key != "window-padding-x"
             || (cfg.padding_x - cfg.padding_y).abs() <= f32::EPSILON)
@@ -4410,6 +4418,11 @@ mod tests {
         );
         assert_eq!(next_value(&cfg, &bytes, -1), "3990MB");
         assert_eq!(next_value(&cfg, &bytes, 1), "4010MB");
+        cfg.scrollback_bytes = 500_000;
+        assert!(!number_step_at_bound(&cfg, &bytes).0);
+        assert_eq!(next_value(&cfg, &bytes, -1), "0MB");
+        cfg.scrollback_bytes = 0;
+        assert!(number_step_at_bound(&cfg, &bytes).0);
 
         cfg.update_check_interval_hours = 8_760;
         let updates = number(

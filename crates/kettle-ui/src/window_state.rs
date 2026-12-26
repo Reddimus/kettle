@@ -1396,6 +1396,7 @@ pub(crate) struct WindowState {
     /// reader thread + channels), so a tab can move between windows by
     /// moving its panes between Muxes — the PTYs never notice.
     pub(crate) mux: Mux,
+    pub(crate) generated_group_name: Option<String>,
     /// Scrollback search is OS-window chrome, not terminal/mux state. Keeping
     /// it here prevents one window's modal and editor focus from leaking into
     /// another and lets a tab move without carrying transient UI state.
@@ -1923,10 +1924,8 @@ pub(crate) struct WindowState {
     /// geometry may already reflect the desired layout, while CSI 14t continues
     /// to expose the last geometry actually accepted by the PTY.
     pub(crate) pty_resize_retry: PtyResizeRetryState,
-    /// Live CPU-owned renderer state retained while a process-wide GPU-device
-    /// recovery rebuilds every surface. This outlives failed adapter attempts,
-    /// so runtime font zoom, cell scaling, per-window accent, and a queued
-    /// screenshot completion cannot be reset or lost between retries.
+    /// Runtime zoom, cell scale and any queued screenshot survive failed
+    /// device rebuilds and DX12 surface replacements without a live renderer.
     pub(crate) renderer_recovery: Option<kettle_render::RendererRecoveryState>,
     /// A configured size accepted while no renderer could receive the reload.
     pub(crate) renderer_recovery_font_size: Option<f32>,
@@ -2289,6 +2288,7 @@ impl WindowState {
             taskbar: crate::taskbar::Taskbar::new(),
             attention_active: false,
             mux,
+            generated_group_name: None,
             search: SearchState::default(),
             search_queries: std::collections::HashMap::new(),
             search_lane_pushed: std::collections::HashMap::new(),

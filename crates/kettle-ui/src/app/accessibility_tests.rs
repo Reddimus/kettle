@@ -978,10 +978,7 @@ fn modal_text_actions_reach_the_open_editor() {
 #[test]
 fn settings_inline_edit_exposes_text_caret_and_actions() {
     let mut ws = WindowState::new(1, Mux::new());
-    ws.settings_text_edit = Some(crate::settings::SettingsTextEdit {
-        key: "background-image",
-        buf: "/tmp/image.png".into(),
-    });
+    ws.settings_text_edit = super::begin_settings_text_edit("background-image", "/tmp/image.png");
     let overlay = kettle_render::Overlay {
         settings: Some(kettle_render::SettingsOverlay {
             search_query: String::new(), search_focused: false, search_placeholder: String::new(), no_matches: String::new(),
@@ -4564,5 +4561,28 @@ fn settings_categories_expose_tablist_and_dispatch_click_focus() {
             assert_eq!(nav.category, index);
             assert!(!nav.search_focused);
         }
+    }
+}
+
+#[test]
+fn stale_viewer_focus_after_pane_close_falls_back_to_the_root() {
+    use accesskit_consumer::{TreeChangeHandler, NodeRef, Tree};
+    struct Changes;
+    impl TreeChangeHandler for Changes {
+        fn node_added(&mut self, _: &NodeRef) {}
+        fn node_updated(&mut self, _: &NodeRef, _: &NodeRef) {}
+        fn focus_moved(&mut self, _: Option<&NodeRef>, _: Option<&NodeRef>) {}
+        fn node_removed(&mut self, _: &NodeRef) {}
+    }
+    let mut ws = WindowState::new(1, Mux::new());
+    ws.install_preview_overlay(crate::media::Overlay {
+        pane: 7, origin: None, control: Some(1), theater: false, fullscreen: false,
+    });
+    let initial = App::initial_accessibility_tree(&EN_TEXT);
+    let mut tree = Tree::new(initial.clone(), true);
+    for toast in [None, Some(accesskit::NodeId(404))] {
+        let update = App::finish_accessibility_tree(&ws, initial.nodes.clone(), toast);
+        tree.update_and_process_changes(update, &mut Changes);
+        assert_eq!(tree.state().focus().unwrap().id(), tree.state().root().id());
     }
 }

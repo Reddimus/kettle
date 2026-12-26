@@ -387,3 +387,17 @@ fn generated_tab_groups_are_unique_and_follow_reordered_tabs() {
     let neighbor = super::generated_tab_group_name(&mut first.tabs[0], &populated);
     assert_ne!(neighbor, name);
 }
+
+#[test]
+fn window_group_toggle_avoids_a_group_in_another_window() {
+    let (mut other, panes) = title_test_tab_mux(1);
+    other.panes.get_mut(&panes[0]).unwrap().group_name = Some("Window group 1".into());
+    let windows = [(2, WindowState::new(2, other))].into();
+    let mut ws = WindowState::new(1, title_test_tab_mux(2).0);
+    super::toggle_group(&mut ws, &windows, false);
+    let name = ws.mux.panes.values().next().unwrap().group_name.as_deref().unwrap();
+    assert_ne!(name, "Window group 1");
+    assert!(ws.mux.panes.values().all(|p| p.group_name.as_deref() == Some(name)));
+    super::toggle_group(&mut ws, &windows, false);
+    assert!(ws.mux.panes.values().all(|p| p.group_name.is_none()));
+}

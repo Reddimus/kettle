@@ -1695,10 +1695,7 @@ fn settings_hover_shows_only_where_a_click_acts() {
     ws.settings_nav.as_mut().unwrap().capturing = true;
     assert!(!settings_hover_shows(&ws), "a capture swallows clicks");
     ws.settings_nav.as_mut().unwrap().capturing = false;
-    ws.settings_text_edit = Some(crate::settings::SettingsTextEdit {
-        key: "background-image",
-        buf: "".into(),
-    });
+    ws.settings_text_edit = super::begin_settings_text_edit("background-image", "");
     assert!(!settings_hover_shows(&ws), "an inline edit swallows clicks");
     ws.settings_text_edit = None;
     ws.confirm_dialog = Some(ConfirmDialogState {
@@ -2634,17 +2631,33 @@ fn number_edit_selects_initial_value_or_seeds_typed_digit_and_commits_outside() 
     assert_eq!(typed.buf.text(), "7");
     assert_eq!(typed.buf.selection(), None);
     assert_eq!(
-        super::classify_number_edit(&cfg, opacity, "86"),
+        super::classify_number_edit(&cfg, opacity, &activated),
         Some(super::NumberEditCommit::Unchanged)
     );
+    let mut changed = activated.clone();
+    changed.buf = "nope".into();
     assert_eq!(
-        super::classify_number_edit(&cfg, opacity, "nope"),
+        super::classify_number_edit(&cfg, opacity, &changed),
         Some(super::NumberEditCommit::Invalid)
     );
+    changed.buf = "1".into();
     assert_eq!(
-        super::classify_number_edit(&cfg, opacity, "1"),
+        super::classify_number_edit(&cfg, opacity, &changed),
         Some(super::NumberEditCommit::Save("background-opacity", "1.00".into()))
     );
+    let reloaded = kettle_config::Config { background_opacity: 0.65, ..cfg };
+    assert_eq!(
+        super::classify_number_edit(&reloaded, opacity, &activated),
+        Some(super::NumberEditCommit::Unchanged)
+    );
+    assert!(matches!(
+        super::classify_number_edit(&reloaded, opacity, &typed),
+        Some(super::NumberEditCommit::Save(..))
+    ));
+    for handler in ["try_commit_settings_number_edit", "handle_settings_number_enter"] {
+        assert!(finding_body(include_str!("modals.rs"), handler)
+            .contains("self.settings_number_edit_commit(ws)"));
+    }
     let dismiss = finding_body(include_str!("modals.rs"), "dismiss_modal_outside");
     let before: String = dismiss
         .split_once("dispatch_modal_press")
@@ -2656,4 +2669,15 @@ fn number_edit_selects_initial_value_or_seeds_typed_digit_and_commits_outside() 
     assert!(before.contains(
         "if !inside && kind == ModalKind::SettingsCapture && button == 0 && !self.try_commit_settings_number_edit(ws)"
     ));
+}
+
+#[test]
+fn delayed_background_save_keeps_another_settings_draft() {
+    let mut ws = WindowState::new(1, Mux::new());
+    let mut check = super::BackgroundEdit::default();
+    let generation = check.begin(ws.seq, &None);
+    ws.settings_text_edit = super::begin_settings_text_edit("font-size", "19");
+    assert!(check.finish(ws.seq, generation, &None));
+    super::BackgroundEdit::image_saved(&mut ws);
+    assert_eq!(ws.settings_text_edit.unwrap().buf.text(), "19");
 }

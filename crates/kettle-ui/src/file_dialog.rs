@@ -117,12 +117,12 @@ pub(crate) fn abbreviate_home_path(path: &str, home: Option<&str>) -> String {
     let Some(home) = home.filter(|h| !h.is_empty()) else {
         return path.to_string();
     };
-    let clean_home = home.trim_end_matches(['/', '\\']);
+    let clean_home = home.trim_end_matches(std::path::is_separator);
     if clean_home.is_empty() {
         return path.to_string();
     }
     if let Some(rest) = path.strip_prefix(clean_home)
-        && let Some(stripped) = rest.strip_prefix('/').or_else(|| rest.strip_prefix('\\'))
+        && let Some(stripped) = rest.strip_prefix(std::path::is_separator)
     {
         return format!("~/{stripped}");
     }
@@ -826,6 +826,12 @@ mod tests {
             abbreviate_home_path("/Users/tester2/bg.gif", Some("/Users/tester")),
             "/Users/tester2/bg.gif"
         );
+        #[cfg(unix)]
+        {
+            let path = r"/home/alice\photos/bg.png";
+            assert_eq!(abbreviate_home_path(path, Some("/home/alice")), path);
+        }
+        #[cfg(windows)]
         assert_eq!(
             abbreviate_home_path("C:\\Users\\k\\bg.png", Some("C:\\Users\\k")),
             "~/bg.png"

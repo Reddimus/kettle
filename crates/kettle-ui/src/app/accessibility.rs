@@ -705,28 +705,42 @@ impl App {
             .or(ws
                 .notification_toast_focus
                 .filter(|target| nodes.iter().any(|(id, _)| id == target)))
-            .unwrap_or_else(|| {
+            .or_else(|| {
                 if ws.search.open {
-                    accessibility_search_control_id(ws.search.focused_control)
-                } else if let Some(open) = ws.preview_overlay {
-                    open.control
-                        .and_then(|control| accessibility_lane_id(open.pane, control))
-                        .filter(|id| {
-                            nodes
-                                .iter()
-                                .any(|(at, node)| at == id && !node.is_disabled())
-                        })
-                        .or_else(|| accessibility_lane_id(open.pane, 0))
-                        .unwrap_or(ACCESSIBILITY_ROOT_ID)
+                    Some(accessibility_search_control_id(ws.search.focused_control))
+                } else if ws.preview_overlay.is_some() {
+                    None
                 } else {
                     ws.card_focus
                         .map(accessibility_card_id)
                         .into_iter()
                         .chain(focused.map(accessibility_pane_id))
                         .find(|id| nodes.iter().any(|(candidate, _)| candidate == id))
-                        .unwrap_or(ACCESSIBILITY_ROOT_ID)
                 }
             });
+        Self::finish_accessibility_tree(ws, nodes, focus)
+    }
+
+    pub(super) fn finish_accessibility_tree(
+        ws: &WindowState,
+        nodes: Vec<(NodeId, Node)>,
+        focus: Option<NodeId>,
+    ) -> TreeUpdate {
+        let present = |target: &NodeId| nodes.iter().any(|(id, _)| id == target);
+        let focus = focus
+            .or_else(|| {
+                let open = ws.preview_overlay?;
+                open.control
+                    .and_then(|control| accessibility_lane_id(open.pane, control))
+                    .filter(|id| {
+                        nodes
+                            .iter()
+                            .any(|(at, node)| at == id && !node.is_disabled())
+                    })
+                    .or_else(|| accessibility_lane_id(open.pane, 0).filter(present))
+            })
+            .filter(present)
+            .unwrap_or(ACCESSIBILITY_ROOT_ID);
         TreeUpdate {
             nodes,
             tree: None,

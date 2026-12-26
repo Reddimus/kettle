@@ -3623,56 +3623,6 @@ impl App {
     }
 }
 
-#[cfg(test)]
-mod screen_page_tests {
-    use super::*;
-
-    #[test]
-    fn command_terminators_submit_one_carriage_return() {
-        for command in [
-            "echo hello",
-            "echo hello\r",
-            "echo hello\n",
-            "echo hello\r\n",
-        ] {
-            assert_eq!(command_submission(command), "echo hello\r", "{command:?}");
-        }
-        assert_eq!(command_submission("first\nsecond\n"), "first\nsecond\r");
-    }
-
-    fn default_page() -> kettle_ctl::protocol::PageRequest {
-        kettle_ctl::protocol::PageRequest::from_params(&serde_json::json!({})).unwrap()
-    }
-
-    /// A `wait_for` probe sees the whole snapshot. A client page stops at
-    /// `DEFAULT_PAGE_ITEMS` lines or `MAX_CTL_TEXT_PAGE_BYTES`, so text past
-    /// either was never matched.
-    #[test]
-    fn a_wait_for_probe_reads_past_the_first_page() {
-        let many_lines = format!(
-            "{}needle\n",
-            "x\n".repeat(kettle_ctl::protocol::DEFAULT_PAGE_ITEMS)
-        );
-        let many_bytes = format!("{}\nneedle\n", "y".repeat(MAX_CTL_TEXT_PAGE_BYTES));
-        for screen in [many_lines, many_bytes] {
-            let client = screen_page(&screen, &default_page(), false);
-            assert!(!client.text.contains("needle"));
-            assert!(client.end < client.total);
-
-            let probe = screen_page(&screen, &default_page(), true);
-            assert_eq!(probe.text, screen);
-            assert_eq!(probe.end, probe.total);
-        }
-        // And `handle_ctl_request` passes the probe flag through. Split, so
-        // this line does not match itself.
-        let source = include_str!("ctl.rs");
-        assert!(source.contains(concat!(
-            "self.ctl_read_screen(ws, req, ",
-            "request.internal_probe())"
-        )));
-    }
-}
-
 /// `get_state`'s `caller`: whether the caller runs in one of this Kettle's
 /// panes. Verified means the pane's own child process is an ancestor of the
 /// connecting process; the nearest such pane wins. A hint from the caller's
@@ -3955,4 +3905,54 @@ pub(super) fn window_control_geometry(bar: &TabBar) -> serde_json::Value {
             })
             .collect::<Vec<_>>()
     )
+}
+
+#[cfg(test)]
+mod screen_page_tests {
+    use super::*;
+
+    #[test]
+    fn command_terminators_submit_one_carriage_return() {
+        for command in [
+            "echo hello",
+            "echo hello\r",
+            "echo hello\n",
+            "echo hello\r\n",
+        ] {
+            assert_eq!(command_submission(command), "echo hello\r", "{command:?}");
+        }
+        assert_eq!(command_submission("first\nsecond\n"), "first\nsecond\r");
+    }
+
+    fn default_page() -> kettle_ctl::protocol::PageRequest {
+        kettle_ctl::protocol::PageRequest::from_params(&serde_json::json!({})).unwrap()
+    }
+
+    /// A `wait_for` probe sees the whole snapshot. A client page stops at
+    /// `DEFAULT_PAGE_ITEMS` lines or `MAX_CTL_TEXT_PAGE_BYTES`, so text past
+    /// either was never matched.
+    #[test]
+    fn a_wait_for_probe_reads_past_the_first_page() {
+        let many_lines = format!(
+            "{}needle\n",
+            "x\n".repeat(kettle_ctl::protocol::DEFAULT_PAGE_ITEMS)
+        );
+        let many_bytes = format!("{}\nneedle\n", "y".repeat(MAX_CTL_TEXT_PAGE_BYTES));
+        for screen in [many_lines, many_bytes] {
+            let client = screen_page(&screen, &default_page(), false);
+            assert!(!client.text.contains("needle"));
+            assert!(client.end < client.total);
+
+            let probe = screen_page(&screen, &default_page(), true);
+            assert_eq!(probe.text, screen);
+            assert_eq!(probe.end, probe.total);
+        }
+        // And `handle_ctl_request` passes the probe flag through. Split, so
+        // this line does not match itself.
+        let source = include_str!("ctl.rs");
+        assert!(source.contains(concat!(
+            "self.ctl_read_screen(ws, req, ",
+            "request.internal_probe())"
+        )));
+    }
 }
