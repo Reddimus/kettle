@@ -602,6 +602,7 @@ impl PtyFd {
                         libc::SIGQUIT,
                         libc::SIGTERM,
                         libc::SIGALRM,
+                        libc::SIGPIPE,
                     ] {
                         libc::signal(*signo, libc::SIG_DFL);
                     }
@@ -1262,6 +1263,10 @@ mod tests {
             assert!(!hook.contains(forbidden), "pre_exec uses {}", forbidden);
             assert!(!sweep.contains(forbidden), "fd sweep uses {}", forbidden);
         }
+        assert!(
+            hook.contains("libc::SIGPIPE"),
+            "pre_exec must reset SIGPIPE to SIG_DFL"
+        );
     }
 
     fn read_until(
@@ -1360,6 +1365,20 @@ mod tests {
             "dropping the writer executed the partial line; marker_created={marker_created}, output={:?}",
             String::from_utf8_lossy(&after_drop)
         );
+        Ok(())
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn spawned_child_inherits_default_sigpipe() -> anyhow::Result<()> {
+        let (_master, slave) = openpty(PtySize::default())?;
+        let mut command = CommandBuilder::new("/bin/sh");
+        command.args(["-c", "kill -PIPE $$; exit 0"]);
+        let mut child = slave.spawn_command(command)?;
+        drop(slave);
+
+        let status = child.wait()?;
+        assert_eq!(status.signal_number(), Some(libc::SIGPIPE));
         Ok(())
     }
 }

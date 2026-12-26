@@ -44,11 +44,44 @@ mod image_data {
 	use image::ImageEncoder;
 	use std::{convert::TryInto, mem::size_of, ptr::copy_nonoverlapping};
 	use windows_sys::Win32::{
-		Graphics::Gdi::{
-			DeleteObject, BITMAPV5HEADER, BI_BITFIELDS, BI_RGB, HGDIOBJ, LCS_GM_IMAGES,
-		},
+		Graphics::Gdi::{BITMAPV5HEADER, BI_BITFIELDS, BI_RGB, LCS_GM_IMAGES},
 		System::Ole::CF_DIBV5,
 	};
+
+	const MAX_SIDE: u32 = 16_384;
+	const MAX_BYTES: u64 = 256 * 1024 * 1024;
+
+	fn pasted_image_limits() -> image::Limits {
+		let mut limits = image::Limits::default();
+		limits.max_image_width = Some(MAX_SIDE);
+		limits.max_image_height = Some(MAX_SIDE);
+		limits.max_alloc = Some(MAX_BYTES);
+		limits
+	}
+
+	fn map_image_error(error: image::ImageError) -> Error {
+		match error {
+			image::ImageError::Limits(_) => Error::LimitExceeded,
+			_ => Error::ConversionFailure,
+		}
+	}
+
+	fn decode_bounded<D: ImageDecoder>(
+		mut decoder: D,
+		mut limits: image::Limits,
+	) -> Result<ImageData<'static>, Error> {
+		let (width, height) = decoder.dimensions();
+		limits.check_dimensions(width, height).map_err(map_image_error)?;
+		if u64::from(width) * u64::from(height) * 4 > MAX_BYTES {
+			return Err(Error::LimitExceeded);
+		}
+		limits.reserve(decoder.total_bytes()).map_err(map_image_error)?;
+		decoder.set_limits(limits).map_err(map_image_error)?;
+		let bytes =
+			DynamicImage::from_decoder(decoder).map_err(map_image_error)?.into_rgba8().into_raw();
+
+		Ok(ImageData { width: width as usize, height: height as usize, bytes: bytes.into() })
+	}
 
 	pub(super) fn add_cf_dibv5(
 		_open_clipboard: OpenClipboard,
@@ -96,6 +129,7 @@ mod image_data {
 
 		let data_size = header_size + image.bytes.len();
 		let hdata = unsafe { global_alloc(data_size)? };
+		let mut free_guard = GlobalGuard::new(hdata);
 		unsafe {
 			let data_ptr = global_lock(hdata)?;
 			let _unlock = ScopeGuard::new(|| global_unlock_checked(hdata));
@@ -122,9 +156,9 @@ mod image_data {
 		}
 
 		if unsafe { SetClipboardData(CF_DIBV5 as u32, hdata as HANDLE) }.failure() {
-			unsafe { DeleteObject(hdata as HGDIOBJ) };
 			Err(last_error("SetClipboardData failed with error"))
 		} else {
+			free_guard.disarm();
 			Ok(())
 		}
 	}
@@ -151,17 +185,18 @@ mod image_data {
 
 		let data_size = buf.len();
 		let hdata = unsafe { global_alloc(data_size)? };
+		let mut free_guard = GlobalGuard::new(hdata);
 
 		unsafe {
 			let pixels_dst = global_lock(hdata)?;
+			let _unlock = ScopeGuard::new(|| global_unlock_checked(hdata));
 			copy_nonoverlapping::<u8>(buf.as_ptr(), pixels_dst, data_size);
-			global_unlock_checked(hdata);
 		}
 
 		if unsafe { SetClipboardData(format_id, hdata as HANDLE) }.failure() {
-			unsafe { DeleteObject(hdata as HGDIOBJ) };
 			Err(last_error("SetClipboardData failed with error"))
 		} else {
+			free_guard.disarm();
 			Ok(())
 		}
 	}
@@ -205,28 +240,29 @@ mod image_data {
 		}
 		maybe_tweak_header(dibv5);
 
-		let decoder = BmpDecoder::new_without_file_header(std::io::Cursor::new(&*dibv5))
-			.map_err(|_| Error::ConversionFailure)?;
-		let (width, height) = decoder.dimensions();
-		let bytes = DynamicImage::from_decoder(decoder)
-			.map_err(|_| Error::ConversionFailure)?
-			.into_rgba8()
-			.into_raw();
+		let limits = pasted_image_limits();
+		// INFO..V5 headers share the leading (size, width, height) prefix; check
+		// dimensions before `BmpDecoder` rejects sizes > 65,535 as a generic decode error.
+		let dib_size = u32::from_le_bytes(dibv5[0..4].try_into().unwrap());
+		let dib_width = i32::from_le_bytes(dibv5[4..8].try_into().unwrap());
+		let dib_height = i32::from_le_bytes(dibv5[8..12].try_into().unwrap());
+		if matches!(dib_size, 40 | 52 | 56 | 108 | 124) && dib_width >= 0 && dib_height != i32::MIN
+		{
+			limits
+				.check_dimensions(dib_width as u32, dib_height.unsigned_abs())
+				.map_err(map_image_error)?;
+		}
 
-		Ok(ImageData { width: width as usize, height: height as usize, bytes: bytes.into() })
+		let decoder = BmpDecoder::new_without_file_header(std::io::Cursor::new(&*dibv5))
+			.map_err(map_image_error)?;
+		decode_bounded(decoder, limits)
 	}
 
 	pub(super) fn read_png(data: &[u8]) -> Result<ImageData<'static>, Error> {
-		let decoder =
-			PngDecoder::new(std::io::Cursor::new(data)).map_err(|_| Error::ConversionFailure)?;
-		let (width, height) = decoder.dimensions();
-
-		let bytes = DynamicImage::from_decoder(decoder)
-			.map_err(|_| Error::ConversionFailure)?
-			.into_rgba8()
-			.into_raw();
-
-		Ok(ImageData { width: width as usize, height: height as usize, bytes: bytes.into() })
+		let limits = pasted_image_limits();
+		let decoder = PngDecoder::with_limits(std::io::Cursor::new(data), limits.clone())
+			.map_err(map_image_error)?;
+		decode_bounded(decoder, limits)
 	}
 
 	/// Converts the RGBA (u8) pixel data into the bitmap-native ARGB (u32)
@@ -442,6 +478,107 @@ mod image_data {
 			100,
 		];
 		assert_eq!(image.bytes, EXPECTED);
+	}
+
+	#[cfg(test)]
+	fn png_with_header(width: u32, height: u32, depth: u8, colour: u8) -> Vec<u8> {
+		fn chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
+			let mut crc = !0u32;
+			for byte in kind.iter().chain(data) {
+				crc ^= u32::from(*byte);
+				for _ in 0..8 {
+					crc = (crc >> 1) ^ (0xEDB8_8320 & 0u32.wrapping_sub(crc & 1));
+				}
+			}
+			let mut out = (data.len() as u32).to_be_bytes().to_vec();
+			out.extend_from_slice(kind);
+			out.extend_from_slice(data);
+			out.extend_from_slice(&(!crc).to_be_bytes());
+			out
+		}
+
+		let mut header = [width.to_be_bytes(), height.to_be_bytes()].concat();
+		header.extend_from_slice(&[depth, colour, 0, 0, 0]);
+		let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+		png.extend(chunk(b"IHDR", &header));
+		png.extend(chunk(b"IDAT", &[0x78, 0x01]));
+		png
+	}
+
+	#[cfg(test)]
+	fn dibv5_header(width: i32, height: i32, bit_count: u16) -> Vec<u8> {
+		let mut buf = vec![0u8; size_of::<BITMAPV5HEADER>()];
+		buf[0..4].copy_from_slice(&(size_of::<BITMAPV5HEADER>() as u32).to_le_bytes());
+		buf[4..8].copy_from_slice(&width.to_le_bytes());
+		buf[8..12].copy_from_slice(&height.to_le_bytes());
+		buf[12..14].copy_from_slice(&1u16.to_le_bytes());
+		buf[14..16].copy_from_slice(&bit_count.to_le_bytes());
+		buf[16..20].copy_from_slice(&BI_RGB.to_le_bytes());
+		buf
+	}
+
+	#[test]
+	fn read_png_enforces_pasted_image_limits() {
+		let pixels = [1u8, 2, 3, 255, 4, 5, 6, 128];
+		let mut png = Vec::new();
+		PngEncoder::new(&mut png).write_image(&pixels, 2, 1, ExtendedColorType::Rgba8).unwrap();
+		let image = read_png(&png).unwrap();
+		assert_eq!((image.width, image.height), (2, 1));
+		assert_eq!(image.bytes.as_ref(), &pixels);
+		assert!(matches!(read_png(b"not a png"), Err(Error::ConversionFailure)));
+
+		assert!(matches!(read_png(&png_with_header(20_000, 1, 8, 6)), Err(Error::LimitExceeded)));
+		assert!(matches!(read_png(&png_with_header(1, 16_385, 8, 6)), Err(Error::LimitExceeded)));
+		assert!(matches!(
+			read_png(&png_with_header(8_000, 8_000, 16, 6)),
+			Err(Error::LimitExceeded)
+		));
+		assert!(matches!(
+			read_png(&png_with_header(16_000, 16_000, 8, 0)),
+			Err(Error::LimitExceeded)
+		));
+		assert!(matches!(read_png(&png_with_header(8, 8, 8, 6)), Err(Error::ConversionFailure)));
+	}
+
+	#[test]
+	fn read_cf_dibv5_enforces_pasted_image_limits() {
+		for (width, height, bpp) in [
+			(20_000, 1, 24),
+			(100_000, 1, 24),
+			(1, 16_385, 24),
+			(1, -16_385, 24),
+			(9_000, 9_000, 24),
+			(10_000, 10_000, 32),
+		] {
+			let mut raw = dibv5_header(width, height, bpp);
+			assert!(
+				matches!(read_cf_dibv5(&mut raw), Err(Error::LimitExceeded)),
+				"{width}x{height}@{bpp}"
+			);
+		}
+		let mut truncated = dibv5_header(8, 8, 24);
+		assert!(matches!(read_cf_dibv5(&mut truncated), Err(Error::ConversionFailure)));
+	}
+}
+
+struct GlobalGuard(Option<HGLOBAL>);
+
+impl GlobalGuard {
+	fn new(handle: HGLOBAL) -> Self {
+		Self(Some(handle))
+	}
+
+	fn disarm(&mut self) {
+		self.0 = None;
+	}
+}
+
+impl Drop for GlobalGuard {
+	fn drop(&mut self) {
+		if let Some(handle) = self.0.take() {
+			// SAFETY: `handle` came from `GlobalAlloc` and ownership was not transferred.
+			unsafe { GlobalFree(handle) };
+		}
 	}
 }
 
@@ -816,26 +953,28 @@ impl<'clipboard> Set<'clipboard> {
 
 		unsafe {
 			let h_global = global_alloc(data_len)?;
-			let data_ptr = global_lock(h_global)?;
+			let mut free_guard = GlobalGuard::new(h_global);
+			{
+				let data_ptr = global_lock(h_global)?;
+				let _unlock = crate::common::ScopeGuard::new(|| global_unlock_checked(h_global));
 
-			(data_ptr as *mut DROPFILES).write(dropfiles);
+				(data_ptr as *mut DROPFILES).write(dropfiles);
 
-			let mut ptr = data_ptr.add(DROPFILES_HEADER_SIZE) as *mut u16;
+				let mut ptr = data_ptr.add(DROPFILES_HEADER_SIZE) as *mut u16;
 
-			for wide_path in paths {
-				std::ptr::copy_nonoverlapping::<u16>(wide_path.as_ptr(), ptr, wide_path.len());
-				ptr = ptr.add(wide_path.len());
+				for wide_path in paths {
+					std::ptr::copy_nonoverlapping::<u16>(wide_path.as_ptr(), ptr, wide_path.len());
+					ptr = ptr.add(wide_path.len());
+				}
+
+				// Write final null character
+				ptr.write(0);
 			}
-
-			// Write final null character
-			ptr.write(0);
-
-			global_unlock_checked(h_global);
 
 			if SetClipboardData(CF_HDROP.into(), h_global as HANDLE).failure() {
-				GlobalFree(h_global);
 				return Err(last_error("SetClipboardData failed with error"));
 			}
+			free_guard.disarm();
 		}
 
 		add_clipboard_exclusions(
