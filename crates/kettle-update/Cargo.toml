@@ -24,7 +24,6 @@ fuzzing = []
 # boundary for no benefit. Without it base64 enforces #![forbid(unsafe_code)].
 base64 = { version = "0.23", default-features = false, features = ["alloc"] }
 ed25519-dalek = { version = "3", default-features = false, features = ["fast"] }
-flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 fs4 = "1.1"
 hex = "0.4"
 kettle-state.workspace = true
@@ -33,11 +32,13 @@ semver = "1"
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 sha2 = "0.11"
-tar = "0.4"
-tempfile = "3"
 thiserror.workspace = true
 ureq = { version = "3.6.0", default-features = false, features = ["rustls"] }
 zip = { version = "9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+tar = "0.4"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -55,3 +56,6 @@ winresource = "0.1"
 
 [dev-dependencies]
 kettle-test-support.workspace = true
+
+[target.'cfg(windows)'.dev-dependencies]
+tempfile = "3"

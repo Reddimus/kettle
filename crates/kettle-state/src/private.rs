@@ -694,6 +694,10 @@ fn create_private_dirs_impl(directory: &Path) -> io::Result<()> {
             private(parent)?;
         }
         private(directory)?;
+        #[cfg(target_os = "macos")]
+        for created in missing.iter().rev() {
+            repair_private_dir_mode(created)?;
+        }
         return sync_new_entries();
     };
 
@@ -2306,6 +2310,8 @@ pub(crate) mod unix {
                         ),
                     ));
                 }
+                #[cfg(target_os = "macos")]
+                macos_acl::clear_extended_acl(&child)?;
                 sync_directory(parent)?;
             }
             handles.push(child);
@@ -5763,7 +5769,7 @@ mod windows {
             // enough trailing storage for every UTF-16 code unit.
             unsafe {
                 // Ignore-readonly is documented for FILE_RENAME_INFO_EX but
-                // is not yet exposed by windows-sys 0.61.
+                // is not yet exposed by windows-sys 0.101.
                 const FILE_RENAME_FLAG_IGNORE_READONLY_ATTRIBUTE: u32 = 0x40;
                 (*info).Anonymous.Flags = FILE_RENAME_FLAG_REPLACE_IF_EXISTS
                     | FILE_RENAME_FLAG_POSIX_SEMANTICS
@@ -7449,6 +7455,38 @@ mod tests {
             !unix::macos_acl::has_any_extended_acl(&file).unwrap(),
             "a 0600 screenshot with an inherited read ACE is not owner-only"
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn new_private_directories_drop_inherited_acls() {
+        let root = crate::test_tempdir();
+        let parent = root.path();
+        let status = std::process::Command::new("/bin/chmod")
+            .args([
+                "+a",
+                "everyone allow list,search,read,file_inherit,directory_inherit",
+            ])
+            .arg(parent)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let has_acl =
+            |path| unix::macos_acl::has_any_extended_acl(&File::open(path).unwrap()).unwrap();
+        let inherited = parent.join("inherited");
+        std::fs::create_dir(&inherited).unwrap();
+        assert!(has_acl(inherited));
+
+        crate::atomic_replace(
+            &parent.join("files/nested/data"),
+            b"data",
+            crate::AtomicWriteOptions::PRIVATE,
+        )
+        .unwrap();
+        create_private_dirs(&parent.join("dirs/nested")).unwrap();
+        for name in ["files", "files/nested", "dirs", "dirs/nested"] {
+            assert!(!has_acl(parent.join(name)), "{name} inherited an ACL");
+        }
     }
 
     #[cfg(target_os = "macos")]
