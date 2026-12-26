@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 from io import BytesIO
 import hashlib
 import gzip
@@ -704,12 +705,13 @@ fi
         if signed:
             self._write_fake_openssl(verification_succeeds=signature_verifies)
             archive_size = archive.stat().st_size
+            tag = (extra_environment or {}).get("FIXTURE_LATEST_TAG", version)
             document = {
                 "schema": 1,
                 "product": "kettle",
                 "channel": "stable",
-                "version": version[1:],
-                "tag": version,
+                "version": tag[1:],
+                "tag": tag,
                 "published_at": published_at,
                 "assets": [
                     {
@@ -827,6 +829,37 @@ fi
         self.assertIn("predates signed manifests", result.stderr)
         self.assertEqual(len(self.curl_log.read_text(encoding="ascii").splitlines()), 1)
         self.assertFalse((self.root / "prefix").exists())
+
+    def test_latest_requires_a_package_manifest_even_with_a_valid_signature(self):
+        archive = self._archive()
+        tag = "v2.35.0"
+        result = self._run(archive, version=None, signed=True,
+                           extra_environment={"FIXTURE_LATEST_TAG": tag})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("predates package manifests", result.stderr)
+        self.assertEqual(len(self.curl_log.read_text().splitlines()), 1)
+        pinned = self._run(archive, version=tag, signed=True)
+        self.assertEqual(pinned.returncode, 0, pinned.stderr)
+
+    def test_only_latest_requires_a_fresh_signed_manifest(self):
+        archive = self._archive(include_manifest=True)
+        now = datetime.now(timezone.utc)
+        tag = "v2.36.0"
+        stale = (now - timedelta(days=91)).isoformat()
+        future = (now + timedelta(hours=25)).isoformat()
+        fresh = now.isoformat().replace("+00:00", "Z")
+        for timestamp in (stale, future, "2026-02-30T00:00:00Z", fresh):
+            with self.subTest(timestamp=timestamp):
+                result = self._run(archive, version="latest", signed=True, published_at=timestamp,
+                                   extra_environment={"FIXTURE_LATEST_TAG": tag})
+                if timestamp == fresh:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                else:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("published_at", result.stderr)
+                    self.assertFalse((self.root / "prefix").exists())
+        pinned = self._run(archive, version=tag, signed=True, published_at=stale)
+        self.assertEqual(pinned.returncode, 0, pinned.stderr)
 
     def test_a_named_old_release_may_still_take_the_legacy_path(self):
         """Naming an old version explicitly is a human decision, not the

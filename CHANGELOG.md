@@ -7,6 +7,47 @@ condensed to user-visible changes; for the full original notes, run
 
 ## [Unreleased]
 
+### Fixed
+
+- **Rust 1.101 compatibility:** Fixed Clippy `items_after_test_module` and
+  `unnecessary_lazy_evaluations` diagnostics across `kettle-media`,
+  `kettle-core`, `kettle-render`, and `kettle-ui`, removed the redundant
+  `homepage` manifest field, and scoped Linux/Windows-only `kettle-update`
+  dependencies (`tar`, `tempfile`).
+- **Crash, UB, and GPU recovery hardening:** Zero-initialized Linux `sigset_t`
+  masks in `kettle-ui` video preview workers, validated final AccessKit focus
+  nodes so closing a pane hosting the centered viewer falls back to the root
+  instead of aborting, captured initial `wgpu` surface configuration errors and
+  released old DX12 swapchains before rebuilding while preserving recovery
+  state, bounded Windows clipboard PNG/DIB image decoding and fixed `HGLOBAL`
+  release leaks in vendored `arboard`, and bounded OSC color parsing in
+  vendored `vte`.
+- **CLI, exec, shell integration, and platform reliability:** Ignored `SIGPIPE`
+  in `kettle exec`, `kettle mcp`, and GUI mode (while resetting `SIGPIPE` to
+  `SIG_DFL` for child PTYs) so a closed `stderr` pipe cannot bypass teardown,
+  extended macOS `kettle exec` teardown to terminate same-session `setpgid()`
+  descendants, preserved pre-existing Bash `DEBUG` traps and fixed Bash 3.2
+  prompt-time `histappend` quoting in `shell-integration/kettle.bash`, added
+  partial-quota write fallback to Windows ConPTY `PIPE_NOWAIT`, and fixed the
+  dead-PID flake in `scripts/check-windows-installer.ps1`.
+- **Security and trust boundaries:** Enforced HTTPS-only redirects in
+  `kettle-update`'s `ureq` client, enforced `published_at` freshness and the
+  package-manifest version floor on unpinned `latest` runs of
+  `scripts/install-online.sh`, and cleared inherited macOS extended ACLs on
+  newly created private directories in `kettle-state`.
+- **Settings, search, groups, and media viewer:** Kept untouched numeric
+  Settings editors from clobbering reloaded values, stopped delayed background
+  picker callbacks from clearing unrelated Settings drafts, enabled stepping
+  sub-megabyte `scrollback-bytes` caps down to unlimited, fixed POSIX
+  backslash home-path abbreviation, rejected stale global-search screen anchors
+  across zero-history partial scrolls, prevented generated window groups from
+  colliding with existing broadcast groups, and fixed preview item switches,
+  theater-mode exit on stills, and Space playback when a viewer control becomes
+  disabled.
+- **Packaging and lockfiles:** Listed `show` under `kettle ctl` methods in
+  `packaging/linux/kettle.1` and synced `tar` (`0.4.47`) and `zip` (`9.10.0`)
+  in `fuzz/Cargo.lock`.
+
 ## [6.2.1] — 2026-12-22
 
 ### Changed

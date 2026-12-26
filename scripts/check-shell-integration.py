@@ -411,15 +411,20 @@ if ($key.Function -ne 'OwnerKey') { throw 'owner key was changed' }
 
 
 def check_bash_command_markers(executable: str, version: bytes) -> None:
+    environment = {
+        "PATH": os.environ["PATH"], "TERM": "xterm",
+        "HISTFILE": os.devnull, "INPUTRC": os.devnull,
+    }
     match = re.search(rb"version (\d+)\.(\d+)", version)
     array_supported = match is not None and tuple(map(int, match.groups())) >= (5, 1)
-    prompts = ["PROMPT_COMMAND='printf KETTLE_PROMPT_HOOK; false # user hook'"]
+    prompts = ["PROMPT_COMMAND='printf HOOK_%s \"$?\"; false # user hook'"]
     if array_supported:
-        prompts.append("PROMPT_COMMAND=('printf KETTLE_PROMPT_HOOK' false)")
+        prompts.append("PROMPT_COMMAND=('printf HOOK_%s \"$?\"' false)")
     for prompt in prompts:
         program = (
             f"PS1=''; {prompt}\n"
-            'source "$1"\n'
+            """trap 'case $BASH_COMMAND in "printf KETTLE_COMMAND_ONE") printf USER_DEBUG;; esac' DEBUG\n"""
+            'source "$1"; source "$1"\n'
             "printf KETTLE_COMMAND_ONE; :; false\n"
             "\n"
             "printf KETTLE_COMMAND_TWO; :; false\n"
@@ -431,6 +436,7 @@ def check_bash_command_markers(executable: str, version: bytes) -> None:
                 str(INTEGRATION / "kettle.bash"),
             ],
             input=program.encode("ascii"),
+            env=environment,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             timeout=10,
@@ -443,17 +449,21 @@ def check_bash_command_markers(executable: str, version: bytes) -> None:
             OSC_C, OSC_D_1,
             OSC_C,
         ]
-        if result.returncode != 0 or marks != expected:
+        if (
+            result.returncode != 0 or marks != expected
+            or result.stdout.count(b"USER_DEBUG") != 1
+            or re.findall(rb"HOOK_\d+", result.stdout)[-4:] != [b"HOOK_0"] + [b"HOOK_1"] * 3
+        ):
             raise RuntimeError(
-                "Bash command markers included prompt processing or split a command: "
-                f"{prompt!r}: {marks!r}; stderr={result.stderr!r}"
+                f"Bash DEBUG trap, prompt status or command marks failed for {prompt!r}: "
+                f"stdout={result.stdout!r} stderr={result.stderr!r}"
             )
-    # Re-sourcing kettle.bash must stay idempotent and keep __kettle_prompt_ready
-    # excluded from DEBUG trapping and PROMPT_COMMAND/PS1 duplication.
+    # With functrace, DEBUG also runs inside the prompt functions on blank lines.
     idempotent_program = (
-        'PS1=\'\'\n'
+        "PS1=''; set -T\n"
         'source "$1"\n'
         'source "$1"\n'
+        "\n"
         'printf "PS1_COUNT=%s\\n" "$(grep -o "133;B" <<<"$PS1" | wc -l | tr -d " ")"\n'
         'printf KETTLE_IDEM_CMD; true\n'
         "exit 0\n"
@@ -464,6 +474,7 @@ def check_bash_command_markers(executable: str, version: bytes) -> None:
             str(INTEGRATION / "kettle.bash"),
         ],
         input=idempotent_program.encode("ascii"),
+        env=environment,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         timeout=10,
@@ -473,8 +484,8 @@ def check_bash_command_markers(executable: str, version: bytes) -> None:
         idem.returncode != 0
         or b"PS1_COUNT=1" not in idem.stdout
         or idem.stdout.count(b"\x1b]133;C\x07") != 4
-        or idem.stdout.count(b"\x1b]133;A;") != 4
-        or idem.stderr.count(b"\x1b]133;B\x07") != 4
+        or idem.stdout.count(b"\x1b]133;A;") != 5
+        or idem.stderr.count(b"\x1b]133;B\x07") != 5
     ):
         raise RuntimeError(
             "Bash re-sourcing duplicated hooks/PS1 or emitted spurious 133;C: "
@@ -804,6 +815,26 @@ def check_bash_widget_command_marks(executable: str) -> None:
     print(f"{label}: PASS")
 
 
+def check_bash_prompt_history(executable: str) -> None:
+    with tempfile.TemporaryDirectory() as home:
+        # Bash 3.2's history -a needs a previously loaded entry.
+        history = Path(home) / "history"
+        history.write_text(": previous\n")
+        subprocess.run(
+            [executable, "--noprofile", "--norc", "-i", "-s", "--", str(INTEGRATION / "kettle.bash")],
+            env={
+                "PATH": os.environ["PATH"], "HOME": home,
+                "HISTFILE": str(history), "TERM_PROGRAM": "kettle",
+            },
+            input=(
+                b'shopt -s histappend; source "$1"\n: kettle_saved\n'
+                b'grep -Fxq ": kettle_saved" "$HISTFILE"; exit $?\n'
+            ),
+            capture_output=True, check=True, timeout=10,
+        )
+    print(f"Bash prompt history ({executable}): PASS")
+
+
 def check_bash(executable: str, require_32: bool) -> None:
     check_bash_correlation_revalidation(executable)
     check_correlation_rescan_skips_unchanged_bindings(executable, "bash")
@@ -816,6 +847,7 @@ def check_bash(executable: str, require_32: bool) -> None:
             f"macOS fixture must use the shipped Bash 3.2, got {version!r}"
         )
 
+    check_bash_prompt_history(executable)
     check_bash_command_markers(executable, version)
 
     locale_probe = subprocess.run(
@@ -2215,6 +2247,8 @@ def main() -> int:
         # PATH runs them.
         newer_bash = shutil.which("bash")
         if newer_bash is not None and Path(newer_bash).resolve() != Path("/bin/bash"):
+            check_bash_command_markers(newer_bash, subprocess.check_output([newer_bash, "--version"]))
+            check_bash_prompt_history(newer_bash)
             check_bash_widget_command_marks(newer_bash)
             check_bash_readline_line_cleanup(newer_bash)
             check_correlation_rescan_skips_unchanged_bindings(newer_bash, "bash")

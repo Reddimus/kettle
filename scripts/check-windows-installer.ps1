@@ -88,7 +88,6 @@ function Invoke-ChildProcess {
     }
     $process = [System.Diagnostics.Process]::Start($startInfo)
     try {
-        $pidValue = $process.Id
         $stdout = if ($CaptureStdOut) {
             $process.StandardOutput.ReadToEnd()
         } else {
@@ -96,13 +95,38 @@ function Invoke-ChildProcess {
         }
         $process.WaitForExit()
         [PSCustomObject]@{
-            Id = $pidValue
             ExitCode = $process.ExitCode
             StdOut = $stdout
         }
     } finally {
         $process.Dispose()
     }
+}
+
+function Get-DeadProcessId {
+    # An exited child's PID can remain open or be reused. Require the same
+    # kernel result as DeleteRustAtomicTemporaryLeaf for an unused high PID.
+    if (-not ('KettleInstaller.ProcessProbe' -as [type])) {
+        Add-Type -Namespace KettleInstaller -Name ProcessProbe -MemberDefinition @'
+[DllImport("kernel32.dll", SetLastError = true)]
+private static extern IntPtr OpenProcess(uint access, bool inherit, int id);
+[DllImport("kernel32.dll")]
+private static extern bool CloseHandle(IntPtr handle);
+public static bool IsAbsent(int id) {
+    const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+    const int ERROR_INVALID_PARAMETER = 87;
+    IntPtr handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, id);
+    if (handle == IntPtr.Zero)
+        return Marshal.GetLastWin32Error() == ERROR_INVALID_PARAMETER;
+    CloseHandle(handle);
+    return false;
+}
+'@
+    }
+    for ($candidate = 2000000000; $candidate -gt 1999999900; $candidate -= 4) {
+        if ([KettleInstaller.ProcessProbe]::IsAbsent($candidate)) { return $candidate }
+    }
+    throw 'Could not confirm an unused Windows process ID.'
 }
 
 function Assert-KettleProtectedAcl {
@@ -660,10 +684,7 @@ Write-Output 'windows-installer check: permanent ACL migration OK'
 # Rust atomic writes use a distinct PID-bearing staging grammar. Remove only
 # exact leaves whose owner process is provably dead; retain live or linked
 # lookalikes and fail before managed payload mutation.
-$deadProcess = Invoke-ChildProcess `
-    -FilePath (Join-Path ([Environment]::SystemDirectory) 'cmd.exe') `
-    -Arguments '/d /c exit 0'
-$deadProcessId = $deadProcess.Id
+$deadProcessId = Get-DeadProcessId
 $deadRustTemp = Join-Path $prefix (
     ".README.md.tmp.$deadProcessId.1.0"
 )

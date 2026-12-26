@@ -29,9 +29,11 @@ deferred, and what closes it.
   double merman-render. 0.9.4's resource policy already refuses deep nesting
   with `RenderResource`, behind the worker's deadline, watchdog and CPU and
   address-space limits. Close by moving the family to a reviewed 0.12 or later
-  release, with its license notices and `dependency_contract.rs`.
+  release, with its license notices and
+  `crates/kettle-media-render/tests/dependency_contract.rs`.
 - **`skrifa` held at 0.49 with resvg/usvg 0.50 and hayro 0.9.** Kettle pins
-  `skrifa` to the version usvg builds (`dependency_contract.rs`), and
+  `skrifa` to the version usvg builds
+  (`crates/kettle-media-render/tests/dependency_contract.rs`), and
   `hayro-font` uses the same one. `skrifa` 0.50 needs resvg/usvg 0.51 and
   hayro 0.10 together. resvg 0.51 renders filters with a new crate, replaces
   fontdb lookup with a `FontResolver` trait and bounds unfiltered layers to
@@ -107,7 +109,7 @@ deferred, and what closes it.
   private file and replacing the original through a held handle, with a
   Windows test that keeps a `WRITE_DAC`-only handle open across the call.
 - **`scripts/install.ps1` deduplication and shipped test/fault-injection seams.**
-  The 6,160-line Windows installer duplicates C# and PowerShell helpers and
+  The Windows installer duplicates C# and PowerShell helpers and
   ships `$IntegrationTestRoot` and `KETTLE_INSTALLER_*` hooks. Deferred because
   a full rewrite should land in its own Windows-tested change. Close by merging
   the duplicated C#/PowerShell helpers and removing or stripping those hooks
