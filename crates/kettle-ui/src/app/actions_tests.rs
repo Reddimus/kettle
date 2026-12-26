@@ -401,3 +401,50 @@ fn window_group_toggle_avoids_a_group_in_another_window() {
     super::toggle_group(&mut ws, &windows, false);
     assert!(ws.mux.panes.values().all(|p| p.group_name.is_none()));
 }
+
+#[test]
+fn window_group_reserves_another_windows_empty_broadcast() {
+    let mut other = WindowState::new(1, title_test_tab_mux(1).0);
+    other.mux.autoclean_groups = false;
+    other.mux.broadcast = BroadcastScope::Group("Window group 2".into());
+    let mut ws = WindowState::new(2, title_test_tab_mux(1).0);
+    super::toggle_group(&mut ws, &[(1, other)].into(), false);
+    assert_eq!(ws.mux.focused().unwrap().group_name.as_deref(), Some("Window group 3"));
+}
+
+#[test]
+fn tab_group_cannot_reclaim_another_windows_empty_broadcast() {
+    let mut ws = WindowState::new(1, title_test_tab_mux(1).0);
+    super::toggle_group(&mut ws, &Default::default(), true);
+    let name = ws.mux.focused().unwrap().group_name.clone().unwrap();
+    super::toggle_group(&mut ws, &Default::default(), true);
+    let mut other = WindowState::new(2, title_test_tab_mux(1).0);
+    other.mux.autoclean_groups = false;
+    other.mux.broadcast = BroadcastScope::Group(name.clone());
+    super::toggle_group(&mut ws, &[(2, other)].into(), true);
+    assert_ne!(ws.mux.focused().unwrap().group_name.as_ref().unwrap(), &name);
+}
+
+#[test]
+fn restored_window_group_toggles_off() {
+    let mut ws = WindowState::new(9, title_test_tab_mux(2).0);
+    for pane in ws.mux.panes.values_mut() {
+        pane.group_name = Some("Window group 1".into());
+    }
+    super::toggle_group(&mut ws, &Default::default(), false);
+    assert!(ws.mux.panes.values().all(|pane| pane.group_name.is_none()));
+    ws.mux.broadcast = BroadcastScope::Group("Window group 1".into());
+    super::toggle_group(&mut ws, &Default::default(), false);
+    assert_eq!(ws.mux.focused().unwrap().group_name.as_deref(), Some("Window group 1"));
+}
+
+#[test]
+fn new_tab_joins_the_windows_active_group() {
+    let mut ws = WindowState::new(1, title_test_tab_mux(1).0);
+    let windows = Default::default();
+    super::toggle_group(&mut ws, &windows, false);
+    ws.mux.broadcast = BroadcastScope::Group("Window group 1".into());
+    spawn_test_pane(&mut ws.mux, None);
+    super::toggle_group(&mut ws, &windows, false);
+    assert!(ws.mux.panes.values().all(|pane| pane.group_name.as_deref() == Some("Window group 1")));
+}

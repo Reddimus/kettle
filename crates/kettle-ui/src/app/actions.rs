@@ -27,42 +27,63 @@ pub(super) fn generated_tab_group_name(
         .clone()
 }
 
+fn group_names(window: &WindowState) -> impl Iterator<Item = &String> {
+    let broadcast = match &window.mux.broadcast {
+        BroadcastScope::Group(name) => Some(name),
+        _ => None,
+    };
+    broadcast.into_iter().chain(
+        window
+            .mux
+            .panes
+            .values()
+            .filter_map(|pane| pane.group_name.as_ref()),
+    )
+}
+
 pub(super) fn toggle_group(
     ws: &mut WindowState,
     windows: &std::collections::BTreeMap<u64, WindowState>,
     tab_scope: bool,
 ) {
-    let populated = windows
-        .values()
-        .chain(std::iter::once(&*ws))
-        .flat_map(|window| window.mux.panes.values())
-        .filter_map(|pane| pane.group_name.clone())
-        .collect();
+    let mut reserved: HashSet<_> = windows.values().flat_map(group_names).cloned().collect();
     let focused = ws.mux.focused().and_then(|pane| pane.group_name.clone());
+    let reusable = |name: &String| focused.as_ref() == Some(name) || !reserved.contains(name);
     let name = if tab_scope {
-        let Some(tab) = ws.mux.tabs.get_mut(ws.mux.active) else {
+        let active = ws.mux.active;
+        let Some(tab) = ws.mux.tabs.get_mut(active) else {
             return;
         };
-        generated_tab_group_name(tab, &populated)
-    } else if let Some(name) = ws
-        .generated_group_name
-        .take()
-        .filter(|name| Some(name) == focused.as_ref())
-    {
-        name
+        tab.generated_group_name = tab.generated_group_name.take().filter(reusable);
+        reserved.extend(group_names(ws).cloned());
+        generated_tab_group_name(&mut ws.mux.tabs[active], &reserved)
     } else {
-        let mut id = ws.seq;
-        let name = loop {
-            let name = format!("Window group {id}");
-            if !populated.contains(&name) {
-                break name;
+        // Session restore keeps pane groups but not the generated name.
+        if let Some(name) = ws.generated_group_name.take().filter(reusable) {
+            name
+        } else if let Some(name) = group_names(ws).find(|name| {
+            !reserved.contains(*name)
+                && name
+                    .strip_prefix("Window group ")
+                    .is_some_and(|id| id.parse::<u64>().is_ok())
+        }) {
+            name.clone()
+        } else {
+            reserved.extend(group_names(ws).cloned());
+            let mut id = ws.seq;
+            loop {
+                let name = format!("Window group {id}");
+                if !reserved.contains(&name) {
+                    break name;
+                }
+                id = id.wrapping_add(1);
             }
-            id = id.wrapping_add(1);
-        };
-        ws.generated_group_name = Some(name.clone());
-        name
+        }
     };
     let grouped = focused.as_ref() == Some(&name);
+    if !tab_scope && !grouped {
+        ws.generated_group_name = Some(name.clone());
+    }
     let pane_ids: Vec<u64> = if tab_scope {
         ws.mux
             .tabs

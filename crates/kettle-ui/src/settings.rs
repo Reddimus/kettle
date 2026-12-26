@@ -1169,8 +1169,14 @@ pub(crate) fn value_key_dir(cfg: &Config, field: &Field, key: ValueKey) -> Optio
 #[derive(Debug, Clone)]
 pub struct SettingsTextEdit {
     pub key: &'static str,
-    pub(crate) initial_number: Option<String>,
+    pub(crate) dirty: bool,
     pub(crate) buf: crate::text_editor::TextEditor,
+}
+
+impl SettingsTextEdit {
+    pub(crate) fn push_text(&mut self, text: &str) {
+        self.dirty |= crate::modal_input::push_text(&mut self.buf, text);
+    }
 }
 
 fn toggle(label: Text, key: &'static str) -> Field {
@@ -2446,12 +2452,8 @@ pub fn number_matches_persisted(cfg: &Config, field: &Field, new_val: &str) -> b
     let FieldKind::Number { suffix, .. } = field.kind else {
         return false;
     };
-    if field.key == "scrollback-bytes" {
-        return new_val
-            .strip_suffix("MB")
-            .and_then(|value| value.parse::<usize>().ok())
-            .and_then(|mb| mb.checked_mul(1_000_000))
-            == Some(cfg.scrollback_bytes);
+    if field.key == "scrollback-bytes" && new_val == "0MB" {
+        return cfg.scrollback_bytes == 0;
     }
     write_number(field.key, read_number(cfg, field.key), suffix) == new_val
         && (field.key != "window-padding-x"
@@ -4418,6 +4420,8 @@ mod tests {
         );
         assert_eq!(next_value(&cfg, &bytes, -1), "3990MB");
         assert_eq!(next_value(&cfg, &bytes, 1), "4010MB");
+        cfg.scrollback_bytes = kettle_config::MAX_SCROLLBACK_BYTES;
+        assert!(number_step_at_bound(&cfg, &bytes).1);
         cfg.scrollback_bytes = 500_000;
         assert!(!number_step_at_bound(&cfg, &bytes).0);
         assert_eq!(next_value(&cfg, &bytes, -1), "0MB");

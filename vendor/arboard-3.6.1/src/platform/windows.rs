@@ -34,6 +34,8 @@ use windows_sys::Win32::{
 #[cfg(feature = "image-data")]
 mod image_data {
 	use super::*;
+	#[cfg(test)]
+	use crate::common::png_with_header;
 	use crate::common::ScopeGuard;
 	use image::codecs::bmp::BmpDecoder;
 	use image::codecs::png::PngDecoder;
@@ -67,7 +69,7 @@ mod image_data {
 	}
 
 	fn decode_bounded<D: ImageDecoder>(
-		mut decoder: D,
+		decoder: D,
 		mut limits: image::Limits,
 	) -> Result<ImageData<'static>, Error> {
 		let (width, height) = decoder.dimensions();
@@ -76,7 +78,6 @@ mod image_data {
 			return Err(Error::LimitExceeded);
 		}
 		limits.reserve(decoder.total_bytes()).map_err(map_image_error)?;
-		decoder.set_limits(limits).map_err(map_image_error)?;
 		let bytes =
 			DynamicImage::from_decoder(decoder).map_err(map_image_error)?.into_rgba8().into_raw();
 
@@ -210,7 +211,7 @@ mod image_data {
 	//
 	// Apparently, it's our job as the consumer to do the right thing. This method fiddles
 	// with the header a bit in these cases, then `image` handles the rest.
-	fn maybe_tweak_header(dibv5: &mut [u8]) {
+	fn prepare_dib(dibv5: &mut [u8]) -> &[u8] {
 		assert!(dibv5.len() >= size_of::<BITMAPV5HEADER>());
 		let src = dibv5.as_mut_ptr().cast::<BITMAPV5HEADER>();
 		let mut header = unsafe { std::ptr::read_unaligned(src) };
@@ -228,6 +229,21 @@ mod image_data {
 
 			unsafe { std::ptr::write_unaligned(src, header) };
 		}
+
+		// image 0.25.10 skips 12 extra mask bytes after a BI_BITFIELDS V5 header.
+		// Its V3 reader accepts the same inline masks. Place that prefix immediately
+		// before the pixels in our private clipboard copy.
+		if header.bV5Size as usize == size_of::<BITMAPV5HEADER>()
+			&& header.bV5Compression == BI_BITFIELDS
+		{
+			const V3_SIZE: usize = 56;
+			let start = size_of::<BITMAPV5HEADER>() - V3_SIZE;
+			dibv5.copy_within(0..V3_SIZE, start);
+			let dib = &mut dibv5[start..];
+			dib[..4].copy_from_slice(&(V3_SIZE as u32).to_le_bytes());
+			return dib;
+		}
+		dibv5
 	}
 
 	pub(super) fn read_cf_dibv5(dibv5: &mut [u8]) -> Result<ImageData<'static>, Error> {
@@ -238,8 +254,6 @@ mod image_data {
 		if dibv5.len() < header_size {
 			return Err(Error::unknown("When reading the DIBV5 data, it contained fewer bytes than the BITMAPV5HEADER size. This is invalid."));
 		}
-		maybe_tweak_header(dibv5);
-
 		let limits = pasted_image_limits();
 		// INFO..V5 headers share the leading (size, width, height) prefix; check
 		// dimensions before `BmpDecoder` rejects sizes > 65,535 as a generic decode error.
@@ -253,7 +267,7 @@ mod image_data {
 				.map_err(map_image_error)?;
 		}
 
-		let decoder = BmpDecoder::new_without_file_header(std::io::Cursor::new(&*dibv5))
+		let decoder = BmpDecoder::new_without_file_header(std::io::Cursor::new(prepare_dib(dibv5)))
 			.map_err(map_image_error)?;
 		decode_bounded(decoder, limits)
 	}
@@ -478,31 +492,6 @@ mod image_data {
 			100,
 		];
 		assert_eq!(image.bytes, EXPECTED);
-	}
-
-	#[cfg(test)]
-	fn png_with_header(width: u32, height: u32, depth: u8, colour: u8) -> Vec<u8> {
-		fn chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
-			let mut crc = !0u32;
-			for byte in kind.iter().chain(data) {
-				crc ^= u32::from(*byte);
-				for _ in 0..8 {
-					crc = (crc >> 1) ^ (0xEDB8_8320 & 0u32.wrapping_sub(crc & 1));
-				}
-			}
-			let mut out = (data.len() as u32).to_be_bytes().to_vec();
-			out.extend_from_slice(kind);
-			out.extend_from_slice(data);
-			out.extend_from_slice(&(!crc).to_be_bytes());
-			out
-		}
-
-		let mut header = [width.to_be_bytes(), height.to_be_bytes()].concat();
-		header.extend_from_slice(&[depth, colour, 0, 0, 0]);
-		let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
-		png.extend(chunk(b"IHDR", &header));
-		png.extend(chunk(b"IDAT", &[0x78, 0x01]));
-		png
 	}
 
 	#[cfg(test)]

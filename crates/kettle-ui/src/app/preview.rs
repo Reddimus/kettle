@@ -16,13 +16,31 @@ pub(super) fn pane_preview_holds_keyboard(
         .is_some_and(|window| window.preview_focus.is_some())
 }
 
-pub(super) fn sync_preview_theater(ws: &mut WindowState, pane: u64) {
+pub(super) fn try_overlay_panel(
+    ws: &mut WindowState,
+    pane: u64,
+    panel: crate::window_state::PreviewPanel,
+    fits: impl FnOnce(&WindowState) -> bool,
+) -> bool {
+    let prev_panel = ws.preview_panels.insert(pane, panel);
+    let prev_theater = ws
+        .preview_overlay
+        .filter(|o| o.pane == pane)
+        .map(|o| o.theater);
     if !preview_item(ws, pane)
         .is_some_and(|item| item.kind.media() == Some(kettle_media::MediaKind::Video))
         && let Some(open) = ws.preview_overlay.as_mut().filter(|open| open.pane == pane)
     {
         open.theater = false;
     }
+    let shown = fits(ws);
+    if !shown && let Some(previous) = prev_panel {
+        ws.preview_panels.insert(pane, previous);
+        if let (Some(open), Some(theater)) = (&mut ws.preview_overlay, prev_theater) {
+            open.theater = theater;
+        }
+    }
+    shown
 }
 
 pub(super) fn missing_viewer_control(ws: &mut WindowState, key: &Key) -> bool {
@@ -105,23 +123,17 @@ impl App {
         }
         // The item already showing keeps its mode, canvas and place, and
         // what was last said about it goes: it may just have been read again.
-        let panel = match ws.preview_panels.get(&pane) {
+        let previous = ws.preview_panels.get(&pane);
+        let had_panel = previous.is_some();
+        let changed = previous.is_none_or(|panel| panel.item != item);
+        let panel = match previous {
             Some(panel) if panel.item == item => crate::window_state::PreviewPanel {
                 notice: None,
                 page: None,
                 ..*panel
             },
-            // Another item: the sharper pixels were the last one's.
-            _ => {
-                ws.lane_crops.remove(&pane);
-                crate::window_state::PreviewPanel::new(item)
-            }
+            _ => crate::window_state::PreviewPanel::new(item),
         };
-        let had_panel = ws.preview_panels.insert(pane, panel).is_some();
-        sync_preview_theater(ws, pane);
-        if ws.lane_previews.contains_key(&pane) && current_lane_preview(ws, pane).is_none() {
-            self.end_lane_preview(ws, pane);
-        }
         let resized = if overlay {
             if ws.preview_overlay.is_none() {
                 ws.install_preview_overlay(crate::media::Overlay {
@@ -137,6 +149,7 @@ impl App {
             ws.mux.focus_pane(pane);
             ws.mux.close_lane(pane)
         } else {
+            ws.preview_panels.insert(pane, panel);
             open_preview_lane(ws, pane, self.cfg.preview_lane_side)
         };
         // A pane too small for even the strip shows no lane: say so rather
@@ -144,25 +157,37 @@ impl App {
         // where the pane is, or will be: a preview the user asked for may
         // finish after they switched tabs or zoomed another pane.
         let shown = if overlay {
-            self.preview_lane_geometry_of(ws, pane)
-                .is_some_and(|geometry| geometry.full)
+            try_overlay_panel(ws, pane, panel, |ws| {
+                self.preview_lane_geometry_of(ws, pane)
+                    .is_some_and(|geometry| geometry.full)
+            })
         } else {
-            ws.mux
-                .partition_of(pane, self.area(ws), self.layout_style(ws))
-                .and_then(|partition| partition.lane)
-                .is_some_and(|lane| lane.rect().is_some())
+            had_panel
+                || ws
+                    .mux
+                    .partition_of(pane, self.area(ws), self.layout_style(ws))
+                    .and_then(|partition| partition.lane)
+                    .is_some_and(|lane| lane.rect().is_some())
         };
         if !shown && !had_panel {
             ws.preview_panels.remove(&pane);
             self.restore_overlay_origin(ws, pane);
             let resized = ws.mux.close_lane(pane) || resized;
             self.lanes_changed(ws, resized);
+        }
+        if !shown {
             let tr = self.ui_text;
             fire_notify(
                 tr.text(kettle_i18n::Text::NotifyTitlePreviewNoRoom),
                 tr.text(kettle_i18n::Text::NotifyBodyPreviewNoRoom),
             );
             return;
+        }
+        if changed {
+            ws.lane_crops.remove(&pane);
+        }
+        if ws.lane_previews.contains_key(&pane) && current_lane_preview(ws, pane).is_none() {
+            self.end_lane_preview(ws, pane);
         }
         if let Some(state) = ws.mux.panes.get_mut(&pane) {
             state.media_shelf.viewed(item);

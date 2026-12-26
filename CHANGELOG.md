@@ -12,8 +12,9 @@ condensed to user-visible changes; for the full original notes, run
 - **Rust 1.101 compatibility:** Fixed Clippy `items_after_test_module` and
   `unnecessary_lazy_evaluations` diagnostics across `kettle-media`,
   `kettle-core`, `kettle-render`, and `kettle-ui`, removed the redundant
-  `homepage` manifest field, and scoped Linux/Windows-only `kettle-update`
-  dependencies (`tar`, `tempfile`).
+  `homepage` manifest field, and scoped OS-specific dependencies in
+  `kettle-update` (`tar`, `flate2`, `tempfile`) and `kettle-media-worker`
+  (`kettle-media`).
 - **Crash, UB, and GPU recovery hardening:** Zero-initialized Linux `sigset_t`
   masks in `kettle-ui` video preview workers, validated final AccessKit focus
   nodes so closing a pane hosting the centered viewer falls back to the root
@@ -31,10 +32,11 @@ condensed to user-visible changes; for the full original notes, run
   partial-quota write fallback to Windows ConPTY `PIPE_NOWAIT`, and fixed the
   dead-PID flake in `scripts/check-windows-installer.ps1`.
 - **Security and trust boundaries:** Enforced HTTPS-only redirects in
-  `kettle-update`'s `ureq` client, enforced `published_at` freshness and the
-  package-manifest version floor on unpinned `latest` runs of
-  `scripts/install-online.sh`, and cleared inherited macOS extended ACLs on
-  newly created private directories in `kettle-state`.
+  `kettle-update`'s `ureq` client, enforced `published_at` format/future-skew
+  validation (with stale-manifest warnings) and the package-manifest version
+  floor on unpinned `latest` runs of `scripts/install-online.sh`, and cleared
+  inherited macOS extended ACLs on newly created private directories in
+  `kettle-state`.
 - **Settings, search, groups, and media viewer:** Kept untouched numeric
   Settings editors from clobbering reloaded values, stopped delayed background
   picker callbacks from clearing unrelated Settings drafts, enabled stepping

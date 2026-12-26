@@ -211,3 +211,29 @@ impl ReadBounds {
 		Ok(())
 	}
 }
+
+// A truncated PNG with dimensions and pixel format but no pixel data.
+#[cfg(all(test, feature = "image-data", not(target_os = "macos")))]
+pub(crate) fn png_with_header(width: u32, height: u32, depth: u8, colour: u8) -> Vec<u8> {
+	fn chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
+		let mut crc = !0u32;
+		for byte in kind.iter().chain(data) {
+			crc ^= u32::from(*byte);
+			for _ in 0..8 {
+				crc = (crc >> 1) ^ (0xEDB8_8320 & 0u32.wrapping_sub(crc & 1));
+			}
+		}
+		let mut out = (data.len() as u32).to_be_bytes().to_vec();
+		out.extend_from_slice(kind);
+		out.extend_from_slice(data);
+		out.extend_from_slice(&(!crc).to_be_bytes());
+		out
+	}
+
+	let mut header = [width.to_be_bytes(), height.to_be_bytes()].concat();
+	header.extend_from_slice(&[depth, colour, 0, 0, 0]);
+	let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+	png.extend(chunk(b"IHDR", &header));
+	png.extend(chunk(b"IDAT", &[0x78, 0x01]));
+	png
+}

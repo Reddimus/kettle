@@ -742,7 +742,7 @@ from datetime import datetime, timedelta, timezone
 import re
 import sys
 
-# Match kettle-update's RFC 3339 precision and freshness window.
+# Releases carry the commit date and are not re-signed between releases.
 stamp = re.fullmatch(
     r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.\d{1,9})?(Z|[+-]\d\d:[0-5]\d)",
     sys.argv[1],
@@ -754,10 +754,13 @@ try:
 except ValueError:
     sys.exit(1)
 now = datetime.now(timezone.utc).replace(microsecond=0)
-sys.exit(not (now - timedelta(days=90) <= published <= now + timedelta(hours=24)))
+if published > now + timedelta(hours=24):
+    sys.exit(1)
+if published < now - timedelta(days=90):
+    print(f"kettle install-online.sh: warning: signed manifest published_at '{sys.argv[1]}' is older than 90 days.", file=sys.stderr)
 PYTHON
   then
-    echo "kettle install-online.sh: signed manifest published_at '$3' is invalid, older than 90 days or more than 24 hours ahead." >&2
+    echo "kettle install-online.sh: signed manifest published_at '$3' is invalid or more than 24 hours ahead." >&2
     exit 1
   fi
   if [ "$MANIFEST_SIZE" -le 0 ] || [ "$MANIFEST_SIZE" -gt "$MAX_ARCHIVE_BYTES" ]; then

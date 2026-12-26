@@ -28,6 +28,8 @@ def main():
         if platform.system() == "Darwin":
             run("test", *common, "--lib", "file_uri_list::tests::")
             run("test", *common, "--lib", "platform::osx::tests::")
+        elif platform.system() == "Windows":
+            run("test", *common, "--lib", "platform::windows::image_data::")
         run("clippy", *common, "--all-targets", "--", "-D", "warnings")
         return
     run("test", *common, "--lib", "platform::linux::")

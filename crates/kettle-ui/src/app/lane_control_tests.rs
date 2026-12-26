@@ -2078,7 +2078,8 @@ fn lane_crops_are_wired() {
         ".filter(|crop| crop.asked == Some(ticket)) else { return; }; crop.asked = None;",
         "if let Some(ticket) = render.tile { if let Some(crop) = self",
         "ws.lane_wheel.reset(); ws.lane_crops.remove(&pane);",
-        "_ => { ws.lane_crops.remove(&pane); crate::window_state::PreviewPanel::new(item) }",
+        "let changed = previous.is_none_or(|panel| panel.item != item);",
+        "tr.text(kettle_i18n::Text::NotifyBodyPreviewNoRoom), ); return; } if changed { ws.lane_crops.remove(&pane); }",
         "ws.lane_crops.retain(|pane, _| live.contains(pane));",
         "tile.serves(item.id, item.generation, item.source.spec.canvas)",
     ] {
@@ -2993,7 +2994,8 @@ fn hovered_lane_picture_allows_centered_viewer_and_blocks_other_modals() {
 }
 
 #[test]
-fn switching_preview_to_an_image_exits_theater() {
+fn switching_preview_to_an_image_exits_theater_only_if_it_fits() {
+    use crate::window_state::PreviewPanel;
     let (mux, panes) = super::tests::title_test_tab_mux(1);
     let pane = panes[0];
     let mut ws = super::WindowState::new(1, mux);
@@ -3004,20 +3006,46 @@ fn switching_preview_to_an_image_exits_theater() {
         theater: true,
         fullscreen: false,
     });
-    for (id, kind, theater) in [
-        (1, kettle_media::MediaKind::Video, true),
-        (2, kettle_media::MediaKind::Raster, false),
+    for (id, kind) in [
+        (1, kettle_media::MediaKind::Video),
+        (2, kettle_media::MediaKind::Raster),
     ] {
         ws.mux.panes.get_mut(&pane).unwrap().media_shelf.publish(
             item(id, kind, b"clip"),
             None,
             &[],
         );
-        ws.preview_panels
-            .insert(pane, crate::window_state::PreviewPanel::new(id));
-        super::preview::sync_preview_theater(&mut ws, pane);
-        assert_eq!(ws.preview_overlay.unwrap().theater, theater);
     }
+    let video = PreviewPanel::new(1);
+    assert!(super::preview::try_overlay_panel(
+        &mut ws,
+        pane,
+        video,
+        |_| true
+    ));
+    assert!(ws.preview_overlay.unwrap().theater);
+    ws.preview_focus = Some(crate::media::PreviewFocus { pane, item: 1 });
+    let mut lane = super::tests::test_lane_panel();
+    lane.pin_label = Some("Pin".into());
+    let mut switch = |ws: &mut super::WindowState, width| {
+        super::preview::try_overlay_panel(ws, pane, PreviewPanel::new(2), |ws| {
+            let width = if ws.preview_overlay.unwrap().theater {
+                800.0
+            } else {
+                width
+            };
+            lane.rect = crate::media::centered_preview_rect((0.0, 0.0, width, 480.0)).unwrap();
+            kettle_render::media_lane_geometry(&lane, (8.0, 16.0), (8.0, 16.0))
+                .is_some_and(|geometry| geometry.full)
+        })
+    };
+    assert!(!switch(&mut ws, 32.0));
+    assert_eq!(ws.preview_panels[&pane], video);
+    assert!(ws.preview_overlay.unwrap().theater);
+    assert_eq!(ws.preview_focus.unwrap().item, video.item);
+    assert!(switch(&mut ws, 800.0));
+    assert_eq!(ws.preview_panels[&pane].item, 2);
+    assert!(!ws.preview_overlay.unwrap().theater);
 }
 
 #[test]

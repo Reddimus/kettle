@@ -1100,10 +1100,10 @@ mod tests {
     }
 
     #[test]
-    fn production_agent_rejects_plain_http() {
-        let agent: ureq::Agent = FeedClient::agent_config(TOTAL_TIMEOUT, None, true).into();
+    fn production_feed_client_requires_https() {
+        let client = FeedClient::new();
         assert!(matches!(
-            agent.get("http://127.0.0.1:0/manifest").call(),
+            client.agent.get("http://127.0.0.1:1/manifest").call(),
             Err(ureq::Error::RequireHttpsOnly(_))
         ));
     }

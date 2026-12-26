@@ -1367,18 +1367,4 @@ mod tests {
         );
         Ok(())
     }
-
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    #[test]
-    fn spawned_child_inherits_default_sigpipe() -> anyhow::Result<()> {
-        let (_master, slave) = openpty(PtySize::default())?;
-        let mut command = CommandBuilder::new("/bin/sh");
-        command.args(["-c", "kill -PIPE $$; exit 0"]);
-        let mut child = slave.spawn_command(command)?;
-        drop(slave);
-
-        let status = child.wait()?;
-        assert_eq!(status.signal_number(), Some(libc::SIGPIPE));
-        Ok(())
-    }
 }

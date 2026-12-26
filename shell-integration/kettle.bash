@@ -234,13 +234,19 @@ __kettle_prompt_ready() {
   __kettle_command_ready=1
   return "${__kettle_prompt_status:-0}"
 }
+__kettle_restore_status() {
+  return "$1"
+}
 __kettle_chain_debug() {
   local previous=$1
   if [[ -n $previous ]]; then
     previous=${previous#"trap -- '"}
     previous=${previous%"' DEBUG"}
     previous=${previous//"'\''"/"'"}
-    __kettle_debug_body+=$'\n'"$previous"
+    # Keep a failing status visible to the user trap without triggering errexit.
+    __kettle_debug_body='__kettle_debug_status=$?'$'\n'"$__kettle_debug_body"'
+__kettle_restore_status "$__kettle_debug_status" && :
+'"$previous"
   fi
 }
 # bash 5.1 allows PROMPT_COMMAND to be an ARRAY. The string form below works on

@@ -670,11 +670,11 @@ fn create_private_dirs_impl(directory: &Path) -> io::Result<()> {
         .ancestors()
         .take_while(|path| !path.as_os_str().is_empty() && std::fs::symlink_metadata(path).is_err())
         .collect();
-    let sync_new_entries = || -> io::Result<()> {
+    let sync_new_entries = |created_paths: &[&Path]| -> io::Result<()> {
         // Outermost first. Only the first parent existed before this call, and
         // it may be a link, such as a symlinked `~/.config`; the rest are
         // directories this call created.
-        for (index, created) in missing.iter().rev().enumerate() {
+        for (index, created) in created_paths.iter().enumerate() {
             if let Some(parent) = created.parent() {
                 // A relative path's first component lives in the working
                 // directory, whose name there is the empty path.
@@ -690,15 +690,20 @@ fn create_private_dirs_impl(directory: &Path) -> io::Result<()> {
     };
 
     let Some(owned) = owned else {
-        if let Some(parent) = directory.parent() {
-            private(parent)?;
-        }
-        private(directory)?;
         #[cfg(target_os = "macos")]
-        for created in missing.iter().rev() {
-            repair_private_dir_mode(created)?;
+        {
+            let created = create_private_dirs_macos(directory, &missing)?;
+            return sync_new_entries(&created);
         }
-        return sync_new_entries();
+        #[cfg(not(target_os = "macos"))]
+        {
+            if let Some(parent) = directory.parent() {
+                private(parent)?;
+            }
+            private(directory)?;
+            let created: Vec<&Path> = missing.iter().rev().copied().collect();
+            return sync_new_entries(&created);
+        }
     };
 
     // Refuse a Kettle component another user owns before creating anything
@@ -734,7 +739,90 @@ fn create_private_dirs_impl(directory: &Path) -> io::Result<()> {
         }
         repair_private_dir_mode(path)?;
     }
-    sync_new_entries()
+    let created: Vec<&Path> = missing.iter().rev().copied().collect();
+    sync_new_entries(&created)
+}
+
+#[cfg(target_os = "macos")]
+fn create_private_dirs_macos<'a>(
+    directory: &Path,
+    missing: &[&'a Path],
+) -> io::Result<Vec<&'a Path>> {
+    use std::os::unix::fs::DirBuilderExt as _;
+
+    if missing.is_empty() {
+        if !directory.as_os_str().is_empty() && !directory.is_dir() {
+            std::fs::DirBuilder::new().mode(0o700).create(directory)?;
+        }
+        return Ok(Vec::new());
+    }
+
+    let mut created = Vec::new();
+    for &path in missing.iter().rev() {
+        if create_one_private_dir_macos(path)? {
+            created.push(path);
+        }
+    }
+    Ok(created)
+}
+
+#[cfg(target_os = "macos")]
+fn create_one_private_dir_macos(path: &Path) -> io::Result<bool> {
+    use std::os::unix::ffi::OsStrExt as _;
+    use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _};
+
+    let path = path.components().as_path();
+    match std::fs::DirBuilder::new().mode(0o700).create(path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            if std::fs::metadata(path).is_ok_and(|metadata| metadata.is_dir()) {
+                return Ok(false);
+            }
+            return Err(error);
+        }
+        Err(error) => return Err(error),
+    }
+
+    // Only this call created `path`. Restore 0700 before opening so a
+    // restrictive umask (such as 0400) cannot block O_RDONLY, then clear any
+    // inherited macOS ACL through the opened directory descriptor.
+    let c_path = std::ffi::CString::new(path.as_os_str().as_bytes()).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "private directory path contains an embedded NUL: {}",
+                path.display()
+            ),
+        )
+    })?;
+    // SAFETY: `c_path` is a live NUL-terminated path; AT_SYMLINK_NOFOLLOW
+    // keeps fchmodat from following a symlink swapped in at `path`.
+    if unsafe {
+        libc::fchmodat(
+            libc::AT_FDCWD,
+            c_path.as_ptr(),
+            0o700,
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    } != 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    let dir = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY | libc::O_CLOEXEC)
+        .open(path)?;
+    if dir.metadata()?.uid() != rustix::process::geteuid().as_raw() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "new private directory has the wrong owner: {}",
+                path.display()
+            ),
+        ));
+    }
+    unix::macos_acl::clear_extended_acl(&dir)?;
+    Ok(true)
 }
 
 /// Whether a symlink standing in for a Kettle directory may be followed:
@@ -7460,6 +7548,8 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn new_private_directories_drop_inherited_acls() {
+        use std::os::unix::fs::PermissionsExt as _;
+
         let root = crate::test_tempdir();
         let parent = root.path();
         let status = std::process::Command::new("/bin/chmod")
@@ -7471,11 +7561,13 @@ mod tests {
             .status()
             .unwrap();
         assert!(status.success());
-        let has_acl =
-            |path| unix::macos_acl::has_any_extended_acl(&File::open(path).unwrap()).unwrap();
+        let has_acl = |path: &Path| {
+            unix::macos_acl::has_any_extended_acl(&File::open(path).unwrap()).unwrap()
+        };
         let inherited = parent.join("inherited");
         std::fs::create_dir(&inherited).unwrap();
-        assert!(has_acl(inherited));
+        std::fs::set_permissions(&inherited, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(has_acl(&inherited));
 
         crate::atomic_replace(
             &parent.join("files/nested/data"),
@@ -7484,8 +7576,79 @@ mod tests {
         )
         .unwrap();
         create_private_dirs(&parent.join("dirs/nested")).unwrap();
-        for name in ["files", "files/nested", "dirs", "dirs/nested"] {
-            assert!(!has_acl(parent.join(name)), "{name} inherited an ACL");
+        create_private_dirs(&inherited.join("child/nested")).unwrap();
+        for name in [
+            "files",
+            "files/nested",
+            "dirs",
+            "dirs/nested",
+            "inherited/child",
+            "inherited/child/nested",
+        ] {
+            assert!(!has_acl(&parent.join(name)), "{name} inherited an ACL");
+        }
+        // Pre-existing and concurrently created directories keep their own mode
+        // and ACL intact instead of being stripped by another caller.
+        assert!(!create_one_private_dir_macos(&inherited).unwrap());
+        assert!(has_acl(&inherited), "existing directory lost its ACL");
+        assert_eq!(
+            inherited.metadata().unwrap().permissions().mode() & 0o777,
+            0o755
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn new_private_directories_succeed_under_restrictive_umask() {
+        const CHILD: &str = "KETTLE_NEW_PRIVATE_DIRS_UMASK_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "private::tests::new_private_directories_succeed_under_restrictive_umask",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .status()
+                .unwrap();
+            assert!(
+                status.success(),
+                "restrictive-umask dir child failed: {status}"
+            );
+            return;
+        }
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let root = crate::test_tempdir();
+        let parent = root.path();
+        let status = std::process::Command::new("/bin/chmod")
+            .args([
+                "+a",
+                "everyone allow list,search,read,file_inherit,directory_inherit",
+            ])
+            .arg(parent)
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        // SAFETY: only this re-executed child mutates its process-wide umask.
+        let previous = unsafe { libc::umask(0o400) };
+        let result = create_private_dirs(&parent.join("dirs/nested"));
+        // SAFETY: restore before exit so test/coverage outputs remain readable.
+        unsafe { libc::umask(previous) };
+        result.expect("create_private_dirs must restore 0700 before opening under umask 0400");
+
+        for name in ["dirs", "dirs/nested"] {
+            let path = parent.join(name);
+            assert_eq!(
+                path.metadata().unwrap().permissions().mode() & 0o777,
+                0o700,
+                "{name} must be 0700"
+            );
+            assert!(
+                !unix::macos_acl::has_any_extended_acl(&File::open(&path).unwrap()).unwrap(),
+                "{name} must drop inherited ACLs"
+            );
         }
     }
 

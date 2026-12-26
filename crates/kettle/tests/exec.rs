@@ -701,32 +701,85 @@ fn exec_timeout_stops_same_session_process_groups() {
             .spawn()
             .unwrap();
         std::fs::write(pid, child.id().to_string()).unwrap();
-        if std::env::var("KETTLE_TEST_ROOT").unwrap() == "exit" {
-            std::process::exit(0);
-        }
         child.wait().unwrap();
         return;
     }
     let exe = std::env::current_exe().unwrap();
-    for root in ["wait", "exit"] {
-        let scratch = tempfile::tempdir().unwrap();
-        let pid = scratch.path().join("pid");
-        let (code, out, err) = run_exec_with_env(
-            &["--timeout", "1"],
-            &[
-                exe.to_str().unwrap(),
-                "--exact",
-                "exec_timeout_stops_same_session_process_groups",
-            ],
-            None,
-            &[
-                ("KETTLE_TEST_GROUP_PID", pid.to_str().unwrap()),
-                ("KETTLE_TEST_ROOT", root),
-            ],
-        );
-        assert_eq!(code, 124, "root {root}: {out} {err}");
-        assert_child_gone(&pid);
+    let scratch = tempfile::tempdir().unwrap();
+    let pid = scratch.path().join("pid");
+    let (code, out, err) = run_exec_with_env(
+        &["--timeout", "1"],
+        &[
+            exe.to_str().unwrap(),
+            "--exact",
+            "exec_timeout_stops_same_session_process_groups",
+        ],
+        None,
+        &[("KETTLE_TEST_GROUP_PID", pid.to_str().unwrap())],
+    );
+    if no_pty(code, &err) {
+        eprintln!("skipping exec_timeout_stops_same_session_process_groups: no PTY");
+        return;
     }
+    assert_eq!(code, 124, "stdout={out:?}; stderr={err:?}");
+    assert_child_gone(&pid);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn exec_normal_exit_does_not_time_out_on_background_helper() {
+    use std::os::unix::process::CommandExt as _;
+
+    const BG_PID_ENV: &str = "KETTLE_TEST_BG_HELPER_PID";
+    if let Some(pid) = std::env::var_os(BG_PID_ENV) {
+        let child = Command::new("sleep")
+            .arg("30")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        std::fs::write(pid, child.id().to_string()).unwrap();
+        std::process::exit(0);
+    }
+
+    struct Cleanup(Option<libc::pid_t>);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            if let Some(pid) = self.0.filter(|&pid| pid > 1) {
+                // SAFETY: positive PID of the short-lived `sleep 30` fixture.
+                unsafe { libc::kill(pid, libc::SIGKILL) };
+            }
+        }
+    }
+
+    let exe = std::env::current_exe().unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    let pid_path = scratch.path().join("pid");
+    let (code, out, err) = run_exec_with_env(
+        &["--timeout", "2"],
+        &[
+            exe.to_str().unwrap(),
+            "--exact",
+            "exec_normal_exit_does_not_time_out_on_background_helper",
+        ],
+        None,
+        &[(BG_PID_ENV, pid_path.to_str().unwrap())],
+    );
+    let _cleanup = Cleanup(
+        std::fs::read_to_string(&pid_path)
+            .ok()
+            .and_then(|text| text.trim().parse::<libc::pid_t>().ok()),
+    );
+    if no_pty(code, &err) {
+        eprintln!("skipping exec_normal_exit_does_not_time_out_on_background_helper: no PTY");
+        return;
+    }
+    assert_eq!(
+        code, 0,
+        "normal completion with a closed-fd helper must not time out: stdout={out:?}; stderr={err:?}"
+    );
 }
 
 /// A descendant that leaves the PTY session with `setsid` is out of reach of

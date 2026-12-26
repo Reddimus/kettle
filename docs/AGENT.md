@@ -96,18 +96,20 @@ stderr. A consumer that is still reading gets up to 250 ms for the last write,
 so `--json` output ends with the exit event. Output that was not fully
 delivered never reports success.
 
-**What Kettle stops.** Kettle owns the PTY's process group on macOS and its
-session on Linux. A descendant that calls `setsid()` leaves that boundary. On
-Linux, `kettle exec` is a child subreaper, so such a descendant is reparented
-to it and killed on timeout or cancellation; where the kernel refuses a
-subreaper, those paths report 125. Normal completion leaves descendants that
-deliberately detached, such as daemons. Ownership comes from the kernel, never
-from ancestry guesses, so an unrelated process of the same user is never hit.
-Linux MCP runs each command in its own supervising `kettle exec` child:
-cancellation sends SIGTERM, waits five seconds, then sends SIGKILL and reports
-125, and the command's timeout plus ten seconds bounds a stuck supervisor.
-macOS runs MCP commands in process, so `setsid()` descendants can outlive a
-run there. Windows uses a kill-on-close Job Object.
+**What Kettle stops.** Kettle owns the PTY's session on Linux and macOS, so
+timeout or cancellation stops the PTY session's live process groups (including
+`setpgid()` descendants in the same session). A descendant that calls `setsid()`
+leaves that boundary. On Linux, `kettle exec` is a child subreaper, so such a
+descendant is reparented to it and killed on timeout or cancellation; where the
+kernel refuses a subreaper, those paths report 125. On macOS, `setsid()`
+descendants remain outside the boundary and can outlive a run (macOS also runs
+MCP commands in process). Normal completion leaves descendants that deliberately
+detached, such as daemons. Ownership comes from the kernel, never from ancestry
+guesses, so an unrelated process of the same user is never hit. Linux MCP runs
+each command in its own supervising `kettle exec` child: cancellation sends
+SIGTERM, waits five seconds, then sends SIGKILL and reports 125, and the
+command's timeout plus ten seconds bounds a stuck supervisor. Windows uses a
+kill-on-close Job Object.
 
 **Recording.** `--record PATH` writes the output to a private asciicast file
 with the same writer as the [session recorder](RECORDING.md). Kettle locks the

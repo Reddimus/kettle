@@ -2997,13 +2997,10 @@ mod tests {
 
     #[test]
     fn parse_invalid_rgb_colors() {
+        assert_eq!(xparse_color(b"rgb://"), None);
         assert_eq!(xparse_color(b"rgb:0//"), None);
         assert_eq!(xparse_color(b"rgb://///"), None);
-
-        let mut many_slashes = Vec::with_capacity(4 + 100_000);
-        many_slashes.extend_from_slice(b"rgb:");
-        many_slashes.resize(4 + 100_000, b'/');
-        assert_eq!(xparse_color(&many_slashes), None);
+        assert_eq!(xparse_color(b"rgb:12345/0/0"), None);
     }
 
     #[test]

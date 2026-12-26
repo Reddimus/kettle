@@ -491,32 +491,7 @@ impl ClearExtLinux for crate::Clear<'_> {
 #[cfg(all(test, feature = "image-data"))]
 mod pasted_png_tests {
 	use super::*;
-
-	fn chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
-		let mut crc = !0u32;
-		for byte in kind.iter().chain(data) {
-			crc ^= u32::from(*byte);
-			for _ in 0..8 {
-				crc = (crc >> 1) ^ (0xEDB8_8320 & 0u32.wrapping_sub(crc & 1));
-			}
-		}
-		let mut out = (data.len() as u32).to_be_bytes().to_vec();
-		out.extend_from_slice(kind);
-		out.extend_from_slice(data);
-		out.extend_from_slice(&(!crc).to_be_bytes());
-		out
-	}
-
-	/// A PNG that declares `width`x`height` at `depth` bits a channel of
-	/// colour type `colour`, with the start of an image stream and no pixels.
-	fn declares(width: u32, height: u32, depth: u8, colour: u8) -> Vec<u8> {
-		let mut header = [width.to_be_bytes(), height.to_be_bytes()].concat();
-		header.extend_from_slice(&[depth, colour, 0, 0, 0]);
-		let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
-		png.extend(chunk(b"IHDR", &header));
-		png.extend(chunk(b"IDAT", &[0x78, 0x01]));
-		png
-	}
+	use crate::common::png_with_header;
 
 	#[test]
 	fn a_pasted_png_decodes_to_its_pixels() {
@@ -532,22 +507,31 @@ mod pasted_png_tests {
 	#[test]
 	fn a_pasted_png_is_refused_by_its_header_before_any_pixel_is_allocated() {
 		// A side over 16,384 px.
-		assert!(matches!(decode_pasted_png(&declares(20_000, 1, 8, 6)), Err(Error::LimitExceeded)));
-		assert!(matches!(decode_pasted_png(&declares(1, 16_385, 8, 6)), Err(Error::LimitExceeded)));
+		assert!(matches!(
+			decode_pasted_png(&png_with_header(20_000, 1, 8, 6)),
+			Err(Error::LimitExceeded)
+		));
+		assert!(matches!(
+			decode_pasted_png(&png_with_header(1, 16_385, 8, 6)),
+			Err(Error::LimitExceeded)
+		));
 		// 8000x8000 at 16 bits a channel is 512 MB decoded, over the 256 MiB
 		// the decoder may allocate, though its RGBA8 copy would fit.
 		assert!(matches!(
-			decode_pasted_png(&declares(8000, 8000, 16, 6)),
+			decode_pasted_png(&png_with_header(8000, 8000, 16, 6)),
 			Err(Error::LimitExceeded)
 		));
 		// 16,000x16,000 greyscale decodes into 256 MB and would then grow
 		// to 1 GB as RGBA8.
 		assert!(matches!(
-			decode_pasted_png(&declares(16_000, 16_000, 8, 0)),
+			decode_pasted_png(&png_with_header(16_000, 16_000, 8, 0)),
 			Err(Error::LimitExceeded)
 		));
 		// The same truncated stream within the limits is only a bad PNG.
-		assert!(matches!(decode_pasted_png(&declares(8, 8, 8, 6)), Err(Error::ConversionFailure)));
+		assert!(matches!(
+			decode_pasted_png(&png_with_header(8, 8, 8, 6)),
+			Err(Error::ConversionFailure)
+		));
 	}
 
 	#[test]

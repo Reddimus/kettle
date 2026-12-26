@@ -29,7 +29,7 @@ fn field(kind: ModalKind) -> WindowState {
             ws.settings_nav = Some(crate::settings::SettingsNav::default());
             ws.settings_text_edit = Some(crate::settings::SettingsTextEdit {
                 key: "background-image",
-                initial_number: None,
+                dirty: false,
                 buf: editor,
             });
         }
@@ -100,6 +100,26 @@ fn modal_backspace_and_paste_edit_the_active_field() {
             |_| false
         ));
         assert_eq!(modal_editor(&ws).unwrap().text(), "aclip", "{kind:?}");
+    }
+}
+
+#[test]
+fn an_accepted_paste_over_the_same_setting_is_an_edit() {
+    let (key, mods) = paste_chords()[0].clone();
+    for delayed in [false, true] {
+        let mut ws = field(ModalKind::SettingsCapture);
+        ws.mods = mods;
+        let editor = modal_editor_mut(&mut ws).unwrap();
+        let text = editor.text().to_owned();
+        editor.select_all();
+        modals::edit_modal_text(&mut ws, &key, || None, |_| false);
+        assert!(!ws.settings_text_edit.as_ref().unwrap().dirty);
+        if delayed {
+            modals::paste_into_modal_field(&mut ws, Ok(text)).unwrap();
+        } else {
+            modals::edit_modal_text(&mut ws, &key, || Some(text.clone()), |_| false);
+        }
+        assert!(ws.settings_text_edit.unwrap().dirty);
     }
 }
 

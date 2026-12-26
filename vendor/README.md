@@ -10,8 +10,8 @@ into a validation-only workspace.
 `vendor/Cargo.lock` is committed so direct package tests never resolve a fresh
 dependency graph; package-local `Cargo.lock` files and `target/` directories
 remain generated noise and must not be committed. Run `just vendor-check`.
-CI tests parser patches on Linux, clipboard patches on Linux and macOS, and
-the PTY patch on Linux, macOS and Windows. The upstream desktop clipboard test
+CI tests parser patches on Linux and the clipboard and PTY patches on Linux,
+macOS and Windows. The upstream desktop clipboard test
 requires a clipboard manager to retain data after its owner exits; bare Xvfb
 does not supply one. Dependabot
 excludes this validation workspace and reads patched
@@ -1089,6 +1089,8 @@ them.
   Windows, `read_png` and `read_cf_dibv5` enforce the same limits and return
   `Error::LimitExceeded` before allocating pixel buffers. These are Kettle's
   policy for an untrusted clipboard image, not an upstream defect.
+- Patch: present Windows DIBV5 bitfields to `image` as a V3 header with the
+  same inline masks. The 0.25.10 V5 reader skips the first 12 pixel bytes.
 - Patch: on Windows, `add_cf_dibv5`, `add_png_file`, and `Set::file_list`
   guard `GlobalAlloc` handles with an RAII `GlobalFree` guard disarmed only
   after `SetClipboardData` succeeds, avoiding `HGLOBAL` leaks on `GlobalLock`
@@ -1110,6 +1112,7 @@ them.
 - Validation: `just vendor-clipboard-check` formats and lints on the current OS.
   macOS round-trips native image pixels and text on a private named pasteboard
   without touching the clipboard.
+  Windows tests PNG and DIBV5 decoding and image limits in memory.
   Linux runs display-free URI and PNG limit tests, plus X11 local-file and
   INCR regressions against xclip under `xvfb-run`. PR CI installs both tools.
   Nautilus copy/paste remains a separate native GNOME check.

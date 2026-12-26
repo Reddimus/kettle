@@ -215,8 +215,14 @@ fn every_modal_text_field_routes_through_the_shared_input_rules() {
             body.contains("self.modal_editor_key(ws, key)"),
             "{name} must route editing commands to the shared editor"
         );
+        let append = if name == "fn settings_text_key(" {
+            assert!(body.contains("e.push_text(t)"));
+            finding_body(include_str!("../settings.rs"), "push_text")
+        } else {
+            body
+        };
         assert!(
-            body.contains("crate::modal_input::push_text("),
+            append.contains("crate::modal_input::push_text("),
             "{name} must append through modal_input::push_text so the \
                  byte cap and control-character filter apply"
         );
@@ -2635,12 +2641,13 @@ fn number_edit_selects_initial_value_or_seeds_typed_digit_and_commits_outside() 
         Some(super::NumberEditCommit::Unchanged)
     );
     let mut changed = activated.clone();
-    changed.buf = "nope".into();
+    changed.push_text("nope");
     assert_eq!(
         super::classify_number_edit(&cfg, opacity, &changed),
         Some(super::NumberEditCommit::Invalid)
     );
-    changed.buf = "1".into();
+    changed.buf.select_all();
+    changed.push_text("1");
     assert_eq!(
         super::classify_number_edit(&cfg, opacity, &changed),
         Some(super::NumberEditCommit::Save("background-opacity", "1.00".into()))
@@ -2649,6 +2656,13 @@ fn number_edit_selects_initial_value_or_seeds_typed_digit_and_commits_outside() 
     assert_eq!(
         super::classify_number_edit(&reloaded, opacity, &activated),
         Some(super::NumberEditCommit::Unchanged)
+    );
+    let mut retyped = activated;
+    retyped.push_text("8");
+    retyped.push_text("6");
+    assert_eq!(
+        super::classify_number_edit(&reloaded, opacity, &retyped),
+        Some(super::NumberEditCommit::Save("background-opacity", "0.86".into()))
     );
     assert!(matches!(
         super::classify_number_edit(&reloaded, opacity, &typed),
