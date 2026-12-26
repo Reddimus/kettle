@@ -423,9 +423,9 @@ def check_bash_command_markers(executable: str, version: bytes) -> None:
     for prompt in prompts:
         program = (
             f"PS1=''; {prompt}\n"
-            """trap 'case $BASH_COMMAND in "printf KETTLE_COMMAND_ONE") printf USER_DEBUG_%s "$?";; esac' DEBUG\n"""
+            """trap 'case $BASH_COMMAND in "printf KETTLE_COMMAND_ONE") printf "USER_DEBUG_%s_%s " "$?" "$_";; esac' DEBUG\n"""
             'source "$1"; source "$1"\n'
-            "false; printf KETTLE_COMMAND_ONE; :; false\n"
+            "false LASTARG; printf KETTLE_COMMAND_ONE; :; false\n"
             "\n"
             "printf KETTLE_COMMAND_TWO; :; false\n"
             "exit 0\n"
@@ -451,7 +451,7 @@ def check_bash_command_markers(executable: str, version: bytes) -> None:
         ]
         if (
             result.returncode != 0 or marks != expected
-            or re.findall(rb"USER_DEBUG_\d+", result.stdout) != [b"USER_DEBUG_1"]
+            or re.findall(rb"USER_DEBUG_\d+_\S+", result.stdout) != [b"USER_DEBUG_1_LASTARG"]
             or re.findall(rb"HOOK_\d+", result.stdout)[-4:] != [b"HOOK_0"] + [b"HOOK_1"] * 3
         ):
             raise RuntimeError(

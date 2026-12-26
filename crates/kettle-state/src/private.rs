@@ -794,8 +794,8 @@ fn create_one_private_dir_macos(path: &Path) -> io::Result<bool> {
         )
     })?;
 
-    // Pin the parent fd so mkdirat, fchmodat, and openat all act on the same
-    // directory entry without re-resolving mutable ancestors.
+    // Pin the parent fd so mkdirat and openat act on the same directory entry
+    // without re-resolving mutable ancestors.
     // SAFETY: `parent` is an open directory fd and `leaf_c` is NUL-terminated.
     if unsafe { libc::mkdirat(parent.as_raw_fd(), leaf_c.as_ptr(), 0o700) } != 0 {
         let error = io::Error::last_os_error();
@@ -808,37 +808,55 @@ fn create_one_private_dir_macos(path: &Path) -> io::Result<bool> {
         return Err(error);
     }
 
-    // Only this call created `leaf`. Restore 0700 before opening so a
-    // restrictive umask (such as 0400) cannot block O_RDONLY, then clear any
-    // inherited macOS ACL through the opened directory descriptor.
-    // SAFETY: `parent` stays open and `leaf_c` is NUL-terminated;
-    // AT_SYMLINK_NOFOLLOW keeps fchmodat from following a swapped symlink.
-    if unsafe {
-        libc::fchmodat(
-            parent.as_raw_fd(),
-            leaf_c.as_ptr(),
-            0o700,
-            libc::AT_SYMLINK_NOFOLLOW,
-        )
-    } != 0
-    {
-        return Err(io::Error::last_os_error());
-    }
+    // Open with O_SEARCH | O_NOFOLLOW | O_DIRECTORY before changing modes or
+    // ACLs: umasks that strip owner-read (such as 0400) still allow O_SEARCH,
+    // and any swapped symlink or non-directory is rejected before fchmod runs.
+    // Only if umask also stripped owner-execute (EACCES) and the parent is
+    // non-shared do we restore 0700 via fchmodat before reopening.
     // SAFETY: `parent` stays open and `leaf_c` is NUL-terminated; O_NOFOLLOW
-    // and O_DIRECTORY bind the opened fd to the created directory entry.
-    let fd = unsafe {
+    // and O_DIRECTORY bind the opened fd to a directory entry.
+    let mut fd = unsafe {
         libc::openat(
             parent.as_raw_fd(),
             leaf_c.as_ptr(),
-            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_DIRECTORY | libc::O_CLOEXEC,
+            libc::O_SEARCH | libc::O_NOFOLLOW | libc::O_DIRECTORY | libc::O_CLOEXEC,
         )
     };
     if fd < 0 {
-        return Err(io::Error::last_os_error());
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::PermissionDenied {
+            return Err(error);
+        }
+        unix::require_trusted_leaf_creation(&parent.metadata()?, path)?;
+        // SAFETY: `parent` stays open, trusted against sibling swaps, and
+        // `leaf_c` is NUL-terminated; AT_SYMLINK_NOFOLLOW avoids symlinks.
+        if unsafe {
+            libc::fchmodat(
+                parent.as_raw_fd(),
+                leaf_c.as_ptr(),
+                0o700,
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        } != 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: `parent` stays open and `leaf_c` is NUL-terminated.
+        fd = unsafe {
+            libc::openat(
+                parent.as_raw_fd(),
+                leaf_c.as_ptr(),
+                libc::O_SEARCH | libc::O_NOFOLLOW | libc::O_DIRECTORY | libc::O_CLOEXEC,
+            )
+        };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
     }
     // SAFETY: `fd` is a newly opened descriptor returned by `openat`.
     let dir = unsafe { File::from_raw_fd(fd) };
-    if dir.metadata()?.uid() != rustix::process::geteuid().as_raw() {
+    let metadata = dir.metadata()?;
+    if metadata.uid() != rustix::process::geteuid().as_raw() {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             format!(
@@ -846,6 +864,22 @@ fn create_one_private_dir_macos(path: &Path) -> io::Result<bool> {
                 path.display()
             ),
         ));
+    }
+    if metadata.mode() & 0o077 != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "new private directory was replaced with broader mode {:04o}: {}",
+                metadata.mode() & 0o7777,
+                path.display()
+            ),
+        ));
+    }
+    if metadata.mode() & 0o777 != 0o700 {
+        // SAFETY: `dir` owns this live directory descriptor throughout fchmod.
+        if unsafe { libc::fchmod(dir.as_raw_fd(), 0o700) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
     }
     unix::macos_acl::clear_extended_acl(&dir)?;
     Ok(true)
@@ -2256,7 +2290,10 @@ pub(crate) mod unix {
         ))
     }
 
-    fn require_trusted_leaf_creation(parent: &std::fs::Metadata, path: &Path) -> io::Result<()> {
+    pub(super) fn require_trusted_leaf_creation(
+        parent: &std::fs::Metadata,
+        path: &Path,
+    ) -> io::Result<()> {
         let writable_by_others = parent.mode() & 0o022 != 0;
         let sticky = parent.mode() & 0o1000 != 0;
         if trusted_identity(parent.uid()) && (!writable_by_others || sticky) {

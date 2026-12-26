@@ -243,9 +243,10 @@ __kettle_chain_debug() {
     previous=${previous#"trap -- '"}
     previous=${previous%"' DEBUG"}
     previous=${previous//"'\''"/"'"}
-    # Keep a failing status visible to the user trap without triggering errexit.
-    __kettle_debug_body='__kettle_debug_status=$?'$'\n'"$__kettle_debug_body"'
-__kettle_restore_status "$__kettle_debug_status" && :
+    # Keep failing status and last argument ($_) visible to the user trap
+    # without triggering errexit.
+    __kettle_debug_body='__kettle_debug_status=$? __kettle_debug_last=$_'$'\n'"$__kettle_debug_body"'
+__kettle_restore_status "$__kettle_debug_status" "$__kettle_debug_last" && : "$__kettle_debug_last"
 '"$previous"
   fi
 }
