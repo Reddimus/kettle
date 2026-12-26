@@ -617,12 +617,15 @@ fn main() -> anyhow::Result<()> {
                 install,
             } => (guard, warning, install),
             kettle_update::ProcessStart::PendingUpdate { guard } => {
-                eprintln!(
+                use std::io::Write as _;
+                let _ = writeln!(
+                    std::io::stderr(),
                     "A verified Kettle update is waiting for running windows to close; exiting this old build."
                 );
                 let code = pending_update_exit_code(bare_gui_launch);
                 if code != 0 {
-                    eprintln!(
+                    let _ = writeln!(
+                        std::io::stderr(),
                         "No requested command ran; retry after the other Kettle windows close \
                          (temporary failure, exit {code})."
                     );
@@ -635,7 +638,8 @@ fn main() -> anyhow::Result<()> {
             }
         };
     if let Some(warning) = startup_update_warning.as_deref() {
-        eprintln!("kettle update recovery: {warning}");
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr(), "kettle update recovery: {warning}");
     }
     // Log the build identity once at startup so pasted stderr for a bug
     // report shows which kettle build emitted a warning. `info` is below the

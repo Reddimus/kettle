@@ -768,39 +768,55 @@ fn create_private_dirs_macos<'a>(
 
 #[cfg(target_os = "macos")]
 fn create_one_private_dir_macos(path: &Path) -> io::Result<bool> {
+    use std::os::fd::{AsRawFd as _, FromRawFd as _};
     use std::os::unix::ffi::OsStrExt as _;
-    use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _};
+    use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
 
     let path = path.components().as_path();
-    match std::fs::DirBuilder::new().mode(0o700).create(path) {
-        Ok(()) => {}
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+    let Some(leaf) = path.file_name() else {
+        return Ok(false);
+    };
+    let parent_path = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
+    let parent = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_CLOEXEC)
+        .open(parent_path)?;
+    let leaf_c = std::ffi::CString::new(leaf.as_bytes()).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "private directory name contains an embedded NUL: {}",
+                path.display()
+            ),
+        )
+    })?;
+
+    // Pin the parent fd so mkdirat, fchmodat, and openat all act on the same
+    // directory entry without re-resolving mutable ancestors.
+    // SAFETY: `parent` is an open directory fd and `leaf_c` is NUL-terminated.
+    if unsafe { libc::mkdirat(parent.as_raw_fd(), leaf_c.as_ptr(), 0o700) } != 0 {
+        let error = io::Error::last_os_error();
+        if error.kind() == io::ErrorKind::AlreadyExists {
             if std::fs::metadata(path).is_ok_and(|metadata| metadata.is_dir()) {
                 return Ok(false);
             }
             return Err(error);
         }
-        Err(error) => return Err(error),
+        return Err(error);
     }
 
-    // Only this call created `path`. Restore 0700 before opening so a
+    // Only this call created `leaf`. Restore 0700 before opening so a
     // restrictive umask (such as 0400) cannot block O_RDONLY, then clear any
     // inherited macOS ACL through the opened directory descriptor.
-    let c_path = std::ffi::CString::new(path.as_os_str().as_bytes()).map_err(|_| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!(
-                "private directory path contains an embedded NUL: {}",
-                path.display()
-            ),
-        )
-    })?;
-    // SAFETY: `c_path` is a live NUL-terminated path; AT_SYMLINK_NOFOLLOW
-    // keeps fchmodat from following a symlink swapped in at `path`.
+    // SAFETY: `parent` stays open and `leaf_c` is NUL-terminated;
+    // AT_SYMLINK_NOFOLLOW keeps fchmodat from following a swapped symlink.
     if unsafe {
         libc::fchmodat(
-            libc::AT_FDCWD,
-            c_path.as_ptr(),
+            parent.as_raw_fd(),
+            leaf_c.as_ptr(),
             0o700,
             libc::AT_SYMLINK_NOFOLLOW,
         )
@@ -808,10 +824,20 @@ fn create_one_private_dir_macos(path: &Path) -> io::Result<bool> {
     {
         return Err(io::Error::last_os_error());
     }
-    let dir = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY | libc::O_CLOEXEC)
-        .open(path)?;
+    // SAFETY: `parent` stays open and `leaf_c` is NUL-terminated; O_NOFOLLOW
+    // and O_DIRECTORY bind the opened fd to the created directory entry.
+    let fd = unsafe {
+        libc::openat(
+            parent.as_raw_fd(),
+            leaf_c.as_ptr(),
+            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_DIRECTORY | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `fd` is a newly opened descriptor returned by `openat`.
+    let dir = unsafe { File::from_raw_fd(fd) };
     if dir.metadata()?.uid() != rustix::process::geteuid().as_raw() {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,

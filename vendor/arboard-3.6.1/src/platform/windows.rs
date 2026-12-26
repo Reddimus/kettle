@@ -230,18 +230,43 @@ mod image_data {
 			unsafe { std::ptr::write_unaligned(src, header) };
 		}
 
-		// image 0.25.10 skips 12 extra mask bytes after a BI_BITFIELDS V5 header.
-		// Its V3 reader accepts the same inline masks. Place that prefix immediately
-		// before the pixels in our private clipboard copy.
+		// image 0.25.10 skips 12 extra RGB mask bytes after a BI_BITFIELDS V5 header
+		// (matching Windows Snipping Tool's repeated-mask layout). Chrome and other
+		// apps place pixels immediately after the 124-byte V5 header; rewrite to V3
+		// only when those trailing 12 mask bytes are absent.
 		if header.bV5Size as usize == size_of::<BITMAPV5HEADER>()
 			&& header.bV5Compression == BI_BITFIELDS
+			&& header.bV5Width >= 0
+			&& header.bV5Height != i32::MIN
 		{
-			const V3_SIZE: usize = 56;
-			let start = size_of::<BITMAPV5HEADER>() - V3_SIZE;
-			dibv5.copy_within(0..V3_SIZE, start);
-			let dib = &mut dibv5[start..];
-			dib[..4].copy_from_slice(&(V3_SIZE as u32).to_le_bytes());
-			return dib;
+			let row_bytes = (u64::from(header.bV5Width as u32)
+				.saturating_mul(u64::from(header.bV5BitCount))
+				.saturating_add(31)
+				/ 32)
+				.saturating_mul(4);
+			let pixel_bytes = row_bytes.saturating_mul(u64::from(header.bV5Height.unsigned_abs()));
+			let trailing_masks = dibv5
+				.get(size_of::<BITMAPV5HEADER>()..size_of::<BITMAPV5HEADER>() + 12)
+				.is_some_and(|masks| {
+					u32::from_le_bytes(masks[0..4].try_into().unwrap()) == header.bV5RedMask
+						&& u32::from_le_bytes(masks[4..8].try_into().unwrap())
+							== header.bV5GreenMask
+						&& u32::from_le_bytes(masks[8..12].try_into().unwrap())
+							== header.bV5BlueMask
+				});
+			let has_extra_masks = trailing_masks
+				&& (dibv5.len() as u64)
+					>= (size_of::<BITMAPV5HEADER>() as u64)
+						.saturating_add(12)
+						.saturating_add(pixel_bytes);
+			if !has_extra_masks {
+				const V3_SIZE: usize = 56;
+				let start = size_of::<BITMAPV5HEADER>() - V3_SIZE;
+				dibv5.copy_within(0..V3_SIZE, start);
+				let dib = &mut dibv5[start..];
+				dib[..4].copy_from_slice(&(V3_SIZE as u32).to_le_bytes());
+				return dib;
+			}
 		}
 		dibv5
 	}
@@ -492,6 +517,22 @@ mod image_data {
 			100,
 		];
 		assert_eq!(image.bytes, EXPECTED);
+
+		// Snipping Tool layout repeats the 12-byte RGB masks after the 124-byte V5 header.
+		let mut with_masks = Vec::with_capacity(before.len() + 12);
+		with_masks.extend_from_slice(&before[..size_of::<BITMAPV5HEADER>()]);
+		with_masks[16..20].copy_from_slice(&BI_BITFIELDS.to_le_bytes());
+		with_masks[40..44].copy_from_slice(&0x00ff_0000u32.to_le_bytes());
+		with_masks[44..48].copy_from_slice(&0x0000_ff00u32.to_le_bytes());
+		with_masks[48..52].copy_from_slice(&0x0000_00ffu32.to_le_bytes());
+		with_masks.extend_from_slice(&0x00ff_0000u32.to_le_bytes());
+		with_masks.extend_from_slice(&0x0000_ff00u32.to_le_bytes());
+		with_masks.extend_from_slice(&0x0000_00ffu32.to_le_bytes());
+		with_masks.extend_from_slice(&before[size_of::<BITMAPV5HEADER>()..]);
+		let snip = read_cf_dibv5(&mut with_masks).unwrap();
+		assert_eq!(snip.width, 5);
+		assert_eq!(snip.height, 5);
+		assert_eq!(snip.bytes, EXPECTED);
 	}
 
 	#[cfg(test)]

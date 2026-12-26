@@ -91,6 +91,12 @@ pub(super) fn toggle_group(
                 && name
                     .strip_prefix("Window group ")
                     .is_some_and(|id| id.parse::<u64>().is_ok())
+                && (ws
+                    .mux
+                    .panes
+                    .values()
+                    .all(|pane| pane.group_name.as_deref() == Some(name.as_str()))
+                    || matches!(&ws.mux.broadcast, BroadcastScope::Group(b) if b == *name))
         }) {
             name.clone()
         } else {
