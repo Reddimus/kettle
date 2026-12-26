@@ -46,7 +46,6 @@ edition = "2024"
 rust-version = "1.95"
 license = "MIT"
 repository = "https://github.com/Reddimus/kettle"
-homepage = "https://github.com/Reddimus/kettle"
 readme = "README.md"
 authors = ["kettle contributors"]
 description = "A fast, cross-platform terminal workspace with tabs, splits, and automation"

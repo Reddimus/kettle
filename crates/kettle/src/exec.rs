@@ -348,14 +348,9 @@ const MAX_CONTROL_SEQUENCE_BYTES: usize = kettle_vt::control::MAX_CONTROL_SEQUEN
 
 /// A private handle to this process's standard output for exec and MCP.
 ///
-/// `Outputter` flushes after every command, so the process-global
-/// `std::io::stdout()` contributes nothing but a shared lock and a second copy
-/// of every byte on the hottest path Kettle has. It also costs correctness on
-/// Unix: bytes a failed write leaves in that global buffer are retried by the
-/// runtime's exit-time flush, on the main thread, where SIGPIPE is back at
-/// SIG_DFL — so a broken pipe kills the process by signal and discards the
-/// lifecycle's chosen exit code. A duplicated descriptor keeps protocol output
-/// out of that buffer entirely.
+/// The output worker flushes every command. A duplicate descriptor avoids
+/// the global stdout lock and keeps failed writes out of the runtime's
+/// exit-time flush.
 ///
 /// Windows keeps the standard handle deliberately: it has no SIGPIPE, and
 /// `Stdout` there transcodes to UTF-16 for `WriteConsoleW`. Raw handle writes
@@ -750,28 +745,6 @@ fn drain_recording_slice(
     }
 }
 
-/// Make the chosen exit code final once stdout has failed.
-///
-/// `main` restores SIGPIPE to SIG_DFL so ordinary pipelines
-/// (`kettle --list-themes | head`) die quietly like every other CLI. That
-/// convention is wrong from here on: the lifecycle has already converted the
-/// broken pipe into exit 74 and explained it on stderr. A later EPIPE — the
-/// runtime flushing whatever another code path had buffered on the global
-/// stdout, on the main thread, during `process::exit` — would kill Kettle by
-/// signal and discard both the code and the diagnostic.
-#[cfg(unix)]
-fn commit_output_failure_exit() {
-    // SAFETY: `signal` is async-signal-safe and SIG_IGN installs no handler
-    // state. The exec lifecycle has already stopped writing to stdout, so no
-    // thread can be mid-write when the disposition changes.
-    unsafe {
-        libc::signal(libc::SIGPIPE, libc::SIG_IGN);
-    }
-}
-
-#[cfg(not(unix))]
-fn commit_output_failure_exit() {}
-
 fn stop_after_output_failure(
     error: OutputDeliveryError,
     term: &Terminal,
@@ -781,7 +754,7 @@ fn stop_after_output_failure(
     output: &mut dyn ExecOutput,
     started: Instant,
 ) -> i32 {
-    commit_output_failure_exit();
+    crate::ignore_sigpipe();
     let _ = writeln!(
         std::io::stderr(),
         "kettle exec: stdout delivery failed: {error}"
@@ -1156,7 +1129,7 @@ fn run_exec_engine_with_recording_poll(
             finish_recording(&mut recorder, RECORD_FINISH_TIMEOUT);
             if let Err(error) = output.finish(code, started.elapsed(), OutputFinish::AbandonPending)
             {
-                commit_output_failure_exit();
+                crate::ignore_sigpipe();
                 let _ = writeln!(
                     std::io::stderr(),
                     "kettle exec: stdout delivery failed: {error}"
@@ -1662,6 +1635,16 @@ fn run_exec_engine_with_recording_poll(
                         last_pty_source_activity_at.set(Instant::now());
                         continue;
                     }
+                    // Darwin can report PTY EOF as soon as the session leader
+                    // exits, even with a live job in another process group.
+                    #[cfg(target_os = "macos")]
+                    if opts.timeout.is_some()
+                        && let Some(root) = process_tree.root
+                        && !macos_session_empty(root, false)
+                    {
+                        std::thread::sleep(IDLE_TURN);
+                        continue;
+                    }
                     if let Some(recorder) = recorder.as_mut() {
                         recorder.begin_finish();
                     }
@@ -1745,8 +1728,8 @@ fn usable_directory(cwd: &Path) -> Result<PathBuf, String> {
 
 /// Stop the command's owned process scope for timeout/cancellation.
 ///
-/// Linux freezes and kills the PTY-created session through identity-stable
-/// pidfds, while other Unix targets address the PTY process group. Windows
+/// Linux uses pidfds and macOS scans the PTY session for separate job
+/// control groups. Other Unix targets address the PTY process group. Windows
 /// containment is established inside the PTY backend before the suspended
 /// primary thread resumes, so the portable child kill reaches its Job Object.
 struct ExecProcessTree {
@@ -1811,6 +1794,58 @@ fn member_has_exited(pid: libc::pid_t) -> bool {
     std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
 }
 
+// The unreaped leader pins the session ID until Terminal::kill. A truncated
+// list or a live member requires another pass, even after a successful kill.
+#[cfg(target_os = "macos")]
+fn macos_session_empty(root: u32, terminate: bool) -> bool {
+    // SAFETY: a null buffer requests the number of process IDs.
+    let capacity = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
+    if capacity <= 0 {
+        return false;
+    }
+    let mut pids = vec![0 as libc::pid_t; capacity as usize + 32];
+    let size = std::mem::size_of_val(pids.as_slice());
+    // SAFETY: pids is writable for size bytes; the return value counts PIDs.
+    let count = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), size as libc::c_int) };
+    if count <= 0 || count as usize >= pids.len() {
+        return false;
+    }
+
+    let mut empty = true;
+    for &pid in &pids[..count as usize] {
+        if pid <= 0 || pid as u32 == std::process::id() {
+            continue;
+        }
+        // SAFETY: getsid only queries this positive PID.
+        let session = unsafe { libc::getsid(pid) };
+        if session < 0 {
+            if std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH) {
+                empty = false;
+            }
+            continue;
+        }
+        if session as u32 != root || member_has_exited(pid) {
+            continue;
+        }
+        if !terminate {
+            return false;
+        }
+        empty = false;
+        // SAFETY: recheck session membership after looking up the group.
+        // Never pass -1 (all processes) or 0 (our group) to kill.
+        unsafe {
+            let group = libc::getpgid(pid);
+            if libc::getsid(pid) == session {
+                if group > 1 {
+                    libc::kill(-group, libc::SIGKILL);
+                }
+                libc::kill(pid, libc::SIGKILL);
+            }
+        }
+    }
+    empty
+}
+
 impl ExecProcessTree {
     fn attach(term: &Terminal) -> Self {
         let root = term.child_pid();
@@ -1867,6 +1902,15 @@ impl ExecProcessTree {
             complete &= linux_kill_adopted(Some(root), Instant::now() + LINUX_ADOPTED_KILL_TIME);
         }
 
+        #[cfg(target_os = "macos")]
+        if let Ok(foreground) = term.foreground_process_group()
+            && foreground != root
+            && foreground > 1
+        {
+            // SAFETY: the PTY identifies its own foreground process group.
+            unsafe { libc::kill(-(foreground as libc::pid_t), libc::SIGKILL) };
+        }
+
         #[cfg(all(unix, not(target_os = "linux")))]
         {
             // portable-pty makes the child the leader of its terminal process
@@ -1877,24 +1921,37 @@ impl ExecProcessTree {
                 let result = unsafe { libc::kill(-group, libc::SIGKILL) };
                 if result != 0 {
                     let error = std::io::Error::last_os_error();
+                    // Darwin refuses to signal a group of zombies. The
+                    // session scan below must still verify every other group.
                     #[cfg(target_os = "macos")]
-                    if error.raw_os_error() == Some(libc::EPERM)
-                        && process_group_has_only_exited_members(group)
-                    {
-                        // macOS refuses to signal a group of zombies: the
-                        // processes have exited and only await reaping.
-                        return complete;
+                    let exited = error.raw_os_error() == Some(libc::EPERM)
+                        && process_group_has_only_exited_members(group);
+                    #[cfg(not(target_os = "macos"))]
+                    let exited = false;
+                    if !exited {
+                        if error.raw_os_error() != Some(libc::ESRCH) {
+                            let _ = writeln!(
+                                std::io::stderr(),
+                                "kettle exec: could not terminate PTY process group {group}: {error}"
+                            );
+                        }
+                        complete = false;
                     }
-                    if error.raw_os_error() != Some(libc::ESRCH) {
-                        let _ = writeln!(
-                            std::io::stderr(),
-                            "kettle exec: could not terminate PTY process group {group}: {error}"
-                        );
-                    }
-                    complete = false;
                 }
             } else {
                 complete = false;
+            }
+        }
+
+        #[cfg(target_os = "macos")]
+        {
+            let deadline = Instant::now() + Duration::from_secs(1);
+            while !macos_session_empty(root, true) {
+                if Instant::now() >= deadline {
+                    complete = false;
+                    break;
+                }
+                std::thread::sleep(IDLE_TURN);
             }
         }
 
@@ -7925,7 +7982,7 @@ wait
     #[cfg(unix)]
     #[test]
     fn committing_an_output_failure_exit_never_leaves_sigpipe_fatal() {
-        commit_output_failure_exit();
+        crate::ignore_sigpipe();
 
         // SAFETY: a null `act` queries the disposition without changing it, so
         // this observes process state that other tests share but never mutates

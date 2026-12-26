@@ -644,6 +644,91 @@ fn exec_timeout_returns_124() {
     );
 }
 
+#[cfg(unix)]
+fn assert_child_gone(pid_file: &std::path::Path) {
+    let pid: libc::pid_t = std::fs::read_to_string(pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(pid > 1);
+    // SAFETY: signal zero only probes the fixture's positive PID.
+    let result = unsafe { libc::kill(pid, 0) };
+    assert_eq!(result, -1, "child {pid} is still running");
+    assert_eq!(
+        std::io::Error::last_os_error().raw_os_error(),
+        Some(libc::ESRCH)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn closed_stderr_preserves_exec_child_cleanup() {
+    let scratch = tempfile::tempdir().unwrap();
+    let pid = scratch.path().join("pid");
+    let argv = [
+        "sh",
+        "-c",
+        r#"echo $$ > "$1"; exec sleep 30"#,
+        "sh",
+        pid.to_str().unwrap(),
+    ];
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let output = kettle()
+        .arg("exec")
+        .env("RUST_LOG", "debug")
+        .args(["--timeout", "1", "--"])
+        .args(argv)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(writer)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(124), "exec: {}", output.status);
+    assert_child_gone(&pid);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn exec_timeout_stops_same_session_process_groups() {
+    use std::os::unix::process::CommandExt as _;
+
+    if let Some(pid) = std::env::var_os("KETTLE_TEST_GROUP_PID") {
+        let mut child = Command::new("sleep")
+            .arg("30")
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        std::fs::write(pid, child.id().to_string()).unwrap();
+        if std::env::var("KETTLE_TEST_ROOT").unwrap() == "exit" {
+            std::process::exit(0);
+        }
+        child.wait().unwrap();
+        return;
+    }
+    let exe = std::env::current_exe().unwrap();
+    for root in ["wait", "exit"] {
+        let scratch = tempfile::tempdir().unwrap();
+        let pid = scratch.path().join("pid");
+        let (code, out, err) = run_exec_with_env(
+            &["--timeout", "1"],
+            &[
+                exe.to_str().unwrap(),
+                "--exact",
+                "exec_timeout_stops_same_session_process_groups",
+            ],
+            None,
+            &[
+                ("KETTLE_TEST_GROUP_PID", pid.to_str().unwrap()),
+                ("KETTLE_TEST_ROOT", root),
+            ],
+        );
+        assert_eq!(code, 124, "root {root}: {out} {err}");
+        assert_child_gone(&pid);
+    }
+}
+
 /// A descendant that leaves the PTY session with `setsid` is out of reach of
 /// the session teardown. `kettle exec` adopts it as a child subreaper, so the
 /// timeout still stops it.
