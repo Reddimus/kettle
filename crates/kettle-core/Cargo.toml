@@ -61,8 +61,9 @@ libc = "0.2"
 # in the graph through kettle-vt.
 flate2 = "1.1.9"
 # Dropdown parity: Git-for-Windows discovery via the registry
-# (HKLM/HKCU `SOFTWARE\GitForWindows\InstallPath`). Zero new lockfile
-# entries — winreg 0.10 is already in the graph as portable-pty's own dep.
+# (HKLM/HKCU `SOFTWARE\GitForWindows\InstallPath`). Uses the maintained
+# windows-sys-backed winreg 0.56 line rather than portable-pty's legacy
+# winapi-based winreg 0.10.
 winreg = "0.56"
 windows-sys = { version = "0.101", features = [
     "Win32_Foundation",

@@ -392,7 +392,7 @@ fn area_taps(from: usize, to: usize) -> Vec<Vec<(usize, f32)>> {
             (first..last)
                 .filter_map(|j| {
                     let overlap = end.min(j as f64 + 1.0) - start.max(j as f64);
-                    (overlap > 0.0).then(|| (j, (overlap / (end - start)) as f32))
+                    (overlap > 0.0).then_some((j, (overlap / (end - start)) as f32))
                 })
                 .collect()
         })

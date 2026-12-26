@@ -37,7 +37,7 @@ impl ImageSourceCrop {
     pub fn normalized(self) -> Option<(f64, f64)> {
         let full = self.full_height();
         (full.is_finite() && self.top >= 0.0 && self.height > 0.0 && self.bottom >= 0.0)
-            .then(|| (self.top / full, self.height / full))
+            .then_some((self.top / full, self.height / full))
     }
 }
 

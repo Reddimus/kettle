@@ -330,6 +330,26 @@ const _: () = {
     assert_send::<OwnedGpuDisplayHandle>();
 };
 
+/// Run `op` inside Validation, OutOfMemory, and Internal error scopes so
+/// synchronous wgpu failures (such as initial `surface.configure`) return
+/// `Err` instead of reaching the uncaptured-error callback asynchronously.
+pub(crate) fn run_in_error_scopes(
+    device: &wgpu::Device,
+    op: impl FnOnce(),
+) -> Result<(), wgpu::Error> {
+    let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
+    let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+    let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    op();
+    let validation = pollster::block_on(validation.pop());
+    let oom = pollster::block_on(oom.pop());
+    let internal = pollster::block_on(internal.pop());
+    if let Some(err) = validation.or(oom).or(internal) {
+        return Err(err);
+    }
+    Ok(())
+}
+
 /// Whether a renderer on `backend` compiles its independent pipelines on
 /// worker threads. Not on GL: wgpu's GL backend runs every device call under
 /// one context lock, held through each shader compile, so the threads would
@@ -854,7 +874,8 @@ impl Renderer {
             desired_maximum_frame_latency: 2,
         };
         if let Some(surface) = &surface {
-            surface.configure(&device, &config);
+            run_in_error_scopes(&device, || surface.configure(&device, &config))
+                .map_err(|err| anyhow!("surface configuration failed: {err}"))?;
         }
 
         // These five pipelines need only the device and the format, so a
