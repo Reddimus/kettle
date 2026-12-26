@@ -448,3 +448,33 @@ fn new_tab_joins_the_windows_active_group() {
     super::toggle_group(&mut ws, &windows, false);
     assert!(ws.mux.panes.values().all(|pane| pane.group_name.as_deref() == Some("Window group 1")));
 }
+
+#[test]
+fn split_tab_keeps_cross_window_generated_tab_group() {
+    let (mux, panes) = title_test_tab_mux(1);
+    let mut ws = WindowState::new(1, mux);
+    let empty = Default::default();
+    super::toggle_group(&mut ws, &empty, true);
+    let first_id = panes[0];
+    let name = ws.mux.panes[&first_id].group_name.clone().unwrap();
+    let (mut other_mux, other_panes) = title_test_tab_mux(1);
+    other_mux.panes.get_mut(&other_panes[0]).unwrap().group_name = Some(name.clone());
+    let mut other = WindowState::new(2, other_mux);
+    other.mux.broadcast = BroadcastScope::Group(name.clone());
+    let windows = [(2, other)].into();
+
+    let new_id = first_id + 100;
+    ws.mux.tabs[0].root = crate::mux::Node::Split {
+        dir: crate::mux::Dir::Vertical,
+        ratio: 0.5,
+        a: Box::new(crate::mux::Node::Leaf(first_id)),
+        b: Box::new(crate::mux::Node::Leaf(new_id)),
+    };
+    let split_pane = title_test_tab_mux(1).0.panes.into_values().next().unwrap();
+    ws.mux.panes.insert(new_id, split_pane);
+    ws.mux.tabs[0].focus = new_id;
+
+    super::toggle_group(&mut ws, &windows, true);
+    assert_eq!(ws.mux.panes[&first_id].group_name.as_deref(), Some(name.as_str()));
+    assert_eq!(ws.mux.panes[&new_id].group_name.as_deref(), Some(name.as_str()));
+}

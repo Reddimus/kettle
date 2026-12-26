@@ -47,19 +47,44 @@ pub(super) fn toggle_group(
     tab_scope: bool,
 ) {
     let mut reserved: HashSet<_> = windows.values().flat_map(group_names).cloned().collect();
-    let focused = ws.mux.focused().and_then(|pane| pane.group_name.clone());
-    let reusable = |name: &String| focused.as_ref() == Some(name) || !reserved.contains(name);
-    let name = if tab_scope {
-        let active = ws.mux.active;
-        let Some(tab) = ws.mux.tabs.get_mut(active) else {
+    let pane_ids: Vec<u64> = if tab_scope {
+        let Some(tab) = ws.mux.tabs.get(ws.mux.active) else {
             return;
         };
-        tab.generated_group_name = tab.generated_group_name.take().filter(reusable);
+        tab.root.leaf_ids()
+    } else {
+        ws.mux.panes.keys().copied().collect()
+    };
+    let focused = ws.mux.focused().and_then(|pane| pane.group_name.clone());
+    let reusable = |ws: &WindowState, name: &String| {
+        pane_ids.iter().any(|id| {
+            ws.mux
+                .panes
+                .get(id)
+                .and_then(|pane| pane.group_name.as_ref())
+                == Some(name)
+        }) || !reserved.contains(name)
+    };
+    let name = if tab_scope {
+        let active = ws.mux.active;
+        if !ws.mux.tabs[active]
+            .generated_group_name
+            .as_ref()
+            .is_some_and(|name| reusable(ws, name))
+        {
+            ws.mux.tabs[active].generated_group_name = None;
+        }
         reserved.extend(group_names(ws).cloned());
         generated_tab_group_name(&mut ws.mux.tabs[active], &reserved)
     } else {
         // Session restore keeps pane groups but not the generated name.
-        if let Some(name) = ws.generated_group_name.take().filter(reusable) {
+        let cached = ws
+            .generated_group_name
+            .as_ref()
+            .is_some_and(|name| reusable(ws, name))
+            .then(|| ws.generated_group_name.take())
+            .flatten();
+        if let Some(name) = cached {
             name
         } else if let Some(name) = group_names(ws).find(|name| {
             !reserved.contains(*name)
@@ -84,15 +109,6 @@ pub(super) fn toggle_group(
     if !tab_scope && !grouped {
         ws.generated_group_name = Some(name.clone());
     }
-    let pane_ids: Vec<u64> = if tab_scope {
-        ws.mux
-            .tabs
-            .get(ws.mux.active)
-            .map(|t| t.root.leaf_ids())
-            .unwrap_or_default()
-    } else {
-        ws.mux.panes.keys().copied().collect()
-    };
     for id in pane_ids {
         if let Some(p) = ws.mux.panes.get_mut(&id) {
             p.group_name = (!grouped).then(|| name.clone());
