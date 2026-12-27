@@ -7730,23 +7730,14 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn new_private_directories_under_restrictive_umasks() {
-        const CHILD: &str = "KETTLE_NEW_PRIVATE_DIRS_UMASK_CHILD";
-        if std::env::var_os(CHILD).is_none() {
-            let status = std::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "private::tests::new_private_directories_under_restrictive_umasks",
-                    "--nocapture",
-                ])
-                .env(CHILD, "1")
-                .status()
-                .unwrap();
-            assert!(
-                status.success(),
-                "restrictive-umask dir child failed: {status}"
-            );
-            return;
-        }
+        kettle_test_support::run_alone_in_child(
+            "private::tests::new_private_directories_under_restrictive_umasks",
+            check_private_directory_umasks,
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    fn check_private_directory_umasks() {
         use std::os::unix::fs::PermissionsExt as _;
 
         let root = crate::test_tempdir();
