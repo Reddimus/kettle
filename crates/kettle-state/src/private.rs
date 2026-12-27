@@ -782,12 +782,11 @@ fn create_one_private_dir_macos(path: &Path) -> io::Result<bool> {
     };
     let parent = std::fs::OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_DIRECTORY | libc::O_CLOEXEC)
+        .custom_flags(libc::O_SEARCH | libc::O_CLOEXEC)
         .open(parent_path)?;
     let leaf_c = unix::c_name(leaf, "private directory name")?;
+    let may_repair = unix::may_repair_new_directory(&parent, path)?;
 
-    // Pin the parent fd so mkdirat and openat act on the same directory entry
-    // without re-resolving mutable ancestors.
     // SAFETY: `parent` is an open directory fd and `leaf_c` is NUL-terminated.
     if unsafe { libc::mkdirat(parent.as_raw_fd(), leaf_c.as_ptr(), 0o700) } != 0 {
         let error = io::Error::last_os_error();
@@ -822,6 +821,15 @@ fn create_one_private_dir_macos(path: &Path) -> io::Result<bool> {
                 path.display()
             ),
         ));
+    }
+    if !may_repair {
+        if metadata.mode() & 0o777 != 0o700 || unix::macos_acl::has_any_extended_acl(&dir)? {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("cannot repair a replaceable directory: {}", path.display()),
+            ));
+        }
+        return Ok(true);
     }
     if metadata.mode() & 0o777 != 0o700 {
         dir.set_permissions(std::fs::Permissions::from_mode(0o700))?;
@@ -2250,6 +2258,24 @@ pub(crate) mod unix {
         ))
     }
 
+    #[cfg(target_os = "macos")]
+    pub(super) fn may_repair_new_directory(parent: &File, path: &Path) -> io::Result<bool> {
+        // A pinned parent still allows another writer to replace an entry
+        // between mkdirat and openat. Only a plain mkdir is safe there.
+        let trusted = require_trusted_leaf_creation(&parent.metadata()?, path);
+        if !macos_acl::has_any_extended_acl(parent)? {
+            return Ok(trusted.is_ok());
+        }
+        trusted?;
+        macos_acl::require_no_untrusted_mutation_grant(
+            parent,
+            path.parent().unwrap_or(Path::new(".")),
+            macos_acl::DANGEROUS_DIRECTORY_RIGHTS,
+            "private directory parent",
+        )?;
+        Ok(true)
+    }
+
     fn open_readable_directory(directory: &File) -> io::Result<File> {
         let current = c_name(OsStr::new("."), "current directory")?;
         // SAFETY: the held directory fd and NUL-terminated name are valid.
@@ -2280,9 +2306,13 @@ pub(crate) mod unix {
     pub(super) fn sync_directory_path(path: &Path, follow_link: bool) -> io::Result<()> {
         use std::os::unix::fs::OpenOptionsExt as _;
         let no_follow = if follow_link { 0 } else { libc::O_NOFOLLOW };
+        #[cfg(target_os = "macos")]
+        let access = libc::O_SEARCH;
+        #[cfg(not(target_os = "macos"))]
+        let access = libc::O_DIRECTORY;
         let directory = std::fs::OpenOptions::new()
             .read(true)
-            .custom_flags(libc::O_DIRECTORY | no_follow | libc::O_CLOEXEC)
+            .custom_flags(access | no_follow | libc::O_CLOEXEC)
             .open(path)?;
         sync_directory(&directory)
     }
@@ -7558,6 +7588,44 @@ mod tests {
             .status()
             .unwrap();
         assert!(status.success());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn private_creation_does_not_require_listing_the_parent() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let root = crate::test_tempdir();
+        for mode in [0o311, 0o333] {
+            let parent = root.path().join(format!("{mode:o}"));
+            std::fs::create_dir(&parent).unwrap();
+            std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(mode)).unwrap();
+            let result = create_private_dirs(&parent.join("a/b"));
+            std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o700)).unwrap();
+            result.unwrap();
+            assert!(parent.join("a/b").is_dir());
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn private_creation_refuses_to_repair_entries_other_users_can_replace() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        for by_acl in [false, true] {
+            let root = crate::test_tempdir();
+            let parent = root.path();
+            if by_acl {
+                add_inheritable_acl(parent, "everyone allow add_subdirectory,delete_child");
+            } else {
+                std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o775)).unwrap();
+            }
+            add_inheritable_acl(parent, "everyone allow list,directory_inherit");
+            let path = parent.join("new");
+            let result = create_private_dirs(&path);
+            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+            assert!(!path.exists());
+        }
     }
 
     #[cfg(target_os = "macos")]
