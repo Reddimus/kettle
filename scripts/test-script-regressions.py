@@ -485,12 +485,14 @@ items.addObject(item);
         with patch.object(mermaid.subprocess, 'run', side_effect=listing):
             self.assertEqual(mermaid.tracked_markdown(), list(map(Path, names)))
 
-    def test_mermaid_keeps_failure_before_launch_skip(self):
+    diagram = '```mermaid\ngraph LR\nA-->B\n```\n'
+
+    def check_mermaid(self, documents, render):
         mermaid = load('check-mermaid')
         with tempfile.TemporaryDirectory() as raw:
-            sources = [Path(raw) / name for name in ('broken.md', 'later.md')]
-            for source in sources:
-                source.write_text('```mermaid\ninvalid\n```\n')
+            sources = [Path(raw) / f'{i}.md' for i in range(len(documents))]
+            for source, text in zip(sources, documents):
+                source.write_text(text, encoding='utf-8')
             output = io.StringIO()
             with patch.object(sys, 'argv', ['check-mermaid.py']), \
                  patch.dict(os.environ, {'KETTLE_MERMAID_REQUIRED': '0'}), \
@@ -498,13 +500,51 @@ items.addObject(item);
                  patch.object(mermaid.shutil, 'which', return_value='npx'), \
                  patch.object(mermaid, 'find_chrome', return_value='chrome'), \
                  patch.object(mermaid.time, 'sleep'), \
-                 patch.object(mermaid.subprocess, 'run', side_effect=[
-                     subprocess.CompletedProcess([], 1, '', 'diagram parser error'),
-                     *[subprocess.CompletedProcess([], 1, '', 'Failed to launch ChromeLauncher')] * 3]), \
-                 contextlib.redirect_stderr(output), contextlib.redirect_stdout(io.StringIO()):
-                code = mermaid.main()
-            self.assertEqual(code, 1, 'known diagram failure was skipped')
-            self.assertIn('diagram parser error', output.getvalue())
+                 patch.object(mermaid.subprocess, 'run', side_effect=render) as run, \
+                 contextlib.redirect_stderr(output), contextlib.redirect_stdout(output):
+                return mermaid.main(), run.call_count, output.getvalue()
+
+    def test_mermaid_renders_all_documents_in_one_launch(self):
+        def render(argv, *, cwd, **kwargs):
+            text = (Path(cwd) / argv[argv.index('-i') + 1]).read_text(encoding='utf-8')
+            self.assertEqual(re.findall(r'\w-->\w', text), ['A-->B', 'A-->B', 'C-->D'])
+            target = Path(cwd) / argv[argv.index('-o') + 1]
+            for i in range(1, 4):
+                target.with_name(f'{target.stem}-{i}.svg').write_bytes(b'<svg/>')
+            return subprocess.CompletedProcess(argv, 0, '', '')
+
+        docs = [self.diagram * 2, self.diagram.replace('A-->B', 'C-->D')]
+        code, calls, output = self.check_mermaid(docs, render)
+        self.assertEqual((code, calls), (0, 1), output)
+
+    def test_mermaid_rejects_a_silently_missing_diagram(self):
+        def incomplete(argv, *, cwd, **kwargs):
+            target = Path(cwd) / argv[argv.index('-o') + 1]
+            target.with_name(f'{target.stem}-1.svg').write_bytes(b'<svg/>')
+            return subprocess.CompletedProcess(argv, 0, '', '')
+
+        code, _, output = self.check_mermaid([self.diagram * 2], incomplete)
+        self.assertEqual(code, 1, output)
+        self.assertIn('0.md', output)
+
+    def test_mermaid_cannot_close_a_fence_in_another_document(self):
+        docs = [self.diagram.removesuffix('```\n'), '```\n' + self.diagram]
+        code, _, output = self.check_mermaid(docs, AssertionError('unclosed block reached the renderer'))
+        self.assertEqual(code, 1, output)
+        self.assertIn('0.md', output)
+
+    def test_mermaid_does_not_skip_parser_errors_that_quote_launch_messages(self):
+        message = 'UnknownDiagramError: ChromeLauncher\nError: Failed to launch the browser process'
+        failure = subprocess.CompletedProcess([], 1, '', message)
+        code, calls, output = self.check_mermaid([self.diagram], [failure] * 3)
+        self.assertEqual((code, calls), (1, 1), output)
+
+    def test_mermaid_keeps_failure_before_launch_skip(self):
+        results = [subprocess.CompletedProcess([], 1, '', 'diagram parser error'),
+                   *[subprocess.CompletedProcess([], 1, '', 'Error: Failed to launch the browser process')] * 3]
+        code, _, output = self.check_mermaid([self.diagram] * 2, results)
+        self.assertEqual(code, 1, 'known diagram failure was skipped')
+        self.assertIn('diagram parser error', output)
 
     def test_fish_pty_does_not_inherit_multiplexer(self):
         shell = load('check-shell-integration')

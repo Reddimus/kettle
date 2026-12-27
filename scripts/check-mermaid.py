@@ -23,8 +23,8 @@ from __future__ import annotations
 
 import argparse
 import json
-import re
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -49,14 +49,9 @@ CHROME_CANDIDATES = (
 )
 
 
-# A real fence starts a line. Prose that *mentions* ```mermaid inside a longer
-# backtick span is not a diagram, and counting it inflates the total and invites
-# a hunt for a block that does not exist.
-FENCE = re.compile(r"^```mermaid\s*$", re.M)
-
-
-def diagram_count(text: str) -> int:
-    return len(FENCE.findall(text))
+# Match the CLI's line-oriented Markdown fences without counting inline examples.
+FENCE = re.compile(r"^[ \t]*(```|:::)mermaid[ \t]*$", re.M)
+BLOCK = re.compile(FENCE.pattern + r"\n.*?^[ \t]*\1[ \t]*$", re.M | re.S)
 
 
 def tracked_markdown() -> list[Path]:
@@ -89,7 +84,50 @@ LAUNCH_ATTEMPTS = 3
 
 
 def is_launch_failure(output: str) -> bool:
-    return "ChromeLauncher" in output or "Failed to launch" in output
+    # The parser can quote arbitrary lines of the diagram after the first error.
+    error = re.search(r"^\w*Error: .*", output, re.M)
+    if error and error[0].startswith("Error: Failed to launch the browser process"):
+        return True
+    return re.search(r"^ +at (?:async )?ChromeLauncher\.launch \(", output, re.M) is not None
+
+
+def render(blocks: list[str], chrome: str) -> str | None:
+    for attempt in range(LAUNCH_ATTEMPTS):
+        # Neither a locked profile nor partial output should survive a retry.
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / "input.md").write_text("\n\n".join(blocks) + "\n", encoding="utf-8")
+            config = {
+                "executablePath": chrome,
+                "headless": True,
+                "args": [
+                    "--no-sandbox",
+                    "--disable-gpu",
+                    "--disable-dev-shm-usage",
+                    f"--user-data-dir={folder / 'profile'}",
+                ],
+            }
+            (folder / "browser.json").write_text(json.dumps(config), encoding="utf-8")
+            result = subprocess.run(
+                [
+                    "npx", "--yes", MERMAID_CLI, "-i", "input.md", "-o", "chart.svg",
+                    "-j", "2", "-p", "browser.json", "-q",
+                ],
+                capture_output=True,
+                text=True,
+                cwd=folder,
+            )
+            if result.returncode == 0:
+                # The CLI also succeeds when it silently skips a fence.
+                for index in range(1, len(blocks) + 1):
+                    chart = folder / f"chart-{index}.svg"
+                    if not chart.is_file() or not chart.stat().st_size:
+                        return f"Missing diagram {index} of {len(blocks)}"
+                return None
+            error = (result.stderr + result.stdout).strip() or f"Exit {result.returncode}"
+            if not is_launch_failure(error) or attempt + 1 == LAUNCH_ATTEMPTS:
+                return error
+        time.sleep(2 ** (attempt + 1))
 
 
 def main() -> int:
@@ -99,12 +137,22 @@ def main() -> int:
     )
     args = parser.parse_args()
 
-    files = [p for p in tracked_markdown() if diagram_count(p.read_text(encoding="utf-8"))]
-    blocks = sum(diagram_count(p.read_text(encoding="utf-8")) for p in files)
-    print(f"mermaid check: {blocks} block(s) across {len(files)} file(s)")
+    files = {}
+    for source in tracked_markdown():
+        text = source.read_text(encoding="utf-8")
+        count = len(FENCE.findall(text))
+        if count:
+            # A closing fence in another document must not complete this one.
+            blocks = [match[0] for match in BLOCK.finditer(text)]
+            if len(blocks) != count:
+                print(f"Unclosed Mermaid block in {source}", file=sys.stderr)
+                return 1
+            files[source] = blocks
+    blocks = [block for group in files.values() for block in group]
+    print(f"mermaid check: {len(blocks)} block(s) across {len(files)} file(s)")
     if args.list:
-        for p in files:
-            print(f"  {p}  ({diagram_count(p.read_text(encoding='utf-8'))})")
+        for source, group in files.items():
+            print(f"  {source}  ({len(group)})")
         return 0
     if not files:
         return 0
@@ -115,81 +163,28 @@ def main() -> int:
     if chrome is None:
         return skip_or_fail("no Chrome/Chromium found for mermaid-cli")
 
-    failures: list[tuple[Path, str]] = []
-    with tempfile.TemporaryDirectory() as tmp:
-        tmpdir = Path(tmp)
-        # mermaid-cli reads its browser settings from a config file; passing the
-        # executable explicitly avoids depending on a puppeteer download.
-        def write_config(attempt: int) -> Path:
-            # A fresh profile per attempt, so a browser that died on launch
-            # leaves no lock behind for the retry.
-            config = tmpdir / f"puppeteer-{attempt}.json"
-            config.write_text(
-                json.dumps(
-                    {
-                        "executablePath": chrome,
-                        "headless": True,
-                        "args": [
-                            "--no-sandbox",
-                            "--disable-gpu",
-                            "--disable-dev-shm-usage",
-                            f"--user-data-dir={tmpdir / f'profile-{attempt}'}",
-                        ],
-                    }
-                ),
-                encoding="utf-8",
-            )
-            return config
+    error = render(blocks, chrome)
+    if error is None:
+        for source in files:
+            print(f"  ok   {source}")
+        return 0
+    if is_launch_failure(error):
+        print("\n".join(error.splitlines()[-15:]), file=sys.stderr)
+        return skip_or_fail(
+            f"mermaid-cli could not launch {chrome} in {LAUNCH_ATTEMPTS} attempts"
+        )
 
-        for index, source in enumerate(files):
-            # One invocation per FILE, not per block: mermaid-cli's Markdown mode
-            # compiles every block in a single browser launch. Launching once per
-            # block was flaky enough to report different files broken on
-            # different runs, which is a gate that cannot be believed.
-            staged = tmpdir / f"{index}-{source.name}"
-            staged.write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
-            rendered = tmpdir / f"rendered-{staged.name}"
-            # A browser that fails to start is the runner's problem, not the
-            # diagram's: retry the launch with backoff. A diagram that fails
-            # to render fails at once.
-            for attempt in range(LAUNCH_ATTEMPTS):
-                result = subprocess.run(
-                    [
-                        "npx", "--yes", MERMAID_CLI,
-                        "-i", str(staged),
-                        "-o", str(rendered),
-                        "-p", str(write_config(attempt)),
-                        "-q",
-                    ],
-                    capture_output=True,
-                    text=True,
-                    cwd=tmpdir,
-                )
-                output = (result.stderr or "") + (result.stdout or "")
-                if result.returncode == 0 or not is_launch_failure(output):
-                    break
-                if attempt + 1 < LAUNCH_ATTEMPTS:
-                    time.sleep(2 ** (attempt + 1))
-            if result.returncode == 0:
-                print(f"  ok   {source}")
-                continue
-            if is_launch_failure(output):
-                for line in output.strip().splitlines()[-15:]:
-                    print(f"    {line}", file=sys.stderr)
-                if failures:
-                    break
-                return skip_or_fail(
-                    f"mermaid-cli could not launch {chrome} in {LAUNCH_ATTEMPTS} attempts"
-                )
-            failures.append((source, output.strip()))
+    # Keep the batch failure even if an individual run fails to launch.
+    print(error, file=sys.stderr)
+    for source, group in files.items():
+        detail = render(group, chrome) if len(files) > 1 else error
+        if detail:
+            if is_launch_failure(detail):
+                break
             print(f"  FAIL {source}")
-
-    for source, output in failures:
-        print(f"\n--- {source} ---", file=sys.stderr)
-        for line in output.splitlines():
-            if line.strip():
-                print(f"    {line}", file=sys.stderr)
-    return 1 if failures else 0
+            if len(files) > 1:
+                print(f"\n--- {source} ---\n{detail}", file=sys.stderr)
+    return 1
 
 
 if __name__ == "__main__":
