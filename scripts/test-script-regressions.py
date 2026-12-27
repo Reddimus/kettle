@@ -310,6 +310,13 @@ class ScriptRegressionTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(check.at_bare_prompt({'text': text + '\n\n'}), expected)
 
+    def test_prompt_after_timeout_requires_output_beyond_the_command_echo(self):
+        check = load('check-command-correlation')
+        echo = "PROBE> printf 'LATE_DONE\\n'\n"
+        for output, ready in [("", False), ("LATE_DONE\n", True)]:
+            screen = {'text': echo + output + "PROBE> "}
+            self.assertEqual(check.at_bare_prompt(screen, "LATE_DONE"), ready)
+
     def test_fish_vi_check_types_escape_only_at_the_prompt(self):
         tree = ast.parse((SCRIPTS / 'check-command-correlation.py').read_text())
         block = next(n for n in ast.walk(tree) if isinstance(n, ast.If)
@@ -501,18 +508,11 @@ items.addObject(item);
 
     def test_fish_pty_does_not_inherit_multiplexer(self):
         shell = load('check-shell-integration')
-        tree = ast.parse((SCRIPTS / 'check-shell-integration.py').read_text())
-        function = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'check_fish')
-        start = next(i for i, n in enumerate(function.body) if isinstance(n, ast.Assign)
-                     and any(isinstance(t, ast.Name) and t.id == 'env' for t in n.targets))
-        end = next(i for i in range(start, len(function.body)) if isinstance(function.body[i], ast.Assign)
-                   and any(isinstance(t, ast.Name) and t.id == 'process' for t in function.body[i].targets))
-        namespace = vars(shell).copy()
         with patch.dict(os.environ, {'TMUX': 'outer', 'STY': 'outer'}, clear=True):
-            exec(compile(ast.Module(function.body[start:end], type_ignores=[]), '<fixture>', 'exec'), namespace)
-            self.assertNotIn('TMUX', namespace['env'])
-            self.assertNotIn('STY', namespace['env'])
-            self.assertEqual(os.environ['TMUX'], 'outer')
+            env = shell.fish_pty_environment()
+            for name in ('TMUX', 'STY'):
+                self.assertNotIn(name, env)
+                self.assertEqual(os.environ[name], 'outer')
 
     def test_username_completion_prefix_is_native_singleton(self):
         shell = load('check-shell-integration')

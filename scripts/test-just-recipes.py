@@ -106,6 +106,7 @@ class JustRecipeTests(unittest.TestCase):
                 for target in (
                     "scripts/check-quick-terminal-portal.py --self-test",
                     "scripts/test-vm-launcher.py",
+                    "scripts/perf/perf-build-self-test.py",
                 ):
                     matches = [line for line in lines if target in line]
                     self.assertEqual(

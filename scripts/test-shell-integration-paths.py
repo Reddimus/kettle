@@ -3,6 +3,7 @@
 
 import importlib.util
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -142,7 +143,7 @@ printf 'PROVIDER_CALLS=%s;BUFFER=<%s>' $KETTLE_CALLS "$KETTLE_BUFFER"
                     integration.mkdir()
                     shutil.copy2(MODULE.INTEGRATION / "kettle.fish", integration / "kettle.fish")
                     with mock.patch.object(MODULE, "INTEGRATION", integration):
-                        MODULE.check_fish(shutil.which("fish"))
+                        MODULE.check_fish_bindings(shutil.which("fish"))
 
     def test_fish_custom_mode_waits_for_prompt_sync_before_key_delivery(self):
         import select
@@ -189,7 +190,7 @@ printf 'PROVIDER_CALLS=%s;BUFFER=<%s>' $KETTLE_CALLS "$KETTLE_BUFFER"
             mock.patch.object(MODULE.os, "write", side_effect=checked_write),
             mock.patch("select.select", side_effect=buffered_select),
         ):
-            MODULE.check_fish(shutil.which("fish"))
+            MODULE.check_fish_bindings(shutil.which("fish"))
         self.assertTrue(state["checked"])
 
 
@@ -234,7 +235,8 @@ class PowerShellAcceptanceTests(unittest.TestCase):
         process = subprocess.Popen(
             [shutil.which("pwsh"), "-NoLogo", "-NoProfile", "-NoExit", "-Command",
              preamble + "Import-Module PSReadLine; "
-             "Set-PSReadLineOption -HistorySaveStyle SaveNothing -PredictionSource None; "
+             "Set-PSReadLineOption -HistorySaveStyle SaveNothing -PredictionSource None "
+             "-ContinuationPrompt 'KETTLE_CONT> '; "
              "[Microsoft.PowerShell.PSConsoleReadLine]::ClearHistory(); "
              f". '{integration}'; function global:prompt {{ 'KETTLE_READY> ' }}"],
             stdin=slave, stdout=slave, stderr=slave,
@@ -242,7 +244,7 @@ class PowerShellAcceptanceTests(unittest.TestCase):
         )
         os.close(slave)
 
-        def drain(seconds, until=None):
+        def drain_until(pattern, seconds=10):
             output = b""
             deadline = time.monotonic() + seconds
             while time.monotonic() < deadline:
@@ -258,30 +260,25 @@ class PowerShellAcceptanceTests(unittest.TestCase):
                 while b"\x1b[6n" in output:
                     output = output.replace(b"\x1b[6n", b"", 1)
                     os.write(master, b"\x1b[1;1R")
-                if until is not None and until in output:
-                    break
-            return output
+                if re.search(pattern, output, re.DOTALL):
+                    return output
+            self.fail(f"PowerShell did not reach {pattern!r}: {output[-1024:]!r}")
 
         try:
-            ready = drain(15, b"KETTLE_READY>")
-            self.assertIn(b"KETTLE_READY>", ready)
-            drain(0.3)
-            os.write(master, b"if ($true) {\r")
-            editing = drain(0.6)
-            self.assertNotIn(MODULE.OSC_C, editing,
-                             "incomplete input must not emit a command-start mark")
-            os.write(master, b"Write-Output ('KETTLE_' + 'ACCEPTED')\r")
-            editing = drain(0.6)
-            self.assertNotIn(MODULE.OSC_C, editing)
+            drain_until(b"KETTLE_READY>", 15)
+            for line in (b"if ($true) {", b"Write-Output ('KETTLE_' + 'ACCEPTED')"):
+                os.write(master, line + b"\r")
+                # PSReadLine repaints the previous continuation prompt as we
+                # type. Only the one after Enter clears the card is fresh.
+                editing = drain_until(rb"\x1b\]777;kettle-completion;4;clear;.*KETTLE_CONT>")
+                self.assertNotIn(MODULE.OSC_C, editing,
+                                 "incomplete input must not emit a command-start mark")
             os.write(master, b"}\r")
-            submitted = drain(10, b"KETTLE_ACCEPTED")
-            self.assertIn(b"KETTLE_ACCEPTED", submitted)
+            submitted = drain_until(b"KETTLE_ACCEPTED.*KETTLE_READY>")
             self.assertEqual(submitted.count(MODULE.OSC_C), 1)
             # A one-line command is complete at once.
-            drain(0.3)
             os.write(master, b"Write-Output ('KETTLE_' + 'SINGLE')\r")
-            single = drain(10, b"KETTLE_SINGLE")
-            self.assertIn(b"KETTLE_SINGLE", single)
+            single = drain_until(b"KETTLE_SINGLE.*KETTLE_READY>")
             self.assertEqual(single.count(MODULE.OSC_C), 1)
         finally:
             process.terminate()
