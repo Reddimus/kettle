@@ -554,11 +554,19 @@ fn regrouping_a_split_tab_resumes_its_retained_broadcast() {
 
     super::toggle_group(&mut ws, &windows, true);
     spawn_test_pane(&mut ws.mux, None);
-    let mut other = title_test_tab_mux(1).0;
-    other.dock_tab(ws.mux.detach_tab(0).unwrap(), 1);
-    ws.mux.dock_tab(other.detach_tab(1).unwrap(), 1);
+    let mut other = WindowState::new(2, title_test_tab_mux(1).0);
+    other.mux.dock_tab(ws.mux.detach_tab(0).unwrap(), 1);
+    ws.mux.dock_tab(other.mux.detach_tab(1).unwrap(), 1);
     super::toggle_group(&mut ws, &windows, true);
     assert_eq!(ws.mux.broadcast_target_ids().len(), 2);
+
+    other.mux.dock_tab(ws.mux.detach_tab(1).unwrap(), 1);
+    let windows = [(1, ws)].into();
+    super::toggle_group(&mut other, &windows, true);
+    let scope = &windows[&1].mux.broadcast;
+    assert!(other.mux.foreign_target_ids(scope).is_empty());
+    super::toggle_group(&mut other, &windows, true);
+    assert_eq!(other.mux.foreign_target_ids(scope).len(), 2);
 }
 
 #[test]
@@ -653,18 +661,21 @@ fn restored_window_toggle_distinguishes_generated_and_explicit_names() {
 
 #[test]
 fn new_tab_joins_the_windows_active_group() {
-    let mut ws = WindowState::new(1, title_test_tab_mux(1).0);
-    let windows = Default::default();
-    super::toggle_group(&mut ws, &windows, false);
-    ws.mux.broadcast = BroadcastScope::Group("Window group 1".into());
-    spawn_test_pane(&mut ws.mux, None);
-    super::toggle_group(&mut ws, &windows, false);
-    assert!(
-        ws.mux
-            .panes
-            .values()
-            .all(|pane| pane.group_name.as_deref() == Some("Window group 1"))
-    );
+    for moved in [false, true] {
+        let mut ws = WindowState::new(1, title_test_tab_mux(1).0);
+        let mut windows = Default::default();
+        super::toggle_group(&mut ws, &windows, false);
+        ws.mux.broadcast = BroadcastScope::Group("Window group 1".into());
+        spawn_test_pane(&mut ws.mux, None);
+        if moved {
+            let mut other = WindowState::new(2, Mux::new());
+            other.mux.dock_tab(ws.mux.detach_tab(0).unwrap(), 0);
+            windows.insert(2, other);
+            spawn_test_pane(&mut ws.mux, None);
+        }
+        super::toggle_group(&mut ws, &windows, false);
+        assert_eq!(ws.mux.broadcast_target_ids().len(), 2, "moved={moved}");
+    }
 }
 
 #[test]

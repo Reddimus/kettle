@@ -4574,9 +4574,16 @@ impl Mux {
         Some(DetachedTab { tab, panes })
     }
 
-    pub(crate) fn group_names(&self) -> impl Iterator<Item = &String> {
+    pub(crate) fn has_departed_member(&self, group: WindowGroup) -> bool {
+        self.panes
+            .values()
+            .any(|pane| pane.departed_window_group == Some(group))
+    }
+
+    pub(crate) fn group_names(&self, tab: Option<&Tab>) -> impl Iterator<Item = &String> {
+        let retained = self.broadcast_tab_away && tab.is_some_and(|t| self.broadcasts_tab_group(t));
         let broadcast = match &self.broadcast {
-            BroadcastScope::Group(name) => Some(name),
+            BroadcastScope::Group(name) if !retained => Some(name),
             _ => None,
         };
         broadcast.into_iter().chain(
@@ -4630,8 +4637,7 @@ impl Mux {
         self.forget_empty_groups(|name| incoming.contains(name) && returning != Some(name));
         if let Some(name) = &dt.tab.generated_group_name
             && !incoming.contains(name.as_str())
-            && self.group_names().any(|local| local == name)
-            && !(self.broadcast_tab_away && self.broadcasts_tab_group(&dt.tab))
+            && self.group_names(Some(&dt.tab)).any(|local| local == name)
         {
             dt.tab.generated_group_name = None;
         }

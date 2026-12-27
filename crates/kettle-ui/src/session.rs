@@ -20,14 +20,18 @@ const MAX_SESSION_BYTES: u64 = 16 * 1024 * 1024;
 
 // A different window can reuse the number while this group is empty.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct WindowGroup {
-    pub number: u64,
-    pub owner: u64,
+#[serde(untagged)]
+pub(crate) enum WindowGroup {
+    Owned { number: u64, owner: u64 },
+    Number(u64),
 }
 
 impl WindowGroup {
     pub fn name(self) -> String {
-        format!("Window group {}", self.number)
+        let number = match self {
+            Self::Owned { number, .. } | Self::Number(number) => number,
+        };
+        format!("Window group {number}")
     }
 }
 
@@ -517,13 +521,21 @@ impl Session {
                 },
             )?;
         } else {
-            for window in &self.windows {
+            for (index, window) in self.windows.iter().enumerate() {
+                // Numeric snapshots can repeat a group number in windows with empty groups.
+                let generated_window_group = match window.generated_window_group {
+                    Some(WindowGroup::Number(number)) => Some(WindowGroup::Owned {
+                        number,
+                        owner: index as u64 + 1,
+                    }),
+                    group => group,
+                };
                 push(
                     &mut restore,
                     &mut total_panes,
                     RestoreWindowRef {
                         tabs: &window.tabs,
-                        generated_window_group: window.generated_window_group,
+                        generated_window_group,
                         active: window.active,
                         geometry: window.geometry,
                     },
@@ -2605,6 +2617,19 @@ mod tests {
         assert_eq!(wins[1].tabs.len(), 2);
         assert_eq!(wins[1].active, 1);
         assert!(!back.is_empty());
+    }
+
+    #[test]
+    fn restored_numeric_groups_have_distinct_owners() {
+        let window = r#"{"tabs":[{"root":{"Leaf":{"cwd":null}}}],"generated_window_group":3}"#;
+        let json = format!(r#"{{"tabs":[],"active":0,"windows":[{window},{window}]}}"#);
+        let session: Session = serde_json::from_str(&json).unwrap();
+        let windows = session.validated_restore_windows().unwrap();
+        let first = windows[0].generated_window_group.unwrap();
+        let second = windows[1].generated_window_group.unwrap();
+        assert_eq!(first.name(), "Window group 3");
+        assert_eq!(first.name(), second.name());
+        assert!(first != second);
     }
 
     #[test]

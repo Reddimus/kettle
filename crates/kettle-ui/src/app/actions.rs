@@ -32,20 +32,20 @@ pub(super) fn toggle_group(
     windows: &std::collections::BTreeMap<u64, WindowState>,
     tab_scope: bool,
 ) {
-    let mut reserved: HashSet<_> = windows
-        .values()
-        .flat_map(|w| w.mux.group_names())
-        .cloned()
-        .collect();
-    let pane_ids: Vec<u64> = if tab_scope {
+    let focused = ws.mux.focused().and_then(|pane| pane.group_name.clone());
+    let (pane_ids, tab) = if tab_scope {
         let Some(tab) = ws.mux.tabs.get(ws.mux.active) else {
             return;
         };
-        tab.root.leaf_ids()
+        (tab.root.leaf_ids(), Some(tab))
     } else {
-        ws.mux.panes.keys().copied().collect()
+        (ws.mux.panes.keys().copied().collect(), None)
     };
-    let focused = ws.mux.focused().and_then(|pane| pane.group_name.clone());
+    let mut reserved: HashSet<_> = windows
+        .values()
+        .flat_map(|w| w.mux.group_names(tab))
+        .cloned()
+        .collect();
     let has_member = |name: &String| {
         pane_ids.iter().any(|id| {
             ws.mux
@@ -55,10 +55,10 @@ pub(super) fn toggle_group(
                 == Some(name)
         })
     };
-    let name = if tab_scope {
+    let name = if let Some(tab) = tab {
         let active = ws.mux.active;
         reserved.extend(ws.mux.panes.values().filter_map(|p| p.group_name.clone()));
-        if ws.mux.tabs[active]
+        if tab
             .generated_group_name
             .as_ref()
             .is_some_and(|name| reserved.contains(name) && !has_member(name))
@@ -70,20 +70,22 @@ pub(super) fn toggle_group(
             reserved.insert(name.clone());
         }
         generated_tab_group_name(&mut ws.mux.tabs[active], &reserved)
-    } else if let Some(name) = ws
-        .mux
-        .generated_window_group
-        .map(crate::session::WindowGroup::name)
-        .filter(|name| !reserved.contains(name) || has_member(name))
-    {
+    } else if let Some(name) = ws.mux.generated_window_group.and_then(|group| {
+        let name = group.name();
+        (!reserved.contains(&name)
+            || has_member(&name)
+            || windows.values().any(|w| w.mux.has_departed_member(group)))
+        .then_some(name)
+    }) {
         name
     } else {
-        reserved.extend(ws.mux.group_names().cloned());
-        let mut group = crate::session::WindowGroup {
-            number: ws.seq,
-            owner: ws.seq,
-        };
+        reserved.extend(ws.mux.group_names(None).cloned());
+        let mut number = ws.seq;
         loop {
+            let group = crate::session::WindowGroup::Owned {
+                number,
+                owner: ws.seq,
+            };
             let name = group.name();
             // Restore can give a different window the original owner's sequence.
             if !reserved.contains(&name)
@@ -94,7 +96,7 @@ pub(super) fn toggle_group(
                 ws.mux.generated_window_group = Some(group);
                 break name;
             }
-            group.number = group.number.wrapping_add(1);
+            number = number.wrapping_add(1);
         }
     };
     let grouped = focused.as_ref() == Some(&name);
