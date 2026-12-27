@@ -128,6 +128,21 @@ fn dbus_skips_extension_fields_but_rejects_field_zero() {
     }
 }
 
+#[test]
+fn dbus_ignores_unknown_flags_but_keeps_known_ones() {
+    use zbus::message::{Flags, PrimaryHeader};
+    use zbus::zvariant::{
+        LE,
+        serialized::{Context, Data},
+    };
+
+    let known = Flags::NoReplyExpected as u8;
+    let bytes = [b'l', 1, known | 0x08, 1, 0, 0, 0, 0, 1, 0, 0, 0];
+    let data = Data::new(&bytes[..], Context::new_dbus(LE, 0));
+    let (header, _) = data.deserialize::<PrimaryHeader>().unwrap();
+    assert_eq!(header.flags().bits(), known);
+}
+
 const LONG: u32 = 8 * 1024 * 1024;
 
 #[test]

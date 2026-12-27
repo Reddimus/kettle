@@ -397,18 +397,19 @@ fn get_unix_peer_creds_blocking(fd: RawFd) -> std::io::Result<crate::fdo::Connec
         let mut buf = vec![0u8; 16384];
         let mut result: *mut libc::passwd = std::ptr::null_mut();
 
-        unsafe {
+        let status = unsafe {
             libc::getpwuid_r(
                 uid,
                 &mut passwd,
                 buf.as_mut_ptr() as *mut libc::c_char,
                 buf.len(),
                 &mut result,
-            );
-        }
+            )
+        };
 
-        if !result.is_null() {
-            let username = unsafe { std::ffi::CStr::from_ptr((*result).pw_name) };
+        if status == 0 && !result.is_null() && !passwd.pw_name.is_null() {
+            // On success getpwuid_r fills passwd and stores the name in buf.
+            let username = unsafe { std::ffi::CStr::from_ptr(passwd.pw_name) };
 
             // Get supplementary groups.
             let mut ngroups = 64i32;

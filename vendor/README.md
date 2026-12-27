@@ -1145,7 +1145,10 @@ Linux accessibility requires zbus 5. As of 2026-12-27 only zbus 6.9.0
 has the [upstream fix](https://github.com/z-galaxy/zbus/pull/2251)
 for RUSTSEC-2026-0724. The backport in `message/field_code.rs` and
 `message/fields.rs` skips unknown header fields and still rejects code zero.
-The Linux `dbus_bound` tests check both cases through the public header API.
+In `message/header.rs`, zbus 5 drops unknown flag bits while preserving known
+ones. The Linux `dbus_bound` tests check both rules through the public API.
+`connection/socket/unix.rs` checks that the user lookup succeeded before
+reading the name from the caller's `passwd` record.
 
 The crates.io archive `zbus-5.19.0.crate` has SHA-256
 `5db4be7c075cb421e4b7ee645541604239bd243ba7c357511f4ff3a74b555907`.

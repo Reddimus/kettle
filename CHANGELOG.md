@@ -27,7 +27,7 @@ condensed to user-visible changes; for the full original notes, run
   signal masks. Clipboard image decoding on Windows and Linux and terminal
   color parsing now enforce size limits.
 - Linux keeps its D-Bus connections when a message uses an unfamiliar
-  header field.
+  header field or flag.
 - Windows releases clipboard memory on failed copies and retries smaller
   writes when a ConPTY pipe has little space left.
 - A closed diagnostic pipe no longer interrupts child cleanup in `kettle exec`
