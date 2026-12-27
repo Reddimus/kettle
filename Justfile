@@ -222,7 +222,7 @@ vendor-pty-check:
     cargo test --locked --manifest-path vendor/Cargo.toml --target-dir target/vendor-check -p portable-pty --features serde_support
     cargo clippy --locked --manifest-path vendor/Cargo.toml --target-dir target/vendor-check -p portable-pty --all-targets --features serde_support -- -D warnings
 
-# The clipboard backport has display-free Linux tests; other hosts check format.
+# Test and lint the clipboard patches on the current platform.
 vendor-clipboard-check:
     {{scope_python}} scripts/check-arboard-uri-list.py
 
