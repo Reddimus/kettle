@@ -750,12 +750,12 @@ pub(super) fn apply_mux_title_edit(mux: &mut Mux, state: &TitleEditState) -> boo
                 }
                 _ => return false,
             };
-            mux.forget_broadcast_origin_if(|name, _| name == value);
             for id in ids {
                 if let Some(pane) = mux.panes.get_mut(&id) {
                     pane.set_group((!value.is_empty()).then(|| value.to_string()));
                 }
             }
+            mux.forget_broadcast_origin_if(|name, _| name == value);
             true
         }
         _ => false,

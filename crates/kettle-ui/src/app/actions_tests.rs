@@ -551,6 +551,26 @@ fn broadcast_focused_group(mux: &mut Mux) {
 }
 
 #[test]
+fn explicitly_naming_a_group_retires_its_shortcut_broadcast() {
+    use GroupBulkScope::{Single, Tab, Window};
+    for (bulk, recipients) in [(Single, 2), (Tab, 1), (Window, 1)] {
+        let tab = bulk == Tab;
+        let mut ws = WindowState::new(1, title_test_split_mux().0);
+        let windows = Default::default();
+        super::toggle_group(&mut ws, &windows, tab);
+        broadcast_focused_group(&mut ws.mux);
+        let mut edit = begin_title_edit(&ws.mux, TitleEditScope::Group, bulk, "").unwrap();
+        edit.input = ws.mux.focused().unwrap().group_name.as_deref().unwrap().into();
+        assert!(apply_mux_title_edit(&mut ws.mux, &edit));
+        for pane in ws.mux.panes.values_mut() {
+            pane.set_group(None);
+        }
+        super::toggle_group(&mut ws, &windows, tab);
+        assert_eq!(ws.mux.broadcast_target_ids().len(), recipients);
+    }
+}
+
+#[test]
 fn a_manual_broadcast_cannot_follow_an_emptied_generated_group() {
     for (tab, moved) in [(true, true), (true, false), (false, false)] {
         let (mux, first, _) = title_test_split_mux();
@@ -695,19 +715,27 @@ fn a_manual_group_cannot_revive_a_cached_broadcast_name() {
 
 #[test]
 fn a_restored_window_can_clear_its_group_without_leaf_owners() {
-    for (number, owner) in [
-        (1, ""),
-        (3, r#","generated_window_group":3"#),
-        (3, r#","generated_window_group":{"number":3,"owner":1}"#),
+    for (number, owner, partial) in [
+        (1, "", false),
+        (1, "", true),
+        (3, r#","generated_window_group":3"#, false),
+        (3, r#","generated_window_group":{"number":3,"owner":1}"#, false),
     ] {
         let group = format!("Window group {number}");
         let tab = serde_json::json!({"root":{"Leaf":{"cwd":null,"group":group}}});
+        let mut tabs = vec![tab; 3];
+        if partial {
+            let missing = std::env::current_exe().unwrap().join("missing");
+            tabs.push(serde_json::json!({"root":{"Leaf":{"group":group,"cmd":[missing]}}}));
+        }
+        let tabs = serde_json::Value::Array(tabs);
         let saved = format!(
-            r#"{{"tabs":[],"active":0,"windows":[{{"tabs":[{tab},{tab},{tab}]{owner}}}]}}"#
+            r#"{{"tabs":[],"active":0,"windows":[{{"tabs":{tabs}{owner}}}]}}"#
         );
         let session: crate::session::Session = serde_json::from_str(&saved).unwrap();
         let window = session.validated_restore_windows().unwrap()[0];
         let mut ws = WindowState::new(1, restore_group_window(window));
+        assert_eq!(ws.mux.tabs.len(), 3);
         broadcast_focused_group(&mut ws.mux);
         let moved = ws.mux.tabs[2].focus;
         let mut other = WindowState::new(2, Mux::new());

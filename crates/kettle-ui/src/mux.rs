@@ -3311,8 +3311,7 @@ impl Mux {
         }
         // Older layouts only identify the group as a whole. Establish its
         // owner once, before any pane moves or changes its name.
-        if skipped == 0
-            && spawned == self.panes.len()
+        if spawned == self.panes.len()
             && let Some(group) = self.generated_window_group
             && crate::session::legacy_groups_match(&s.tabs, Some(group))
         {
