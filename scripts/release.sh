@@ -223,15 +223,6 @@ if [ -f flake.nix ]; then
         "          version = \"${VERSION}\";"
 fi
 
-replace_exact_line scripts/install-online.sh \
-    "INSTALLER_VERSION=\"v${PREV}\"" \
-    "INSTALLER_VERSION=\"v${VERSION}\""
-CUT_TIME=$(date -u +%s)
-replace_matching_line scripts/install-online.sh \
-    '^PREVIOUS_RELEASE="v[0-9]+[.][0-9]+[.][0-9]+@[0-9]+"$' \
-    "PREVIOUS_RELEASE=\"v${PREV}@${CUT_TIME}\""
-chmod +x scripts/install-online.sh
-
 # Keep only the live install examples in lockstep. README.md and the other
 # versioned references in these documents are historical records, so every
 # replacement is a complete, unique line keyed to the previous workspace
@@ -317,6 +308,16 @@ if [ -f fuzz/Cargo.toml ]; then
     fi
 fi
 
+# A slow build must not consume the installer's publication window.
+replace_exact_line scripts/install-online.sh \
+    "INSTALLER_VERSION=\"v${PREV}\"" \
+    "INSTALLER_VERSION=\"v${VERSION}\""
+CUT_TIME=$(date -u +%s)
+replace_matching_line scripts/install-online.sh \
+    '^PREVIOUS_RELEASE="v[0-9]+[.][0-9]+[.][0-9]+@[0-9]+"$' \
+    "PREVIOUS_RELEASE=\"v${PREV}@${CUT_TIME}\""
+chmod +x scripts/install-online.sh
+
 # Commit. Add flake.nix only when it exists, matching the conditional bump
 # above. `git add` of a missing path exits 128, which aborts the release under
 # `set -e`.
@@ -345,7 +346,8 @@ Next steps:
   1. Verify the commit:
        git log -1
 
-  2. Push this branch, open a pull request, and merge only after required CI.
+  2. Push this branch and open a pull request. After required CI, check the
+     Linux publication window in docs/RELEASING.md before merging.
 
   3. Synchronize local main, then create the verified release tag:
        scripts/tag-release.sh ${VERSION}
