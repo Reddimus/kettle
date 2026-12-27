@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 import signal
 import ssl
@@ -20,7 +21,6 @@ import tarfile
 import tempfile
 import threading
 import time
-import tomllib
 import unittest
 from urllib.parse import urlsplit
 
@@ -859,9 +859,9 @@ fi
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn("published_at", result.stderr)
                     self.assertFalse((self.root / "prefix").exists())
-        workspace = tomllib.loads((ROOT / "Cargo.toml").read_text())["workspace"]
+        version, = re.findall(r'^version = "([0-9.]+)"$', (ROOT / "Cargo.toml").read_text(), re.MULTILINE)
         current = self._run(archive, version=None, signed=True, published_at=stale,
-                            extra_environment={"FIXTURE_LATEST_TAG": "v" + workspace["package"]["version"]})
+                            extra_environment={"FIXTURE_LATEST_TAG": "v" + version})
         self.assertEqual(current.returncode, 0, current.stderr)
         pinned = self._run(archive, version=tag, signed=True, published_at=stale)
         self.assertEqual(pinned.returncode, 0, pinned.stderr)
