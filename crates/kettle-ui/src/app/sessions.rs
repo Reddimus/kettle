@@ -151,7 +151,7 @@ impl App {
         });
         crate::session::SWindow {
             tabs: s.tabs,
-            generated_window_group: w.mux.generated_window_group,
+            generated_window_group: w.mux.generated_window_group.as_deref().copied(),
             active: s.active,
             geometry,
         }

@@ -73,6 +73,7 @@ pub(super) fn toggle_group(
     } else if let Some(name) = ws
         .mux
         .generated_window_group
+        .as_ref()
         .map(|id| format!("Window group {id}"))
         .filter(|name| !reserved.contains(name) || has_member(name))
     {
@@ -83,7 +84,7 @@ pub(super) fn toggle_group(
         loop {
             let name = format!("Window group {id}");
             if !reserved.contains(&name) {
-                ws.mux.generated_window_group = Some(id);
+                ws.mux.generated_window_group = Some(Arc::new(id));
                 break name;
             }
             id = id.wrapping_add(1);
@@ -92,7 +93,7 @@ pub(super) fn toggle_group(
     let grouped = focused.as_ref() == Some(&name);
     for id in pane_ids {
         if let Some(p) = ws.mux.panes.get_mut(&id) {
-            p.group_name = (!grouped).then(|| name.clone());
+            p.set_group((!grouped).then(|| name.clone()));
         }
     }
 }
@@ -1645,7 +1646,7 @@ impl App {
                     let pane_ids: Vec<u64> = target.mux.panes.keys().copied().collect();
                     for id in pane_ids {
                         if let Some(p) = target.mux.panes.get_mut(&id) {
-                            p.group_name = group.clone();
+                            p.set_group(group.clone());
                         }
                     }
                     if let Some(w) = &target.window {
@@ -1675,7 +1676,7 @@ impl App {
                 };
                 for id in pane_ids {
                     if let Some(p) = ws.mux.panes.get_mut(&id) {
-                        p.group_name = None;
+                        p.set_group(None);
                     }
                 }
                 if let Some(w) = &ws.window {

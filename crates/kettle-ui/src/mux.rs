@@ -1134,6 +1134,9 @@ pub struct Pane {
     /// span tabs and be enabled selectively. Per-tab broadcast remains the
     /// quick-toggle path.
     pub group_name: Option<String>,
+    // Different windows may reuse a number. A returning member can reclaim
+    // only the generation it left, even after a move through several windows.
+    departed_window_group: Option<Arc<u64>>,
     /// Terminator parity (`icon_bell`): this pane rang its bell and the user
     /// has not looked at it since.
     ///
@@ -1208,6 +1211,11 @@ pub struct Pane {
 }
 
 impl Pane {
+    pub(crate) fn set_group(&mut self, name: Option<String>) {
+        self.group_name = name;
+        self.departed_window_group = None;
+    }
+
     /// Everything now in the primary grid may be a remote session's output:
     /// keep it out of the saved output (see [`Pane::remote_output_end`]).
     pub(crate) fn note_remote_output_ended(&mut self) {
@@ -2397,7 +2405,7 @@ pub struct Mux {
     // A generated tab name is process-unique. Only the tab that left
     // this broadcast behind can reclaim it on returning to the window.
     pub(crate) broadcast_tab_away: bool,
-    pub(crate) generated_window_group: Option<u64>,
+    pub(crate) generated_window_group: Option<Arc<u64>>,
     /// Set when a LuaEngine or the recorder needs PTY output.
     /// Controls whether spawn_pane attaches the output sidechannel
     /// to new PTYs (zero-cost when false: no per-PTY-read alloc).
@@ -2954,6 +2962,7 @@ impl Mux {
                 title_origin,
                 title_before_remote: None,
                 group_name: None,
+                departed_window_group: None,
                 closed: false,
                 held: false,
                 osc52_notice: Osc52NoticeState::default(),
@@ -3568,11 +3577,12 @@ impl Mux {
         let group = self
             .active_focus()
             .and_then(|id| self.panes.get(&id))
-            .and_then(|pane| pane.group_name.clone());
-        if let Some(group) = group
+            .map(|pane| (pane.group_name.clone(), pane.departed_window_group.clone()));
+        if let Some((Some(group), origin)) = group
             && let Some(pane) = self.panes.get_mut(&new_id)
         {
             pane.group_name = Some(group);
+            pane.departed_window_group = origin;
         }
     }
 
@@ -4547,9 +4557,20 @@ impl Mux {
         tab.lanes.clear();
         let mut ids = Vec::new();
         collect_ids(&tab.root, &mut ids);
+        let group = self
+            .generated_window_group
+            .as_ref()
+            .map(|id| format!("Window group {id}"));
         let panes = ids
             .into_iter()
-            .filter_map(|id| self.panes.remove(&id).map(|p| (id, p)))
+            .filter_map(|id| {
+                let mut pane = self.panes.remove(&id)?;
+                if group.is_some() && pane.group_name == group {
+                    pane.departed_window_group
+                        .clone_from(&self.generated_window_group);
+                }
+                Some((id, pane))
+            })
             .collect();
         // The user lands on whichever tab slid into focus; mark it seen so
         // its activity dot clears (same as every other tab-switch path).
@@ -4577,7 +4598,7 @@ impl Mux {
         {
             self.broadcast_tab_away = false;
         }
-        if let Some(id) = self.generated_window_group {
+        if let Some(id) = &self.generated_window_group {
             let name = format!("Window group {id}");
             if claimed(&name)
                 && self
@@ -4606,7 +4627,12 @@ impl Mux {
             .iter()
             .filter_map(|(_, pane)| pane.group_name.as_deref())
             .collect();
-        self.forget_empty_groups(|name| incoming.contains(name));
+        let returning = dt.panes.iter().find_map(|(_, pane)| {
+            let origin = pane.departed_window_group.as_ref()?;
+            Arc::ptr_eq(origin, self.generated_window_group.as_ref()?)
+                .then_some(pane.group_name.as_deref()?)
+        });
+        self.forget_empty_groups(|name| incoming.contains(name) && returning != Some(name));
         if let Some(name) = &dt.tab.generated_group_name
             && !incoming.contains(name.as_str())
             && self.group_names().any(|local| local == name)
@@ -4913,6 +4939,7 @@ impl Mux {
         let argv = pane.argv.clone();
         let launch = pane.reconnect_launch.clone();
         let group = pane.group_name.clone();
+        let origin = pane.departed_window_group.clone();
         let read_only = pane.read_only;
         let completion_overlay = pane.completion_overlay;
         self.spawn_pane_replaying(
@@ -4926,6 +4953,7 @@ impl Mux {
         )?;
         if let Some(pane) = self.panes.get_mut(&id) {
             pane.group_name = group;
+            pane.departed_window_group = origin;
             pane.read_only = read_only;
             // Replayed startup handlers still own the original completion capability.
             pane.completion_overlay = completion_overlay;

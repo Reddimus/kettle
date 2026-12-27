@@ -753,7 +753,7 @@ pub(super) fn apply_mux_title_edit(mux: &mut Mux, state: &TitleEditState) -> boo
             mux.forget_empty_groups(|name| name == value);
             for id in ids {
                 if let Some(pane) = mux.panes.get_mut(&id) {
-                    pane.group_name = (!value.is_empty()).then(|| value.to_string());
+                    pane.set_group((!value.is_empty()).then(|| value.to_string()));
                 }
             }
             true

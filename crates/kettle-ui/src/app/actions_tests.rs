@@ -237,7 +237,7 @@ fn the_group_all_actions_reach_a_dispatch_that_groups() {
         .expect("GroupAll/UngroupAll/ToggleGroupAll must have a dispatch arm");
     let arm: String = src[at..].chars().take(2400).collect();
     assert!(
-        arm.contains("p.group_name = group.clone();"),
+        arm.contains("p.set_group(group.clone());"),
         "the arm must write the group onto panes, not merely exist"
     );
     assert!(
@@ -347,7 +347,6 @@ fn finding_captured_input_survives_broadcast_change() {
     );
 }
 
-
 #[test]
 fn generated_tab_groups_are_unique_and_follow_reordered_tabs() {
     let tab = |pane| crate::mux::Tab {
@@ -436,6 +435,36 @@ fn docking_a_tab_does_not_give_its_group_to_the_window_toggle() {
     assert!(destination.mux.focus_pane(original[0]));
     super::toggle_group(&mut destination, &windows, false);
     assert!(destination.mux.foreign_target_ids(scope).is_empty());
+}
+
+#[test]
+fn window_toggle_recognizes_a_returning_group_member() {
+    for reassigned in [false, true] {
+        let mut ws = WindowState::new(1, title_test_tab_mux(1).0);
+        let windows = Default::default();
+        super::toggle_group(&mut ws, &windows, false);
+        spawn_test_pane(&mut ws.mux, None);
+        let mut other = title_test_tab_mux(1).0;
+        other.dock_tab(ws.mux.detach_tab(0).unwrap(), 1);
+        if reassigned {
+            for name in ["custom", "Window group 1"] {
+                let mut edit =
+                    begin_title_edit(&other, TitleEditScope::Group, GroupBulkScope::Single, "")
+                        .unwrap();
+                edit.input = name.into();
+                assert!(apply_mux_title_edit(&mut other, &edit));
+            }
+        }
+        ws.mux.dock_tab(other.detach_tab(1).unwrap(), 1);
+        super::toggle_group(&mut ws, &windows, false);
+        let expected = reassigned.then_some("Window group 2");
+        assert!(
+            ws.mux
+                .panes
+                .values()
+                .all(|p| p.group_name.as_deref() == expected)
+        );
+    }
 }
 
 #[test]
@@ -557,17 +586,6 @@ fn a_manual_group_cannot_revive_a_cached_broadcast_name() {
 }
 
 #[test]
-fn window_toggle_does_not_treat_a_pane_name_as_a_restored_group() {
-    let mut ws = WindowState::new(1, title_test_tab_mux(1).0);
-    ws.mux.panes.values_mut().next().unwrap().group_name = Some("Window group 99".into());
-    super::toggle_group(&mut ws, &Default::default(), false);
-    assert_eq!(
-        ws.mux.focused().unwrap().group_name.as_deref(),
-        Some("Window group 1")
-    );
-}
-
-#[test]
 fn restored_window_toggle_distinguishes_generated_and_explicit_names() {
     for generated in [true, false] {
         let mut source = WindowState::new(1, title_test_tab_mux(2).0);
@@ -583,8 +601,9 @@ fn restored_window_toggle_distinguishes_generated_and_explicit_names() {
         let saved: crate::session::Session =
             serde_json::from_slice(&serde_json::to_vec(&snapshot).unwrap()).unwrap();
         let mut ws = WindowState::new(9, Mux::new());
-        ws.mux.generated_window_group =
-            saved.validated_restore_windows().unwrap()[0].generated_window_group;
+        ws.mux.generated_window_group = saved.validated_restore_windows().unwrap()[0]
+            .generated_window_group
+            .map(Arc::new);
         assert!(
             ws.mux
                 .restore(&saved, &title_test_config(), 8, 16, &|| Arc::new(|| {}))
@@ -638,16 +657,7 @@ fn split_tab_keeps_cross_window_generated_tab_group() {
     other.mux.broadcast = BroadcastScope::Group(name.clone());
     let windows = [(2, other)].into();
 
-    let new_id = first_id + 100;
-    ws.mux.tabs[0].root = crate::mux::Node::Split {
-        dir: crate::mux::Dir::Vertical,
-        ratio: 0.5,
-        a: Box::new(crate::mux::Node::Leaf(first_id)),
-        b: Box::new(crate::mux::Node::Leaf(new_id)),
-    };
-    let split_pane = title_test_tab_mux(1).0.panes.into_values().next().unwrap();
-    ws.mux.panes.insert(new_id, split_pane);
-    ws.mux.tabs[0].focus = new_id;
+    let new_id = spawn_test_pane(&mut ws.mux, Some(crate::mux::Dir::Vertical));
 
     super::toggle_group(&mut ws, &windows, true);
     assert_eq!(
