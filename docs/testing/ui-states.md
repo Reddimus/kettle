@@ -8,7 +8,8 @@ the command palette (empty, with a query, with no match), Settings, Search
 starts a fresh Kettle with a private HOME and XDG directories and
 `record = false`, reaches the state through `kettle ctl` (actions and UI
 keys), and captures it with `kettle ctl screenshot`, which renders the
-window's own frame without the desktop or other windows. Add
+window's own frame without the desktop or other windows. Each fixture uses
+its baseline accent color so the launch directory cannot change it. Add
 `--languages en,es`, `--themes dark,light` and `--sizes default,narrow` for
 the full matrix; files are named `state.language.theme.size.png` under
 `target/ui-states`.
@@ -25,10 +26,10 @@ nested and symlink-aliased paths are refused before any output is deleted, so
 `--compare target/ui-states` fails against the default output. The final
 component of `--out` must not be a symlink.
 
-`just ui-states-self-test` runs headless, stdlib-only tests of the capture
+`just ui-states-self-test` runs headless tests of the capture
 script, the geometry assertions and the private Linux runner's process
 handling. It runs in `gauntlet` and the CI matrix without starting Kettle or
-Weston.
+Weston. Only the pixel comparison test requires Pillow.
 
 ## macOS geometry
 
@@ -55,8 +56,7 @@ python3 scripts/run-ui-states-wayland.py --kettle ./target/release/kettle \
 It starts a private headless Weston (GL renderer, 1600x1000, scale 1) and a
 private D-Bus daemon, removes inherited desktop, shell, agent and Kettle
 configuration, and gives each fixture private HOME, XDG and runtime
-directories. No global desktop input or socket is used. Each fixture pins the
-accent color its baseline used, so the launch directory cannot change it.
+directories. No global desktop input or socket is used.
 
 The baselines depend on the environment, so the runner checks it rather than
 trusting requests:

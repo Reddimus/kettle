@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Headless behavioral coverage for the UI regression gate (stdlib only)."""
+"""Headless behavioral coverage for the UI regression gate."""
 
 import contextlib
 import copy
@@ -486,6 +486,27 @@ class GeometryTests(unittest.TestCase):
 
 
 class ScreenshotTests(unittest.TestCase):
+    def test_standalone_captures_pin_the_baseline_accents(self):
+        with tempfile.TemporaryDirectory() as raw:
+            cfg = Path(raw) / "kettle.cfg"
+            for theme, accent in (("dark", "#7dcfff"), ("light", "#016b90")):
+                capture.write_config(cfg, "en", theme, Path("sh"))
+                self.assertIn(f"accent-color = {accent}", cfg.read_text(encoding="utf-8").splitlines())
+
+    @unittest.skipUnless(importlib.util.find_spec("PIL"), "PNG comparison requires Pillow")
+    def test_comparison_counts_each_pixel_once_across_all_channels(self):
+        from PIL import Image
+
+        with tempfile.TemporaryDirectory() as raw:
+            base, shot = Path(raw) / "base.png", Path(raw) / "shot.png"
+            image = Image.new("RGBA", (5, 1))
+            image.save(base)
+            image.putdata([(25, 0, 0, 0), (0, 25, 0, 0), (0, 0, 25, 0), (0, 0, 0, 25), (24, 24, 24, 24)])
+            image.save(shot)
+            self.assertEqual(capture.compare(shot, base, image.size, 24, 80), "ok")
+            self.assertEqual(capture.compare(shot, base, image.size, 24, 0), "80.00% of pixels changed")
+            self.assertEqual(capture.compare(shot, base, image.size, 23, 0), "100.00% of pixels changed")
+
     def test_png_verdicts_through_the_capture_command(self):
         smoke = capture.load_live_smoke()
         with tempfile.TemporaryDirectory() as raw:

@@ -84,12 +84,15 @@ SIZES: Dict[str, Tuple[int, int]] = {"default": (1280, 820), "narrow": (640, 820
 
 
 def write_config(path: Path, language: str, theme: str, shell: Path) -> None:
+    # Use the Linux baseline accents in every checkout. Automatic accents depend on the launch directory.
+    name, accent = ("Kettle Day", "#016b90") if theme == "light" else ("TokyoNight Night", "#7dcfff")
     lines = [
         "record = false",
         "restore-session = false",
         "check-for-updates = false",
         f"language = {language}",
-        "theme = Kettle Day" if theme == "light" else "theme = TokyoNight Night",
+        f"theme = {name}",
+        f"accent-color = {accent}",
         "cursor-blink = false",
         "window-title-format = {title}",
         # Every tab and split runs the same plain shell (see capture_state).
@@ -331,8 +334,9 @@ def compare(path: Path, baseline: Path, dimensions: Tuple[int, int],
             a, b = shot.convert("RGBA"), ref.convert("RGBA")
     except OSError as error:
         return f"invalid PNG: {error}"
-    diff = ImageChops.difference(a, b)
-    over = sum(1 for px in diff.getdata() if max(px) > channel_tolerance)
+    red, green, blue, alpha = ImageChops.difference(a, b).split()
+    peak = ImageChops.lighter(ImageChops.lighter(red, green), ImageChops.lighter(blue, alpha))
+    over = sum(count for delta, count in enumerate(peak.histogram()) if delta > channel_tolerance)
     share = 100.0 * over / (a.size[0] * a.size[1])
     return "ok" if share <= max_changed else f"{share:.2f}% of pixels changed"
 
