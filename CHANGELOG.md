@@ -9,46 +9,32 @@ condensed to user-visible changes; for the full original notes, run
 
 ### Fixed
 
-- **Rust 1.101 compatibility:** Fixed Clippy `items_after_test_module` and
-  `unnecessary_lazy_evaluations` diagnostics across `kettle-media`,
-  `kettle-core`, `kettle-render`, and `kettle-ui`, removed the redundant
-  `homepage` manifest field, and scoped OS-specific dependencies in
-  `kettle-update` (`tar`, `flate2`, `tempfile`) and `kettle-media-worker`
-  (`kettle-media`).
-- **Crash, UB, and GPU recovery hardening:** Zero-initialized Linux `sigset_t`
-  masks in `kettle-ui` video preview workers, validated final AccessKit focus
-  nodes so closing a pane hosting the centered viewer falls back to the root
-  instead of aborting, captured initial `wgpu` surface configuration errors and
-  released old DX12 swapchains before rebuilding while preserving recovery
-  state, bounded Windows clipboard PNG/DIB image decoding and fixed `HGLOBAL`
-  release leaks in vendored `arboard`, and bounded OSC color parsing in
-  vendored `vte`.
-- **CLI, exec, shell integration, and platform reliability:** Ignored `SIGPIPE`
-  in `kettle exec`, `kettle mcp`, and GUI mode (while resetting `SIGPIPE` to
-  `SIG_DFL` for child PTYs) so a closed `stderr` pipe cannot bypass teardown,
-  extended macOS `kettle exec` teardown to terminate same-session `setpgid()`
-  descendants, preserved pre-existing Bash `DEBUG` traps and fixed Bash 3.2
-  prompt-time `histappend` quoting in `shell-integration/kettle.bash`, added
-  partial-quota write fallback to Windows ConPTY `PIPE_NOWAIT`, and fixed the
-  dead-PID flake in `scripts/check-windows-installer.ps1`.
-- **Security and trust boundaries:** Enforced HTTPS-only redirects in
-  `kettle-update`'s `ureq` client, enforced `published_at` format/future-skew
-  validation (with stale-manifest warnings) and the package-manifest version
-  floor on unpinned `latest` runs of `scripts/install-online.sh`, and cleared
-  inherited macOS extended ACLs on newly created private directories in
-  `kettle-state`.
-- **Settings, search, groups, and media viewer:** Kept untouched numeric
-  Settings editors from clobbering reloaded values, stopped delayed background
-  picker callbacks from clearing unrelated Settings drafts, enabled stepping
-  sub-megabyte `scrollback-bytes` caps down to unlimited, fixed POSIX
-  backslash home-path abbreviation, rejected stale global-search screen anchors
-  across zero-history partial scrolls, prevented generated window groups from
-  colliding with existing broadcast groups, and fixed preview item switches,
-  theater-mode exit on stills, and Space playback when a viewer control becomes
-  disabled.
-- **Packaging and lockfiles:** Listed `show` under `kettle ctl` methods in
-  `packaging/linux/kettle.1` and synced `tar` (`0.4.47`) and `zip` (`9.10.0`)
-  in `fuzz/Cargo.lock`.
+- Undoing a numeric Settings edit now preserves values reloaded from disk.
+  A delayed background picker no longer clears unrelated edits. Scrollback
+  limits below 1 MiB can step down to unlimited.
+- Window and tab group shortcuts avoid collisions with other windows' broadcast
+  groups. Sessions remember which window groups Kettle created.
+- Find Across Panes and Tabs discards stale results after partial scrolling
+  without history. Home paths on Unix preserve literal backslashes.
+- Switching media clears the old preview and leaves theater mode for stills.
+  Space controls playback even when a focused control becomes unavailable.
+  Closing the viewer's pane keeps accessibility focus on a valid element.
+- The renderer reports initial GPU surface failures and releases the old
+  DirectX 12 swapchain before retrying. Linux video workers initialize their
+  signal masks. Clipboard image decoding on Windows and Linux and terminal
+  color parsing now enforce size limits.
+- Windows releases clipboard memory on failed copies and retries smaller
+  writes when a ConPTY pipe has little space left.
+- A closed diagnostic pipe no longer interrupts child cleanup in `kettle exec`
+  or `kettle mcp`. On macOS, timeouts and cancellation also stop separate
+  process groups in the same session when token-based signaling is available.
+- Bash integration preserves existing `DEBUG` traps and handles `histappend`
+  on Bash 3.2.
+- Updates follow only HTTPS redirects. Linux `latest` installs check the signed
+  release date and require a package manifest. Newly created private directories
+  on macOS drop inherited access control entries.
+- Restored Rust 1.101 compatibility, fixed a Windows installer test race and
+  documented `kettle ctl show` in the Linux manual.
 
 ## [6.2.1] — 2026-12-22
 
