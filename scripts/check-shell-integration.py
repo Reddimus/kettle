@@ -1552,7 +1552,7 @@ def check_fish_bindings(executable: str) -> None:
         )
         session_before_clear = managed_prompt()
         os.write(master, b"\x0c")
-        after_clear = drain(0.5)
+        after_clear = drain_until(rb"\x1b\[2J", 0.5)
         os.write(master, b"git ch\t")
         after_tab, initial_elapsed = drain_until_completion(5.0)
         # The private OSC is emitted before Fish has finished its complete key
@@ -1739,8 +1739,6 @@ def check_fish_bindings(executable: str) -> None:
                 f"{continuation_shows[-1:]!r}"
             )
 
-        os.write(master, b"\x03")
-        drain(0.25)
         os.write(
             master,
             b"function kettle-options; end; "
@@ -1749,12 +1747,14 @@ def check_fish_bindings(executable: str) -> None:
         managed_prompt()
         os.write(master, b"kettle-options --h\t")
         option_list, _ = drain_until_completion(5.0)
-        option_list += drain(0.25)
+        os.write(master, b"\x07")
+        option_list += drain_until(rb"KETTLE_SINGLETON_BUFFER=<[^>]*>")
         option_sequences = re.findall(
             rb"\x1b\]777;kettle-completion;[^\x07]*\x07", option_list
         )
         if (
-            not option_sequences
+            b"KETTLE_SINGLETON_BUFFER=<kettle-options --h>" not in option_list
+            or not option_sequences
             or b";show;" not in option_sequences[-1]
             or b";--help;" not in option_sequences[-1]
             or b";--hidden;" not in option_sequences[-1]
@@ -1773,8 +1773,6 @@ def check_fish_bindings(executable: str) -> None:
         if prefix is None:
             print("Fish ~user singleton fixture: SKIP (no unique native prefix)")
         else:
-            os.write(master, b"\x03")
-            drain(0.25)
             os.write(master, f"echo ~{prefix}\t".encode())
             user_output, _ = drain_until_completion(5.0)
             os.write(master, b"\x07")
@@ -1786,8 +1784,6 @@ def check_fish_bindings(executable: str) -> None:
                     f"{user_output[-1024:]!r}"
                 )
 
-        os.write(master, b"\x03")
-        drain(0.25)
         os.write(
             master,
             b'fish_vi_key_bindings; source "$KETTLE_FISH_INTEGRATION"\n',
@@ -1845,9 +1841,7 @@ def check_fish_bindings(executable: str) -> None:
                 f"{vi_sequences[-3:]!r}; output tail={vi_output[-512:]!r}"
             )
 
-        os.write(master, b"\x1b[D")
-        drain(0.2)
-        os.write(master, b"\t")
+        os.write(master, b"\x1b[D\t")
         moved_output, moved_elapsed = drain_until_completion(5.0)
         moved_cursor = re.findall(
             rb"\x1b\]777;kettle-completion;[^\x07]*\x07", moved_output
