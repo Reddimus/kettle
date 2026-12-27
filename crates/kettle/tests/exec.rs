@@ -694,6 +694,12 @@ fn closed_stderr_preserves_exec_child_cleanup() {
 fn exec_timeout_stops_same_session_process_groups() {
     use std::os::unix::process::CommandExt as _;
 
+    // SAFETY: probe the system library before spawning a separate group.
+    if unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"proc_signal_with_audittoken".as_ptr()) }.is_null()
+    {
+        eprintln!("SKIP: macOS lacks token-based signaling");
+        return;
+    }
     if let Some(pid) = std::env::var_os("KETTLE_TEST_GROUP_PID") {
         let mut child = Command::new("sleep")
             .arg("30")
@@ -730,33 +736,25 @@ fn exec_timeout_stops_same_session_process_groups() {
 fn exec_normal_exit_does_not_time_out_on_background_helper() {
     use std::os::unix::process::CommandExt as _;
 
-    const BG_PID_ENV: &str = "KETTLE_TEST_BG_HELPER_PID";
-    if let Some(pid) = std::env::var_os(BG_PID_ENV) {
-        let child = Command::new("sleep")
-            .arg("30")
+    const BG_DIR: &str = "KETTLE_TEST_BG_DIR";
+    if let Some(dir) = std::env::var_os(BG_DIR) {
+        let _child = Command::new("/bin/sh")
+            .args([
+                "-c",
+                "i=0; while [ -d \"$0\" ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done",
+            ])
+            .arg(dir)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .process_group(0)
             .spawn()
             .unwrap();
-        std::fs::write(pid, child.id().to_string()).unwrap();
         std::process::exit(0);
-    }
-
-    struct Cleanup(Option<libc::pid_t>);
-    impl Drop for Cleanup {
-        fn drop(&mut self) {
-            if let Some(pid) = self.0.filter(|&pid| pid > 1) {
-                // SAFETY: positive PID of the short-lived `sleep 30` fixture.
-                unsafe { libc::kill(pid, libc::SIGKILL) };
-            }
-        }
     }
 
     let exe = std::env::current_exe().unwrap();
     let scratch = tempfile::tempdir().unwrap();
-    let pid_path = scratch.path().join("pid");
     let (code, out, err) = run_exec_with_env(
         &["--timeout", "2"],
         &[
@@ -765,12 +763,7 @@ fn exec_normal_exit_does_not_time_out_on_background_helper() {
             "exec_normal_exit_does_not_time_out_on_background_helper",
         ],
         None,
-        &[(BG_PID_ENV, pid_path.to_str().unwrap())],
-    );
-    let _cleanup = Cleanup(
-        std::fs::read_to_string(&pid_path)
-            .ok()
-            .and_then(|text| text.trim().parse::<libc::pid_t>().ok()),
+        &[(BG_DIR, scratch.path().to_str().unwrap())],
     );
     if no_pty(code, &err) {
         eprintln!("skipping exec_normal_exit_does_not_time_out_on_background_helper: no PTY");

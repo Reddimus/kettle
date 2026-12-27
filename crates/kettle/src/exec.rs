@@ -1797,6 +1797,30 @@ fn macos_session_empty(root: u32) -> bool {
 }
 
 #[cfg(target_os = "macos")]
+fn macos_kill_session_member(pid: libc::pid_t, session: libc::pid_t) {
+    use kettle_ctl::signing::{AuditToken, audit_token};
+    type Signal = unsafe extern "C" fn(*mut AuditToken, libc::c_int) -> libc::c_int;
+
+    // Older macOS releases have no token-bound signal. Leave the scan
+    // incomplete rather than risk signaling a recycled descendant PID.
+    // SAFETY: look up the libproc function in the loaded system libraries.
+    let symbol =
+        unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"proc_signal_with_audittoken".as_ptr()) };
+    if !symbol.is_null()
+        && let Ok(mut token) = audit_token(pid as u32)
+        // SAFETY: check membership after acquiring the process instance.
+        && unsafe { libc::getsid(pid) } == session
+    {
+        // SAFETY: Signal matches libproc.h. The kernel checks the PID version
+        // in this live audit_token_t atomically with delivery.
+        unsafe {
+            let signal = std::mem::transmute::<*mut libc::c_void, Signal>(symbol);
+            signal(&mut token, libc::SIGKILL);
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
 fn macos_session_exited_members(root: u32) -> Option<Vec<libc::pid_t>> {
     // SAFETY: a null buffer requests the number of process IDs.
     let capacity = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
@@ -1833,13 +1857,7 @@ fn macos_session_exited_members(root: u32) -> Option<Vec<libc::pid_t>> {
             continue;
         }
         empty = false;
-        // SAFETY: recheck session membership right before signaling this
-        // positive PID; the unreaped leader pins `root` until Terminal::kill.
-        unsafe {
-            if libc::getsid(pid) == session {
-                libc::kill(pid, libc::SIGKILL);
-            }
-        }
+        macos_kill_session_member(pid, session);
     }
     empty.then_some(exited)
 }
@@ -5182,6 +5200,13 @@ mod tests {
     fn macos_process_tree_teardown_reaps_setpgid_descendant_after_root_exit() {
         use std::os::unix::process::CommandExt as _;
 
+        // SAFETY: probe the system library before spawning an orphan.
+        if unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"proc_signal_with_audittoken".as_ptr()) }
+            .is_null()
+        {
+            eprintln!("SKIP: macOS lacks token-based signaling");
+            return;
+        }
         const PID_ENV: &str = "KETTLE_MACOS_SETPGID_PID";
         if let Some(pid_path) = std::env::var_os(PID_ENV) {
             let child = std::process::Command::new("sleep")
@@ -5202,13 +5227,7 @@ mod tests {
         }
         impl Drop for Cleanup {
             fn drop(&mut self) {
-                // SAFETY: only signal the fixture if it still belongs to the
-                // pinned PTY session.
-                unsafe {
-                    if libc::getsid(self.pid) == self.session {
-                        libc::kill(self.pid, libc::SIGKILL);
-                    }
-                }
+                macos_kill_session_member(self.pid, self.session);
             }
         }
 

@@ -101,12 +101,14 @@ timeout or cancellation stops the PTY session's live process groups (including
 `setpgid()` descendants in the same session). A descendant that calls `setsid()`
 leaves that boundary. On Linux, `kettle exec` is a child subreaper, so such a
 descendant is reparented to it and killed on timeout or cancellation; where the
-kernel refuses a subreaper, those paths report 125. On macOS, `setsid()`
-descendants remain outside the boundary and can outlive a run (macOS also runs
-MCP commands in process). Normal completion leaves descendants that deliberately
-detached, such as daemons. Ownership comes from the kernel, never from ancestry
-guesses, so an unrelated process of the same user is never hit. Linux MCP runs
-each command in its own supervising `kettle exec` child: cancellation sends
+kernel refuses a subreaper, those paths report 125. On macOS, Kettle uses
+process audit tokens to stop separate groups. If the OS lacks token-based
+signaling and a separate group survives, Kettle reports 125. A `setsid()`
+descendant can outlive a macOS run. Normal completion leaves detached processes
+such as daemons running. Kettle checks ownership with the kernel.
+
+macOS runs MCP commands in process. Linux MCP runs each command in its own
+supervising `kettle exec` child. Cancellation sends
 SIGTERM, waits five seconds, then sends SIGKILL and reports 125, and the
 command's timeout plus ten seconds bounds a stuck supervisor. Windows uses a
 kill-on-close Job Object.
