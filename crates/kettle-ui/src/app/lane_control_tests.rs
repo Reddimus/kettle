@@ -2994,6 +2994,35 @@ fn hovered_lane_picture_allows_centered_viewer_and_blocks_other_modals() {
 }
 
 #[test]
+fn switching_a_badge_only_lane_preserves_its_item_and_expansion() {
+    use crate::window_state::PreviewPanel;
+    let (mux, panes) = super::tests::title_test_tab_mux(2);
+    let mut ws = super::WindowState::new(1, mux);
+    let pane = panes[0];
+    assert_ne!(ws.mux.active_focus(), Some(pane));
+    let show = |ws: &mut super::WindowState, item, height| {
+        super::preview::try_lane_panel(
+            ws,
+            pane,
+            PreviewPanel::new(item),
+            kettle_config::PreviewLaneSide::Bottom,
+            (0.0, 0.0, 800.0, height),
+            crate::pane_partition::LayoutStyle::fallback(),
+        )
+        .0
+    };
+    assert!(show(&mut ws, 1, 480.0));
+    for expanded in [true, false] {
+        ws.mux.set_lane_expanded(pane, expanded);
+        assert!(!show(&mut ws, 2, 32.0));
+        assert_eq!(ws.preview_panels[&pane].item, 1);
+        assert_eq!(ws.mux.lane(pane).unwrap().expanded, expanded);
+    }
+    assert!(show(&mut ws, 2, 480.0));
+    assert_eq!(ws.preview_panels[&pane].item, 2);
+}
+
+#[test]
 fn switching_preview_to_an_image_exits_theater_only_if_it_fits() {
     use crate::window_state::PreviewPanel;
     let (mux, panes) = super::tests::title_test_tab_mux(1);

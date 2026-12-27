@@ -43,6 +43,30 @@ pub(super) fn try_overlay_panel(
     shown
 }
 
+pub(super) fn try_lane_panel(
+    ws: &mut WindowState,
+    pane: u64,
+    panel: crate::window_state::PreviewPanel,
+    side: kettle_config::PreviewLaneSide,
+    area: Rect,
+    style: LayoutStyle,
+) -> (bool, bool) {
+    let previous = ws.preview_panels.insert(pane, panel);
+    let resized = open_preview_lane(ws, pane, side);
+    let shown = ws
+        .mux
+        .partition_of(pane, area, style)
+        .and_then(|partition| partition.lane)
+        .is_some_and(|lane| lane.rect().is_some());
+    if !shown && let Some(previous) = previous {
+        ws.preview_panels.insert(pane, previous);
+        if resized {
+            ws.mux.set_lane_expanded(pane, false);
+        }
+    }
+    (shown, resized)
+}
+
 pub(super) fn missing_viewer_control(ws: &mut WindowState, key: &Key) -> bool {
     if let Some(open) = &mut ws.preview_overlay {
         open.control = None;
@@ -134,7 +158,9 @@ impl App {
             },
             _ => crate::window_state::PreviewPanel::new(item),
         };
-        let resized = if overlay {
+        // A preview can finish after a tab switch or zoom. Measure the lane
+        // in its own tab even when it already has a panel.
+        let (shown, resized) = if overlay {
             if ws.preview_overlay.is_none() {
                 ws.install_preview_overlay(crate::media::Overlay {
                     pane,
@@ -147,27 +173,21 @@ impl App {
             self.release_held_buttons(ws, |_| true);
             self.finish_selection_gesture(ws);
             ws.mux.focus_pane(pane);
-            ws.mux.close_lane(pane)
-        } else {
-            ws.preview_panels.insert(pane, panel);
-            open_preview_lane(ws, pane, self.cfg.preview_lane_side)
-        };
-        // A pane too small for even the strip shows no lane: say so rather
-        // than keep one nobody can see, and leave the item unseen. Measured
-        // where the pane is, or will be: a preview the user asked for may
-        // finish after they switched tabs or zoomed another pane.
-        let shown = if overlay {
-            try_overlay_panel(ws, pane, panel, |ws| {
+            let resized = ws.mux.close_lane(pane);
+            let shown = try_overlay_panel(ws, pane, panel, |ws| {
                 self.preview_lane_geometry_of(ws, pane)
                     .is_some_and(|geometry| geometry.full)
-            })
+            });
+            (shown, resized)
         } else {
-            had_panel
-                || ws
-                    .mux
-                    .partition_of(pane, self.area(ws), self.layout_style(ws))
-                    .and_then(|partition| partition.lane)
-                    .is_some_and(|lane| lane.rect().is_some())
+            try_lane_panel(
+                ws,
+                pane,
+                panel,
+                self.cfg.preview_lane_side,
+                self.area(ws),
+                self.layout_style(ws),
+            )
         };
         if !shown && !had_panel {
             ws.preview_panels.remove(&pane);
