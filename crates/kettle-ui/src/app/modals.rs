@@ -136,7 +136,8 @@ pub(super) fn classify_number_edit(
         return None;
     }
     let text = edit.buf.text().trim();
-    if !edit.buf.dirty || crate::settings::number_edit_initial(cfg, field).as_deref() == Some(text)
+    if edit.buf.untouched_setting
+        || crate::settings::number_edit_initial(cfg, field).as_deref() == Some(text)
     {
         return Some(NumberEditCommit::Unchanged);
     }
@@ -156,8 +157,8 @@ pub(super) fn begin_settings_number_edit(
         None => crate::settings::number_edit_initial(cfg, field)?,
     };
     let mut edit = begin_settings_text_edit(field.key, &initial)?;
-    edit.buf.dirty = initial_digit.is_some();
     if initial_digit.is_none() {
+        edit.buf.untouched_setting = true;
         edit.buf.select_all();
     }
     Some(edit)

@@ -105,7 +105,7 @@ const UNDO_LIMIT: usize = 100;
 /// The query and caret as they were before an edit.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 struct EditorSnapshot {
-    dirty: bool,
+    untouched_setting: bool,
     text: String,
     cursor: usize,
     anchor: Option<usize>,
@@ -113,7 +113,7 @@ struct EditorSnapshot {
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct TextEditor {
-    pub(crate) dirty: bool,
+    pub(crate) untouched_setting: bool,
     text: String,
     cursor: usize,
     anchor: Option<usize>,
@@ -165,31 +165,30 @@ impl TextEditor {
         let mut editor = Self::default();
         editor.replace_all(&text, max_bytes);
         editor.undo.clear();
-        editor.dirty = false;
         editor
     }
 
     fn snapshot(&self) -> EditorSnapshot {
         EditorSnapshot {
-            dirty: self.dirty,
+            untouched_setting: self.untouched_setting,
             text: self.text.clone(),
             cursor: self.cursor,
             anchor: self.anchor,
         }
     }
 
-    /// Consecutive edits in one run undo together. A replacement can change
-    /// the commit decision even if the text stays the same.
+    /// Consecutive edits in one run undo together. Only a numeric setting
+    /// distinguishes an explicit replacement from its untouched initial value.
     fn edited(&mut self, before: EditorSnapshot, run: Option<EditRun>) -> bool {
         let boundary = grapheme_boundary_at_or_before(&self.text, self.cursor);
         if boundary != self.cursor {
             self.cursor = next_grapheme_boundary(&self.text, boundary);
         }
         let changed = before.text != self.text;
-        if !changed && before.dirty == self.dirty {
+        if !changed && before.untouched_setting == self.untouched_setting {
             return false;
         }
-        self.dirty = true;
+        self.untouched_setting = false;
         if run.is_none() || run != self.run {
             self.undo.push(before);
             if self.undo.len() > UNDO_LIMIT {
@@ -205,7 +204,7 @@ impl TextEditor {
     /// the search has to run again.
     fn restore(&mut self, snapshot: EditorSnapshot) -> bool {
         let changed = snapshot.text != self.text;
-        self.dirty = snapshot.dirty;
+        self.untouched_setting = snapshot.untouched_setting;
         self.text = snapshot.text;
         self.cursor = snapshot.cursor;
         self.anchor = snapshot.anchor;
@@ -266,7 +265,7 @@ impl TextEditor {
         }
         outcome.changed = replacement.text != self.text;
         let before = self.snapshot();
-        self.dirty = true;
+        self.untouched_setting = false;
         self.text = replacement.text;
         self.cursor = replacement.cursor;
         self.anchor = None;
@@ -333,8 +332,7 @@ impl TextEditor {
         }
 
         let range = selected.unwrap_or(self.cursor..self.cursor);
-        // Replacing a selection with the same text is still an explicit edit.
-        self.dirty = true;
+        self.untouched_setting = false;
         self.text.replace_range(range.clone(), accepted);
         self.cursor = range.start + accepted.len();
         self.anchor = None;

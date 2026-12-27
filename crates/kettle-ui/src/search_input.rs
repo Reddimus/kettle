@@ -1038,12 +1038,15 @@ mod tests {
         editor.type_text("x", 64);
         assert!(editor.undo());
         assert_eq!(editor.text(), "foo");
-        // Replacing the query with the same text is not a step, and undo
-        // reports no change, so the search is not restarted.
+        // An unchanged paste keeps the next Redo available.
         let mut editor = SearchEditor::from_text("foo".into(), 64);
         editor.select_all();
+        editor.insert("bar", 64);
+        assert!(editor.undo());
+        editor.select_all();
         editor.insert("foo", 64);
-        assert!(!editor.undo());
+        assert!(editor.redo());
+        assert_eq!(editor.text(), "bar");
         // Typing over a selection undoes back to the selection in one step.
         let mut editor = SearchEditor::from_text("shalom".into(), 64);
         editor.select_all();
