@@ -2394,6 +2394,9 @@ pub struct Mux {
     /// (window-wide), or `Group(name)` (a cross-tab named group). Callers
     /// that just want a yes/no should use `Mux::is_broadcast_on()`.
     pub broadcast: BroadcastScope,
+    // A generated tab name is process-unique. Only the tab that left
+    // this broadcast behind can reclaim it on returning to the window.
+    pub(crate) broadcast_tab_away: bool,
     pub(crate) generated_window_group: Option<u64>,
     /// Set when a LuaEngine or the recorder needs PTY output.
     /// Controls whether spawn_pane attaches the output sidechannel
@@ -2610,6 +2613,7 @@ impl Mux {
             panes: HashMap::new(),
             active: 0,
             broadcast: BroadcastScope::Off,
+            broadcast_tab_away: false,
             generated_window_group: None,
             lua_output_subscribed: false,
             record_lossless: false,
@@ -4530,8 +4534,15 @@ impl Mux {
         ids
     }
 
+    fn broadcasts_tab_group(&self, tab: &Tab) -> bool {
+        matches!(&self.broadcast, BroadcastScope::Group(name) if tab.generated_group_name.as_ref() == Some(name))
+    }
+
     pub fn detach_tab(&mut self, idx: usize) -> Option<DetachedTab> {
         let mut tab = self.extract_tab(idx)?;
+        if self.broadcasts_tab_group(&tab) {
+            self.broadcast_tab_away = true;
+        }
         // A lane shows what its window holds for it, which stays behind.
         tab.lanes.clear();
         let mut ids = Vec::new();
@@ -4561,6 +4572,11 @@ impl Mux {
     // Claiming a name by hand or moving a named group into a window does not
     // give an empty local toggle ownership of that group.
     pub(crate) fn forget_empty_groups(&mut self, claimed: impl Fn(&str) -> bool) {
+        if let BroadcastScope::Group(name) = &self.broadcast
+            && claimed(name)
+        {
+            self.broadcast_tab_away = false;
+        }
         if let Some(id) = self.generated_window_group {
             let name = format!("Window group {id}");
             if claimed(&name)
@@ -4594,6 +4610,7 @@ impl Mux {
         if let Some(name) = &dt.tab.generated_group_name
             && !incoming.contains(name.as_str())
             && self.group_names().any(|local| local == name)
+            && !(self.broadcast_tab_away && self.broadcasts_tab_group(&dt.tab))
         {
             dt.tab.generated_group_name = None;
         }
@@ -4608,6 +4625,9 @@ impl Mux {
     /// landed at. Pane ids can't collide: they're process-global
     /// (`NEXT_PANE_ID`), and a detached tab's ids left their source map.
     pub fn attach_tab(&mut self, dt: DetachedTab, at: Option<usize>) -> usize {
+        if self.broadcasts_tab_group(&dt.tab) {
+            self.broadcast_tab_away = false;
+        }
         for (id, p) in dt.panes {
             debug_assert!(
                 !self.panes.contains_key(&id),

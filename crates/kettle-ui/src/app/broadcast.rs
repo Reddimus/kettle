@@ -357,6 +357,7 @@ impl App {
         if ws.mux.broadcast == scope {
             return false;
         }
+        ws.mux.broadcast_tab_away = false;
         ws.mux.broadcast = scope;
         if let Some(window) = &ws.window {
             window.request_redraw();

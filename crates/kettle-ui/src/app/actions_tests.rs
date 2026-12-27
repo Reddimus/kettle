@@ -498,6 +498,14 @@ fn regrouping_a_split_tab_resumes_its_retained_broadcast() {
     assert_eq!(ws.mux.broadcast_target_ids().len(), 1);
     super::toggle_group(&mut ws, &windows, true);
     assert_eq!(ws.mux.broadcast_target_ids().len(), 2);
+
+    super::toggle_group(&mut ws, &windows, true);
+    spawn_test_pane(&mut ws.mux, None);
+    let mut other = title_test_tab_mux(1).0;
+    other.dock_tab(ws.mux.detach_tab(0).unwrap(), 1);
+    ws.mux.dock_tab(other.detach_tab(1).unwrap(), 1);
+    super::toggle_group(&mut ws, &windows, true);
+    assert_eq!(ws.mux.broadcast_target_ids().len(), 2);
 }
 
 #[test]
