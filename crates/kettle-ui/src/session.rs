@@ -67,21 +67,26 @@ pub enum SNode {
     },
 }
 
-impl SNode {
-    pub(crate) fn in_legacy_group(&self, name: &str) -> bool {
-        match self {
-            Self::Leaf {
-                group: Some(group),
+pub(crate) fn legacy_groups_match(tabs: &[STab], group: Option<WindowGroup>) -> bool {
+    fn matches(node: &SNode, name: Option<&str>) -> bool {
+        match node {
+            SNode::Leaf {
+                group,
                 manual_group: false,
                 window_group: None,
                 departed_window_group: None,
                 ..
-            } => group == name,
-            Self::Split { a, b, .. } => a.in_legacy_group(name) && b.in_legacy_group(name),
+            } => name.is_none_or(|name| group.as_deref() == Some(name)),
+            SNode::Split { a, b, .. } => matches(a, name) && matches(b, name),
             _ => false,
         }
     }
 
+    let name = group.map(WindowGroup::name);
+    tabs.iter().all(|tab| matches(&tab.root, name.as_deref()))
+}
+
+impl SNode {
     /// Number of leaf panes in this tree. Only tests call it; restore uses
     /// `bounded_leaf_count` to bound the PTY fan-out of a crafted-but-small
     /// `session.json`. serde_json's default 128-level recursion limit already
@@ -500,7 +505,7 @@ impl Session {
         fn push<'a>(
             restore: &mut Vec<RestoreWindowRef<'a>>,
             total_panes: &mut usize,
-            mut window: RestoreWindowRef<'a>,
+            window: RestoreWindowRef<'a>,
         ) -> Result<(), String> {
             if window.tabs.is_empty() {
                 return Ok(());
@@ -523,23 +528,6 @@ impl Session {
                 *total_panes = total_panes
                     .checked_add(leaves)
                     .ok_or_else(|| "session pane count overflowed".to_string())?;
-            }
-            // Older sessions saved only the name. The shortcut used the
-            // window's sequence on restore, even if its position changed.
-            if window.generated_window_group.is_none() {
-                let number = restore.len() as u64 + 1;
-                let group = WindowGroup::Owned {
-                    number,
-                    owner: number,
-                };
-                let name = group.name();
-                if window
-                    .tabs
-                    .iter()
-                    .all(|tab| tab.root.in_legacy_group(&name))
-                {
-                    window.generated_window_group = Some(group);
-                }
             }
             restore.push(window);
             Ok(())
@@ -578,6 +566,22 @@ impl Session {
                         geometry: window.geometry,
                     },
                 )?;
+            }
+        }
+        // Only the old, name-only format used the restore order. A newer
+        // layout can store another window's owner alongside a manual name.
+        if restore.iter().all(|window| {
+            window.generated_window_group.is_none() && legacy_groups_match(window.tabs, None)
+        }) {
+            for (index, window) in restore.iter_mut().enumerate() {
+                let number = index as u64 + 1;
+                let group = WindowGroup::Owned {
+                    number,
+                    owner: number,
+                };
+                if legacy_groups_match(window.tabs, Some(group)) {
+                    window.generated_window_group = Some(group);
+                }
             }
         }
         Ok(restore)
@@ -2623,6 +2627,26 @@ mod tests {
         assert_eq!(wins[1].tabs.len(), 2);
         assert_eq!(wins[1].active, 1);
         assert!(!back.is_empty());
+    }
+
+    #[test]
+    fn an_unmarked_group_cannot_claim_another_windows_owner() {
+        use serde_json::json;
+        let tab = json!({"root":{"Leaf":{"cwd":null,"group":"Window group 1"}}});
+        let owner = json!({"number":1,"owner":1});
+        let mut moved = tab.clone();
+        moved["root"]["Leaf"]["departed_window_group"] = owner.clone();
+        for other in [
+            json!({"tabs":[tab],"generated_window_group":owner}),
+            json!({"tabs":[moved]}),
+        ] {
+            let session: Session = serde_json::from_value(json!({
+                "tabs":[], "active":0, "windows":[{"tabs":[tab]},other]
+            }))
+            .unwrap();
+            let windows = session.validated_restore_windows().unwrap();
+            assert!(windows[0].generated_window_group.is_none());
+        }
     }
 
     #[test]

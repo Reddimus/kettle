@@ -3314,12 +3314,10 @@ impl Mux {
         if skipped == 0
             && spawned == self.panes.len()
             && let Some(group) = self.generated_window_group
+            && crate::session::legacy_groups_match(&s.tabs, Some(group))
         {
-            let name = group.name();
-            if s.tabs.iter().all(|tab| tab.root.in_legacy_group(&name)) {
-                for pane in self.panes.values_mut() {
-                    pane.group_origin = GroupOrigin::Window(group);
-                }
+            for pane in self.panes.values_mut() {
+                pane.group_origin = GroupOrigin::Window(group);
             }
         }
         self.restore_content.clear();
