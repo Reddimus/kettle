@@ -19,7 +19,7 @@ backtraces. These workflow overrides apply to the dev and test profiles.
 
 | Job ID | Host | What it runs |
 | --- | --- | --- |
-| `fish-shell-integration` | Ubuntu 24.04 | Shell fixtures with Fish 3.7.x, 4.2.1, and 4.9.3; Apple payload fixture |
+| `fish-shell-integration` | Ubuntu 24.04 | Default shell fixtures with Fish 3.7.x, Fish-only checks on 4.2.1 and 4.9.3, and Apple payload tests |
 | `macos-26-release-icon` | macOS 26 | Release AppIcon compilation with Xcode 26.x and retained assets |
 | `build` | Ubuntu, macOS, Windows latest | Stable workspace and native checks described below |
 | `msrv` | Ubuntu latest | Locked workspace build and tests with Rust 1.95 |

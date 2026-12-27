@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import argparse
 import getpass
 import os
 from pathlib import Path
@@ -2231,8 +2232,25 @@ def check_codex_fish(executable: str) -> None:
 
 
 def main() -> int:
-    system = platform.system()
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--fish-only", action="store_true", help="Require Fish and run only its fixtures")
+    fish_only = parser.parse_args().fish_only
     check_no_inline_completion_fallbacks()
+
+    fish = shutil.which("fish")
+    if fish is None:
+        if fish_only:
+            parser.error("Fish is required for --fish-only")
+        print("fish fixture: SKIP (fish unavailable; Linux CI is the required native leg)")
+    else:
+        check_fish(fish)
+        if os.name != "nt":
+            check_codex_fish(fish)
+    if fish_only:
+        print("Fish integration fixtures PASSED")
+        return 0
+
+    system = platform.system()
 
     if system == "Darwin":
         check_zsh("/bin/zsh")
@@ -2258,15 +2276,6 @@ def main() -> int:
         if bash is None:
             raise RuntimeError("Bash fixture requires bash")
         check_bash(bash, require_32=False)
-
-    fish = shutil.which("fish")
-    if fish is None:
-        print("fish fixture: SKIP (fish unavailable; Linux CI is the required native leg)")
-    elif os.name != "nt":
-        check_fish(fish)
-        check_codex_fish(fish)
-    else:
-        check_fish(fish)
 
     powershells: list[str] = []
     if os.name == "nt":
