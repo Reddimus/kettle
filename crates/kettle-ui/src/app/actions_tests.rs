@@ -572,21 +572,37 @@ fn explicitly_naming_a_group_retires_its_shortcut_broadcast() {
 
 #[test]
 fn a_manual_edit_preserves_broadcast_to_a_member_in_another_window() {
-    let mut ws = WindowState::new(1, title_test_tab_mux(2).0);
-    let mut other = WindowState::new(2, Mux::new());
-    super::toggle_group(&mut ws, &Default::default(), false);
-    broadcast_focused_group(&mut ws.mux);
-    other.mux.dock_tab(ws.mux.detach_tab(1).unwrap(), 0);
-    let mut windows = [(2, other)].into();
-    let edit =
-        begin_title_edit(&ws.mux, TitleEditScope::Group, GroupBulkScope::Single, "").unwrap();
-    assert!(super::apply_mux_title_edit(&mut ws.mux, &edit, &mut windows));
-    let mut other = windows.remove(&2).unwrap();
-    ws.mux.dock_tab(other.mux.detach_tab(0).unwrap(), 1);
-    super::toggle_group(&mut ws, &windows, false);
-    assert_eq!(ws.mux.broadcast_target_ids().len(), 1);
-    super::toggle_group(&mut ws, &windows, false);
-    assert_eq!(ws.mux.broadcast_target_ids().len(), 2);
+    for add_tab in [false, true] {
+        let mut ws = WindowState::new(1, title_test_tab_mux(2).0);
+        let mut other = WindowState::new(2, Mux::new());
+        super::toggle_group(&mut ws, &Default::default(), false);
+        broadcast_focused_group(&mut ws.mux);
+        other.mux.dock_tab(ws.mux.detach_tab(1).unwrap(), 0);
+        let mut windows = [(2, other)].into();
+        let edit =
+            begin_title_edit(&ws.mux, TitleEditScope::Group, GroupBulkScope::Single, "").unwrap();
+        assert!(super::apply_mux_title_edit(
+            &mut ws.mux,
+            &edit,
+            &mut windows
+        ));
+        if add_tab {
+            spawn_test_pane(&mut ws.mux, None);
+            super::toggle_group(&mut ws, &windows, false);
+            assert_eq!(ws.mux.broadcast_target_ids().len(), 2);
+            assert_eq!(
+                windows[&2].mux.foreign_target_ids(&ws.mux.broadcast).len(),
+                1
+            );
+        }
+        let mut other = windows.remove(&2).unwrap();
+        ws.mux.dock_tab(other.mux.detach_tab(0).unwrap(), 1);
+        assert_eq!(ws.mux.broadcast_target_ids().len(), ws.mux.panes.len());
+        super::toggle_group(&mut ws, &windows, false);
+        assert_eq!(ws.mux.broadcast_target_ids().len(), 1);
+        super::toggle_group(&mut ws, &windows, false);
+        assert_eq!(ws.mux.broadcast_target_ids().len(), ws.mux.panes.len());
+    }
 }
 
 #[test]

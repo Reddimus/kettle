@@ -52,12 +52,26 @@ pub(super) fn toggle_group(
                 .map(|group| (group.name(), GroupOrigin::Window(group))),
         )
     };
-    // An active group can include deliberately joined panes. An empty toggle
-    // can only resume its own moved members and retained broadcasts.
+    // A local pane can keep the broadcast name manually while its generated
+    // members are away. Another window's manual claims still reserve the name.
+    let rejoining = cached.as_ref().and_then(|(name, origin)| {
+        (!tab_scope
+            && ws.mux.broadcast_origin == *origin
+            && matches!(&ws.mux.broadcast, BroadcastScope::Group(target) if target == name)
+            && windows
+                .values()
+                .flat_map(|w| w.mux.panes.values())
+                .any(|p| p.group_membership() == Some((name, *origin))))
+        .then_some(name.as_str())
+    });
     let reserved: HashSet<_> = windows
         .values()
-        .chain(std::iter::once(&*ws))
         .flat_map(|window| window.mux.group_claims())
+        .chain(
+            ws.mux
+                .group_claims()
+                .filter(|(name, _)| Some(*name) != rejoining),
+        )
         .filter(|(name, origin)| {
             cached
                 .as_ref()
