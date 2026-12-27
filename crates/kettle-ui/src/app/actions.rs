@@ -67,11 +67,6 @@ pub(super) fn toggle_group(
         .collect();
     let (name, origin) = if let Some((name, origin)) = cached
         && (!reserved.contains(&name)
-            // Older layouts only marked the window. Clearing an intact group
-            // doesn't require granting ownership to any pane by name.
-            || matches!(origin, GroupOrigin::Window(group) if ws.mux.panes.values().all(|p| {
-                p.group_membership() == Some((&name, GroupOrigin::Legacy(group)))
-            }))
             || pane_ids.iter().any(|id| {
                 ws.mux.panes.get(id).and_then(Pane::group_membership) == Some((&name, origin))
             })) {
@@ -104,15 +99,6 @@ pub(super) fn toggle_group(
         .mux
         .focused()
         .is_some_and(|p| p.group_name.as_ref() == Some(&name));
-    // A broadcast started on an older pane can resume once the shortcut
-    // recognizes and clears its original window group.
-    if grouped
-        && let GroupOrigin::Window(group) = origin
-        && ws.mux.broadcast_origin == GroupOrigin::Legacy(group)
-        && matches!(&ws.mux.broadcast, BroadcastScope::Group(target) if target == &name)
-    {
-        ws.mux.broadcast_origin = origin;
-    }
     for id in pane_ids {
         if let Some(p) = ws.mux.panes.get_mut(&id) {
             if grouped {

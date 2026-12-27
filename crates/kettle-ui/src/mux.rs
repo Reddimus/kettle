@@ -2324,7 +2324,6 @@ const CLOSED_TAB_RING_CAP: usize = 10;
 pub(crate) enum GroupOrigin {
     #[default]
     Manual,
-    Legacy(WindowGroup),
     Tab,
     Window(WindowGroup),
 }
@@ -3017,13 +3016,7 @@ impl Mux {
                         p.group_name
                             .as_ref()
                             .is_some_and(|name| name.starts_with("Window group "))
-                            && match p.group_origin {
-                                GroupOrigin::Window(_) => false,
-                                GroupOrigin::Legacy(owner) => {
-                                    self.generated_window_group != Some(owner)
-                                }
-                                _ => true,
-                            }
+                            && !matches!(p.group_origin, GroupOrigin::Window(_))
                     }),
                     departed_window_group: None,
                     window_group: pane.and_then(|p| match p.group_origin {
@@ -3144,10 +3137,6 @@ impl Mux {
                             (Some(owner), None) | (None, Some(owner)) if *name == owner.name() => {
                                 GroupOrigin::Window(owner)
                             }
-                            (None, None) => self
-                                .generated_window_group
-                                .filter(|owner| *name == owner.name())
-                                .map_or(GroupOrigin::Manual, GroupOrigin::Legacy),
                             _ => GroupOrigin::Manual,
                         };
                     }
@@ -3317,6 +3306,19 @@ impl Mux {
                     if i < s.active {
                         skipped_before_active += 1;
                     }
+                }
+            }
+        }
+        // Older layouts only identify the group as a whole. Establish its
+        // owner once, before any pane moves or changes its name.
+        if skipped == 0
+            && spawned == self.panes.len()
+            && let Some(group) = self.generated_window_group
+        {
+            let name = group.name();
+            if s.tabs.iter().all(|tab| tab.root.in_legacy_group(&name)) {
+                for pane in self.panes.values_mut() {
+                    pane.group_origin = GroupOrigin::Window(group);
                 }
             }
         }

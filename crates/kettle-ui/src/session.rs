@@ -68,7 +68,7 @@ pub enum SNode {
 }
 
 impl SNode {
-    fn in_legacy_group(&self, name: &str) -> bool {
+    pub(crate) fn in_legacy_group(&self, name: &str) -> bool {
         match self {
             Self::Leaf {
                 group: Some(group),

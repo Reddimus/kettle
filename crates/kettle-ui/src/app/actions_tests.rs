@@ -703,17 +703,22 @@ fn a_restored_window_can_clear_its_group_without_leaf_owners() {
         let group = format!("Window group {number}");
         let tab = serde_json::json!({"root":{"Leaf":{"cwd":null,"group":group}}});
         let saved = format!(
-            r#"{{"tabs":[],"active":0,"windows":[{{"tabs":[{tab},{tab}]{owner}}}]}}"#
+            r#"{{"tabs":[],"active":0,"windows":[{{"tabs":[{tab},{tab},{tab}]{owner}}}]}}"#
         );
         let session: crate::session::Session = serde_json::from_str(&saved).unwrap();
         let window = session.validated_restore_windows().unwrap()[0];
         let mut ws = WindowState::new(1, restore_group_window(window));
         broadcast_focused_group(&mut ws.mux);
-        super::toggle_group(&mut ws, &Default::default(), false);
+        let moved = ws.mux.tabs[2].focus;
+        let mut other = WindowState::new(2, Mux::new());
+        other.mux.dock_tab(ws.mux.detach_tab(2).unwrap(), 0);
+        let windows = [(2, other)].into();
+        super::toggle_group(&mut ws, &windows, false);
         assert!(ws.mux.panes.values().all(|p| p.group_name.is_none()));
         assert_eq!(ws.mux.broadcast_target_ids().len(), 1);
-        super::toggle_group(&mut ws, &Default::default(), false);
+        super::toggle_group(&mut ws, &windows, false);
         assert_eq!(ws.mux.broadcast_target_ids().len(), 2, "{owner}");
+        assert_eq!(windows[&2].mux.foreign_target_ids(&ws.mux.broadcast), [moved]);
     }
 }
 
