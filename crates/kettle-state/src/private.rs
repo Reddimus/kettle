@@ -768,9 +768,8 @@ fn create_private_dirs_macos<'a>(
 
 #[cfg(target_os = "macos")]
 fn create_one_private_dir_macos(path: &Path) -> io::Result<bool> {
-    use std::os::fd::{AsRawFd as _, FromRawFd as _};
-    use std::os::unix::ffi::OsStrExt as _;
-    use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
+    use std::os::fd::AsRawFd as _;
+    use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
 
     let path = path.components().as_path();
     let Some(leaf) = path.file_name() else {
@@ -784,15 +783,7 @@ fn create_one_private_dir_macos(path: &Path) -> io::Result<bool> {
         .read(true)
         .custom_flags(libc::O_DIRECTORY | libc::O_CLOEXEC)
         .open(parent_path)?;
-    let leaf_c = std::ffi::CString::new(leaf.as_bytes()).map_err(|_| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!(
-                "private directory name contains an embedded NUL: {}",
-                path.display()
-            ),
-        )
-    })?;
+    let leaf_c = unix::c_name(leaf, "private directory name")?;
 
     // Pin the parent fd so mkdirat and openat act on the same directory entry
     // without re-resolving mutable ancestors.
@@ -808,53 +799,9 @@ fn create_one_private_dir_macos(path: &Path) -> io::Result<bool> {
         return Err(error);
     }
 
-    // Open with O_SEARCH | O_NOFOLLOW | O_DIRECTORY before changing modes or
-    // ACLs: umasks that strip owner-read (such as 0400) still allow O_SEARCH,
-    // and any swapped symlink or non-directory is rejected before fchmod runs.
-    // Only if umask also stripped owner-execute (EACCES) and the parent is
-    // non-shared do we restore 0700 via fchmodat before reopening.
-    // SAFETY: `parent` stays open and `leaf_c` is NUL-terminated; O_NOFOLLOW
-    // and O_DIRECTORY bind the opened fd to a directory entry.
-    let mut fd = unsafe {
-        libc::openat(
-            parent.as_raw_fd(),
-            leaf_c.as_ptr(),
-            libc::O_SEARCH | libc::O_NOFOLLOW | libc::O_DIRECTORY | libc::O_CLOEXEC,
-        )
-    };
-    if fd < 0 {
-        let error = io::Error::last_os_error();
-        if error.kind() != io::ErrorKind::PermissionDenied {
-            return Err(error);
-        }
-        unix::require_trusted_leaf_creation(&parent.metadata()?, path)?;
-        // SAFETY: `parent` stays open, trusted against sibling swaps, and
-        // `leaf_c` is NUL-terminated; AT_SYMLINK_NOFOLLOW avoids symlinks.
-        if unsafe {
-            libc::fchmodat(
-                parent.as_raw_fd(),
-                leaf_c.as_ptr(),
-                0o700,
-                libc::AT_SYMLINK_NOFOLLOW,
-            )
-        } != 0
-        {
-            return Err(io::Error::last_os_error());
-        }
-        // SAFETY: `parent` stays open and `leaf_c` is NUL-terminated.
-        fd = unsafe {
-            libc::openat(
-                parent.as_raw_fd(),
-                leaf_c.as_ptr(),
-                libc::O_SEARCH | libc::O_NOFOLLOW | libc::O_DIRECTORY | libc::O_CLOEXEC,
-            )
-        };
-        if fd < 0 {
-            return Err(io::Error::last_os_error());
-        }
-    }
-    // SAFETY: `fd` is a newly opened descriptor returned by `openat`.
-    let dir = unsafe { File::from_raw_fd(fd) };
+    // An inherited ACL can deny search, while a restrictive umask can deny
+    // read. If neither open works, never change an unverified entry by name.
+    let dir = crate::tree::open_directory_for_repair_at(&parent, &leaf_c)?;
     let metadata = dir.metadata()?;
     if metadata.uid() != rustix::process::geteuid().as_raw() {
         return Err(io::Error::new(
@@ -876,10 +823,7 @@ fn create_one_private_dir_macos(path: &Path) -> io::Result<bool> {
         ));
     }
     if metadata.mode() & 0o777 != 0o700 {
-        // SAFETY: `dir` owns this live directory descriptor throughout fchmod.
-        if unsafe { libc::fchmod(dir.as_raw_fd(), 0o700) } != 0 {
-            return Err(io::Error::last_os_error());
-        }
+        dir.set_permissions(std::fs::Permissions::from_mode(0o700))?;
     }
     unix::macos_acl::clear_extended_acl(&dir)?;
     Ok(true)
@@ -1879,7 +1823,7 @@ pub(crate) mod unix {
         mode & 0o7777 != PRIVATE_FILE_MODE
     }
 
-    fn c_name(name: &OsStr, description: &str) -> io::Result<CString> {
+    pub(super) fn c_name(name: &OsStr, description: &str) -> io::Result<CString> {
         CString::new(name.as_bytes()).map_err(|_| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -2290,10 +2234,7 @@ pub(crate) mod unix {
         ))
     }
 
-    pub(super) fn require_trusted_leaf_creation(
-        parent: &std::fs::Metadata,
-        path: &Path,
-    ) -> io::Result<()> {
+    fn require_trusted_leaf_creation(parent: &std::fs::Metadata, path: &Path) -> io::Result<()> {
         let writable_by_others = parent.mode() & 0o022 != 0;
         let sticky = parent.mode() & 0o1000 != 0;
         if trusted_identity(parent.uid()) && (!writable_by_others || sticky) {
@@ -7609,21 +7550,26 @@ mod tests {
     }
 
     #[cfg(target_os = "macos")]
+    fn add_inheritable_acl(parent: &Path, entry: &str) {
+        let status = std::process::Command::new("/bin/chmod")
+            .args(["+a", entry])
+            .arg(parent)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+
+    #[cfg(target_os = "macos")]
     #[test]
     fn new_private_directories_drop_inherited_acls() {
         use std::os::unix::fs::PermissionsExt as _;
 
         let root = crate::test_tempdir();
         let parent = root.path();
-        let status = std::process::Command::new("/bin/chmod")
-            .args([
-                "+a",
-                "everyone allow list,search,read,file_inherit,directory_inherit",
-            ])
-            .arg(parent)
-            .status()
-            .unwrap();
-        assert!(status.success());
+        add_inheritable_acl(
+            parent,
+            "everyone allow list,search,read,file_inherit,directory_inherit",
+        );
         let has_acl = |path: &Path| {
             unix::macos_acl::has_any_extended_acl(&File::open(path).unwrap()).unwrap()
         };
@@ -7662,13 +7608,24 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn new_private_directories_succeed_under_restrictive_umask() {
+    fn new_private_directory_clears_inherited_search_denial() {
+        let root = crate::test_tempdir();
+        add_inheritable_acl(
+            root.path(),
+            "everyone deny search,directory_inherit,only_inherit",
+        );
+        create_private_dirs(&root.path().join("dirs/nested")).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn new_private_directories_under_restrictive_umasks() {
         const CHILD: &str = "KETTLE_NEW_PRIVATE_DIRS_UMASK_CHILD";
         if std::env::var_os(CHILD).is_none() {
             let status = std::process::Command::new(std::env::current_exe().unwrap())
                 .args([
                     "--exact",
-                    "private::tests::new_private_directories_succeed_under_restrictive_umask",
+                    "private::tests::new_private_directories_under_restrictive_umasks",
                     "--nocapture",
                 ])
                 .env(CHILD, "1")
@@ -7684,23 +7641,17 @@ mod tests {
 
         let root = crate::test_tempdir();
         let parent = root.path();
-        let status = std::process::Command::new("/bin/chmod")
-            .args([
-                "+a",
-                "everyone allow list,search,read,file_inherit,directory_inherit",
-            ])
-            .arg(parent)
-            .status()
-            .unwrap();
-        assert!(status.success());
+        add_inheritable_acl(parent, "everyone deny list,directory_inherit,only_inherit");
 
-        // SAFETY: only this re-executed child mutates its process-wide umask.
-        let previous = unsafe { libc::umask(0o400) };
-        let result = create_private_dirs(&parent.join("dirs/nested"));
-        // SAFETY: restore before exit so test/coverage outputs remain readable.
-        unsafe { libc::umask(previous) };
-        result.expect("create_private_dirs must restore 0700 before opening under umask 0400");
-
+        let create = |path: &Path, mask| {
+            // SAFETY: only this re-executed child changes its process-wide umask.
+            let previous = unsafe { libc::umask(mask) };
+            let result = create_private_dirs(path);
+            // SAFETY: restore before exit so test/coverage outputs remain readable.
+            unsafe { libc::umask(previous) };
+            result
+        };
+        create(&parent.join("dirs/nested"), 0o400).unwrap();
         for name in ["dirs", "dirs/nested"] {
             let path = parent.join(name);
             assert_eq!(
@@ -7713,6 +7664,16 @@ mod tests {
                 "{name} must drop inherited ACLs"
             );
         }
+
+        let inaccessible = parent.join("inaccessible");
+        let result = create(&inaccessible, 0o700);
+        let mode = inaccessible.metadata().unwrap().permissions().mode() & 0o777;
+        std::fs::remove_dir(&inaccessible).unwrap();
+        assert_eq!(
+            mode, 0,
+            "an unopened directory must not be chmodded by name"
+        );
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
     }
 
     #[cfg(target_os = "macos")]
