@@ -413,6 +413,19 @@ fn window_group_reserves_another_windows_empty_broadcast() {
 }
 
 #[test]
+fn regrouping_a_split_tab_resumes_its_retained_broadcast() {
+    let mut ws = WindowState::new(1, title_test_split_mux().0);
+    ws.mux.autoclean_groups = false;
+    let windows = Default::default();
+    super::toggle_group(&mut ws, &windows, true);
+    ws.mux.broadcast = BroadcastScope::Group(ws.mux.focused().unwrap().group_name.clone().unwrap());
+    super::toggle_group(&mut ws, &windows, true);
+    assert_eq!(ws.mux.broadcast_target_ids().len(), 1);
+    super::toggle_group(&mut ws, &windows, true);
+    assert_eq!(ws.mux.broadcast_target_ids().len(), 2);
+}
+
+#[test]
 fn tab_group_cannot_reclaim_an_empty_broadcast_or_another_tabs_group() {
     for same_window in [false, true] {
         let (mux, ids) = title_test_tab_mux(2);
@@ -420,6 +433,8 @@ fn tab_group_cannot_reclaim_an_empty_broadcast_or_another_tabs_group() {
         assert!(ws.mux.focus_pane(ids[0]));
         super::toggle_group(&mut ws, &Default::default(), true);
         let name = ws.mux.focused().unwrap().group_name.clone().unwrap();
+        ws.mux.autoclean_groups = false;
+        ws.mux.broadcast = BroadcastScope::Group(name.clone());
         super::toggle_group(&mut ws, &Default::default(), true);
         let mut other = WindowState::new(2, title_test_tab_mux(1).0);
         if same_window {

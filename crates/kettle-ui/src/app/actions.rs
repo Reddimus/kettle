@@ -67,13 +67,17 @@ pub(super) fn toggle_group(
     };
     let name = if tab_scope {
         let active = ws.mux.active;
-        reserved.extend(group_names(ws).cloned());
+        reserved.extend(ws.mux.panes.values().filter_map(|p| p.group_name.clone()));
         if ws.mux.tabs[active]
             .generated_group_name
             .as_ref()
             .is_some_and(|name| reserved.contains(name) && !has_member(name))
         {
             ws.mux.tabs[active].generated_group_name = None;
+        }
+        // Our own empty broadcast can resume a cached group, but must not capture a new one.
+        if let BroadcastScope::Group(name) = &ws.mux.broadcast {
+            reserved.insert(name.clone());
         }
         generated_tab_group_name(&mut ws.mux.tabs[active], &reserved)
     } else if let Some(name) = ws
