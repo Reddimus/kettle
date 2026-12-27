@@ -785,7 +785,7 @@ fn create_one_private_dir_macos(path: &Path) -> io::Result<bool> {
         .custom_flags(libc::O_SEARCH | libc::O_CLOEXEC)
         .open(parent_path)?;
     let leaf_c = unix::c_name(leaf, "private directory name")?;
-    let may_repair = unix::may_repair_new_directory(&parent, path)?;
+    let may_repair = unix::macos_acl::may_repair_new_directory(&parent, path)?;
 
     // SAFETY: `parent` is an open directory fd and `leaf_c` is NUL-terminated.
     if unsafe { libc::mkdirat(parent.as_raw_fd(), leaf_c.as_ptr(), 0o700) } != 0 {
@@ -2256,24 +2256,6 @@ pub(crate) mod unix {
                 path.display()
             ),
         ))
-    }
-
-    #[cfg(target_os = "macos")]
-    pub(super) fn may_repair_new_directory(parent: &File, path: &Path) -> io::Result<bool> {
-        // A pinned parent still allows another writer to replace an entry
-        // between mkdirat and openat. Only a plain mkdir is safe there.
-        let trusted = require_trusted_leaf_creation(&parent.metadata()?, path);
-        if !macos_acl::has_any_extended_acl(parent)? {
-            return Ok(trusted.is_ok());
-        }
-        trusted?;
-        macos_acl::require_no_untrusted_mutation_grant(
-            parent,
-            path.parent().unwrap_or(Path::new(".")),
-            macos_acl::DANGEROUS_DIRECTORY_RIGHTS,
-            "private directory parent",
-        )?;
-        Ok(true)
     }
 
     fn open_readable_directory(directory: &File) -> io::Result<File> {
@@ -3816,6 +3798,8 @@ pub(crate) mod unix {
         const ACL_FIRST_ENTRY: i32 = 0;
         const ACL_NEXT_ENTRY: i32 = -1;
         const ACL_EXTENDED_ALLOW: i32 = 1;
+        const ACL_ENTRY_DIRECTORY_INHERIT: i32 = 1 << 6;
+        const ACL_ENTRY_ONLY_INHERIT: i32 = 1 << 8;
 
         const ACL_WRITE_DATA: u64 = 1 << 2;
         const ACL_DELETE: u64 = 1 << 4;
@@ -3849,6 +3833,8 @@ pub(crate) mod unix {
             fn acl_get_entry(acl: Acl, entry_id: libc::c_int, entry: *mut AclEntry) -> libc::c_int;
             fn acl_get_tag_type(entry: AclEntry, tag: *mut libc::c_int) -> libc::c_int;
             fn acl_get_permset_mask_np(entry: AclEntry, mask: *mut u64) -> libc::c_int;
+            fn acl_get_flagset_np(entry: AclEntry, flags: *mut *mut c_void) -> libc::c_int;
+            fn acl_get_flag_np(flags: *mut c_void, flag: libc::c_int) -> libc::c_int;
             fn acl_get_qualifier(entry: AclEntry) -> *mut c_void;
             fn acl_free(object: *mut c_void) -> libc::c_int;
             fn mbr_uid_to_uuid(uid: libc::uid_t, uuid: *mut [u8; 16]) -> libc::c_int;
@@ -3900,30 +3886,7 @@ pub(crate) mod unix {
         }
 
         pub(crate) fn has_any_extended_acl(file: &File) -> io::Result<bool> {
-            // SAFETY: `file` owns a live descriptor.
-            let raw = unsafe { acl_get_fd_np(file.as_raw_fd(), ACL_TYPE_EXTENDED) };
-            if raw.is_null() {
-                let error = io::Error::last_os_error();
-                return if matches!(error.raw_os_error(), Some(libc::ENOENT | libc::ENOTSUP)) {
-                    Ok(false)
-                } else {
-                    Err(error)
-                };
-            }
-            let acl = OwnedAcl(raw);
-            let mut entry = std::ptr::null_mut();
-            // SAFETY: `acl` remains live and `entry` is a writable output slot.
-            let found = unsafe { acl_get_entry(acl.0, ACL_FIRST_ENTRY, &mut entry) };
-            if found == 0 {
-                Ok(true)
-            } else {
-                let error = io::Error::last_os_error();
-                if error.raw_os_error() == Some(libc::EINVAL) {
-                    Ok(false)
-                } else {
-                    Err(error)
-                }
-            }
+            any_entry(file, |_| Ok(true))
         }
 
         fn identity_uuid(id: u32, group: bool) -> io::Result<[u8; 16]> {
@@ -3972,12 +3935,10 @@ pub(crate) mod unix {
             Ok(trusted.contains(&actual))
         }
 
-        pub(super) fn require_no_untrusted_mutation_grant(
+        fn any_entry(
             object: &File,
-            path: &Path,
-            dangerous_rights: u64,
-            description: &str,
-        ) -> io::Result<()> {
+            mut matches: impl FnMut(AclEntry) -> io::Result<bool>,
+        ) -> io::Result<bool> {
             // SAFETY: object owns a live descriptor and ACL_TYPE_EXTENDED is
             // Darwin's descriptor-based NFSv4 ACL class.
             let raw = unsafe { acl_get_fd_np(object.as_raw_fd(), ACL_TYPE_EXTENDED) };
@@ -3989,7 +3950,7 @@ pub(crate) mod unix {
                 // the complete permission set. Every other retrieval failure
                 // stays fail-closed.
                 if matches!(error.raw_os_error(), Some(libc::ENOENT | libc::ENOTSUP)) {
-                    return Ok(());
+                    return Ok(false);
                 }
                 return Err(error);
             }
@@ -4005,34 +3966,89 @@ pub(crate) mod unix {
                     // first/next entry; unlike some POSIX ACL APIs, success is
                     // zero rather than one.
                     if error.raw_os_error() == Some(libc::EINVAL) {
-                        return Ok(());
+                        return Ok(false);
                     }
                     return Err(error);
                 }
                 entry_id = ACL_NEXT_ENTRY;
 
-                let mut tag = 0;
-                let mut mask = 0_u64;
-                // SAFETY: the iterator returned a live ACL entry.
-                if unsafe { acl_get_tag_type(entry, &mut tag) } != 0
-                    // SAFETY: entry belongs to the retained ACL and mask is writable for this call.
-                    || unsafe { acl_get_permset_mask_np(entry, &mut mask) } != 0
-                {
-                    return Err(io::Error::last_os_error());
-                }
-                if tag == ACL_EXTENDED_ALLOW
-                    && mask & dangerous_rights != 0
-                    && !trusted_qualifier(entry)?
-                {
-                    return Err(io::Error::new(
-                        io::ErrorKind::PermissionDenied,
-                        format!(
-                            "{description} grants mutation rights to an untrusted ACL principal: {}",
-                            path.display()
-                        ),
-                    ));
+                if matches(entry)? {
+                    return Ok(true);
                 }
             }
+        }
+
+        fn untrusted_grant(entry: AclEntry, dangerous_rights: u64) -> io::Result<bool> {
+            let mut tag = 0;
+            let mut mask = 0_u64;
+            // SAFETY: the iterator returned a live ACL entry.
+            if unsafe { acl_get_tag_type(entry, &mut tag) } != 0
+                // SAFETY: entry belongs to the retained ACL and mask is writable for this call.
+                || unsafe { acl_get_permset_mask_np(entry, &mut mask) } != 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(tag == ACL_EXTENDED_ALLOW
+                && mask & dangerous_rights != 0
+                && !trusted_qualifier(entry)?)
+        }
+
+        pub(super) fn require_no_untrusted_mutation_grant(
+            object: &File,
+            path: &Path,
+            dangerous_rights: u64,
+            description: &str,
+        ) -> io::Result<()> {
+            if any_entry(object, |entry| untrusted_grant(entry, dangerous_rights))? {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!(
+                        "{description} grants mutation rights to an untrusted ACL principal: {}",
+                        path.display()
+                    ),
+                ));
+            }
+            Ok(())
+        }
+
+        fn entry_has_flag(entry: AclEntry, flag: i32) -> io::Result<bool> {
+            let mut flags = std::ptr::null_mut();
+            // SAFETY: the iterator holds the ACL alive for both the entry and its flags.
+            if unsafe { acl_get_flagset_np(entry, &mut flags) } != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            // SAFETY: flags belongs to the live entry and flag is a Darwin ACL entry flag.
+            match unsafe { acl_get_flag_np(flags, flag) } {
+                0 => Ok(false),
+                1 => Ok(true),
+                _ => Err(io::Error::last_os_error()),
+            }
+        }
+
+        pub(crate) fn may_repair_new_directory(parent: &File, path: &Path) -> io::Result<bool> {
+            // Another writer can replace an entry between mkdirat and openat.
+            // Only a plain mkdir without inherited permissions is safe there.
+            let mut trusted = require_trusted_leaf_creation(&parent.metadata()?, path).is_ok();
+            let mut inherits = false;
+            if any_entry(parent, |entry| {
+                let directory = entry_has_flag(entry, ACL_ENTRY_DIRECTORY_INHERIT)?;
+                inherits |= directory;
+                if (directory || !entry_has_flag(entry, ACL_ENTRY_ONLY_INHERIT)?)
+                    && untrusted_grant(entry, DANGEROUS_DIRECTORY_RIGHTS)?
+                {
+                    trusted = false;
+                }
+                Ok(inherits && !trusted)
+            })? {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!(
+                        "cannot clear inherited permissions under a replaceable path: {}",
+                        path.display()
+                    ),
+                ));
+            }
+            Ok(trusted)
         }
     }
 
@@ -7609,14 +7625,39 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
+    fn private_creation_allows_non_mutating_and_file_only_rules() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        for (mode, rule) in [
+            (0o775, "everyone allow list"),
+            (0o700, "everyone allow delete,file_inherit,only_inherit"),
+        ] {
+            let root = crate::test_tempdir();
+            let parent = root.path();
+            std::fs::set_permissions(parent, std::fs::Permissions::from_mode(mode)).unwrap();
+            add_inheritable_acl(parent, rule);
+            let child = parent.join("new");
+            create_private_dirs(&child).unwrap();
+            let dir = File::open(child).unwrap();
+            assert_eq!(dir.metadata().unwrap().permissions().mode() & 0o777, 0o700);
+            assert!(!unix::macos_acl::has_any_extended_acl(&dir).unwrap());
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
     fn private_creation_refuses_to_repair_entries_other_users_can_replace() {
         use std::os::unix::fs::PermissionsExt as _;
 
-        for by_acl in [false, true] {
+        for rule in [
+            None,
+            Some("everyone allow add_subdirectory,delete_child"),
+            Some("everyone allow delete,directory_inherit,only_inherit"),
+        ] {
             let root = crate::test_tempdir();
             let parent = root.path();
-            if by_acl {
-                add_inheritable_acl(parent, "everyone allow add_subdirectory,delete_child");
+            if let Some(rule) = rule {
+                add_inheritable_acl(parent, rule);
             } else {
                 std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o775)).unwrap();
             }
