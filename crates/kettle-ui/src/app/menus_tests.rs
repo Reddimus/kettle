@@ -2046,28 +2046,24 @@ fn shell_window(
         ..kettle_config::Config::default()
     };
     let mut mux = Mux::new();
-    // As kettle-core's command-mark fixture does: macOS fails a /dev/ptmx
-    // open now and then with errno -6 while others open at the same moment.
+    // Serialize these opens to limit contention for /dev/ptmx on macOS.
     static OPENING: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let opening = OPENING
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let mut retries = 0;
-    loop {
-        match mux.new_tab_with_geometry(
-            &cfg,
-            kettle_core::PtyGeometry::from_cell_size(80, 24, 8, 16),
-            std::sync::Arc::new(|| {}),
-            &["/bin/sh".into(), "-c".into(), script.into()],
-            None,
-        ) {
-            Err(error) if retries < 4 && format!("{error:#}").contains("failed to openpty") => {
-                retries += 1;
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
-            opened => break opened.expect("PTY fixture"),
-        }
-    }
+    retry_fixture_pty_open(
+        || {
+            mux.new_tab_with_geometry(
+                &cfg,
+                kettle_core::PtyGeometry::from_cell_size(80, 24, 8, 16),
+                Arc::new(|| {}),
+                &["/bin/sh".into(), "-c".into(), script.into()],
+                None,
+            )
+        },
+        [Duration::from_millis(20); 4],
+    )
+    .expect("PTY fixture");
     drop(opening);
     let pane = mux.active_focus().unwrap();
     let ws = WindowState::new(1, mux);

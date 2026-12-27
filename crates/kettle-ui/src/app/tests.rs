@@ -112,9 +112,12 @@ fn retry_fixture_pty_open(
 ) -> anyhow::Result<()> {
     for delay in delays {
         let Err(error) = open() else { return Ok(()) };
-        // portable-pty embeds the Debug form of the OS error in its openpty error.
-        let enxio = std::io::Error::from_raw_os_error(6); // Darwin ENXIO
-        if error.root_cause().to_string() != format!("failed to openpty: {enxio:?}") {
+        // Concurrent macOS PTY opens can report ENXIO (6) or -6.
+        let cause = error.root_cause().to_string();
+        if ![6, -6].into_iter().any(|code| {
+            let os_error = std::io::Error::from_raw_os_error(code);
+            cause == format!("failed to openpty: {os_error:?}")
+        }) {
             return Err(error);
         }
         eprintln!("retrying fixture pane open after {delay:?}: {error:#}");
@@ -145,7 +148,7 @@ pub(super) fn spawn_test_pane(mux: &mut Mux, split: Option<Dir>) -> u64 {
 }
 
 #[test]
-fn fixture_pty_open_recovers_from_enxio_and_propagates_other_failures() {
+fn fixture_pty_open_retries_only_transient_open_errors() {
     fn failure(operation: &str, errno: i32) -> anyhow::Error {
         anyhow::anyhow!(
             "{operation}: {:?}",
@@ -169,9 +172,11 @@ fn fixture_pty_open_recovers_from_enxio_and_propagates_other_failures() {
     assert_eq!(attempts, 3);
 
     for (operation, errno, expected_attempts) in [
+        ("failed to openpty", -6, 3),
         ("failed to openpty", 6, 3),
         ("failed to openpty", 13, 1),
         ("failed to spawn child", 6, 1),
+        ("failed to spawn child", -6, 1),
     ] {
         let mut attempts = 0;
         let error = retry_fixture_pty_open(
