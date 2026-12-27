@@ -2372,6 +2372,15 @@ mod tests {
 
     #[test]
     fn staging_verification_checks_the_held_tree_after_path_substitution() {
+        // The verifier forks before changing directory. Its child can
+        // keep another test's staging lock open until exec.
+        kettle_test_support::run_alone_in_child(
+            "macos::tests::staging_verification_checks_the_held_tree_after_path_substitution",
+            check_held_tree,
+        );
+    }
+
+    fn check_held_tree() {
         struct SubstitutingSeal {
             path: PathBuf,
             fail_identity: bool,
