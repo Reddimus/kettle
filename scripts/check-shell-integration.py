@@ -1858,20 +1858,12 @@ def check_fish_bindings(executable: str) -> None:
             )
 
     finally:
-        try:
-            os.write(master, b"\x03exit\n")
-        except OSError:
-            pass
+        os.close(master)
         try:
             process.wait(timeout=2)
         except subprocess.TimeoutExpired:
-            process.terminate()
-            try:
-                process.wait(timeout=2)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait(timeout=2)
-        os.close(master)
+            process.kill()
+            process.wait(timeout=2)
     print(
         "Fish interactive completion binding fixture: PASS "
         f"(default {initial_elapsed:.2f}s, Vi {vi_elapsed:.2f}s, "
