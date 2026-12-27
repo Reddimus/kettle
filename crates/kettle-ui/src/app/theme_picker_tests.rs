@@ -774,10 +774,17 @@ fn a_scheduled_pick_saves_to_the_side_the_schedule_wears_in_every_mode() {
 
 #[test]
 fn theme_picker_side_header_is_localized_and_shared_with_geometry() {
-    for tr in [&EN, &ES] {
-        for key in ["light-theme", "dark-theme", "theme"] {
+    for (key, en, es) in [
+        ("light-theme", "light theme", "tema claro"),
+        ("dark-theme", "dark theme", "tema oscuro"),
+        ("theme", "theme", "tema"),
+    ] {
+        for (tr, name) in [(&EN, en), (&ES, es)] {
             let prefix = super::theme_picker_appearance_prefix(key, tr);
-            assert!(!prefix.is_empty());
+            assert_eq!(
+                prefix.trim(),
+                format!("{} {name}:", kettle_render::THEME_PICKER_ICON)
+            );
             for width in [160.0, 320.0, 800.0] {
                 let field = kettle_render::TextFieldOverlay {
                     picker_header: true,
@@ -795,11 +802,22 @@ fn theme_picker_side_header_is_localized_and_shared_with_geometry() {
                 assert_eq!(editor.0, prefix_rect.0 + prefix_rect.2);
                 assert!(editor.2 > 0.0);
                 assert!(editor.0 + editor.2 <= hint.0 + 0.01);
+                let overlay = kettle_render::Overlay {
+                    theme_picker_query: Some(field.text.clone()),
+                    text_field: Some(field),
+                    ..Default::default()
+                };
+                let tree =
+                    modal_accessibility_projection(&overlay, (width, 600.0), (8.0, 16.0), 1.0, tr);
+                let (_, list) = tree
+                    .nodes
+                    .iter()
+                    .find(|(_, node)| node.role() == accesskit::Role::ListBox)
+                    .unwrap();
+                assert_eq!(list.label(), Some(tr.picker_a11y_results(name).as_str()));
             }
         }
     }
-    assert!(super::theme_picker_appearance_prefix("dark-theme", &EN).contains("dark theme:"));
-    assert!(super::theme_picker_appearance_prefix("light-theme", &ES).contains("tema claro:"));
     let source = production_source();
     assert!(
         source.contains(

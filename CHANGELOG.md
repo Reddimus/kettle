@@ -11,6 +11,7 @@ condensed to user-visible changes; for the full original notes, run
 
 - Undoing a numeric Settings edit now preserves values reloaded from disk.
   Screen readers can still set the original value after a reload.
+  Theme picker labels for screen readers omit the decorative dot and colon.
   A delayed background picker no longer clears unrelated edits. Scrollback
   limits below 1 MiB can step down to unlimited.
 - Window and tab group shortcuts avoid unrelated broadcasts after a tab move

@@ -3716,12 +3716,14 @@ pub(super) fn modal_accessibility_projection(
             &mut projection,
             overlay,
             MODAL_KIND_THEMES,
-            overlay
-                .text_field
-                .as_ref()
-                .map_or(tr.text(kettle_i18n::Text::PickerA11yThemes), |field| {
-                    field.prefix.trim()
-                }),
+            overlay.text_field.as_ref().map_or(
+                tr.text(kettle_i18n::Text::PickerA11yThemes),
+                |field| {
+                    field
+                        .prefix
+                        .trim_matches([' ', kettle_render::THEME_PICKER_ICON, ':'])
+                },
+            ),
             query,
             full_bounds,
             tr,
