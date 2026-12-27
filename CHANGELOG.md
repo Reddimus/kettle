@@ -31,6 +31,8 @@ condensed to user-visible changes; for the full original notes, run
 - A closed diagnostic pipe no longer interrupts child cleanup in `kettle exec`
   or `kettle mcp`. On macOS, timeouts and cancellation also stop separate
   process groups in the same session when token-based signaling is available.
+- `kettle mcp --self-test` now fails when its PTY command cannot start or
+  exits unsuccessfully.
 - Bash integration preserves existing `DEBUG` traps and handles `histappend`
   on Bash 3.2.
 - Updates follow only HTTPS redirects. Linux `latest` installs check the signed

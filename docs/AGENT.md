@@ -736,8 +736,9 @@ without a server they return an error naming `--agent-server`. `kettle_show`
 and `kettle_video_frames` are described below. `kettle_run` accepts at most
 512 columns and 512 rows (default 80 by 24).
 
-`kettle mcp --self-test` runs a handshake, `tools/list` and one `kettle_run` in
-process, for CI.
+`kettle mcp --self-test` checks the handshake, `tools/list` and one
+`kettle_run` for CI. It exits nonzero if the PTY command cannot start,
+fails or omits the expected output.
 
 ### Display only: `kettle mcp --display`
 

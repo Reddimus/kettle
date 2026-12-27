@@ -87,9 +87,14 @@ fn run_exec_with_env(
 /// a hang fails the test instead of the job's time limit.
 const RUN_EXEC_WATCHDOG: std::time::Duration = std::time::Duration::from_secs(120);
 
-/// True if the run looks like a PTY-less sandbox failure we should soft-skip.
+// Spawn and writer failures also exit 125. Only an allocation failure can skip the test.
 fn no_pty(code: i32, err: &str) -> bool {
-    code == 125 && err.contains("cannot start PTY")
+    code == 125
+        && err.lines().any(|line| {
+            line.starts_with("kettle exec: cannot start PTY: failed to openpty:")
+                || (line.starts_with("kettle exec: cannot start PTY: failed to create ")
+                    && line.contains(" console: HRESULT "))
+        })
 }
 
 #[cfg(windows)]
@@ -2954,10 +2959,20 @@ fn raw_mode_ready(out: &str, code: i32, err: &str) -> bool {
 
 #[test]
 fn unavailable_pty_is_checked_before_raw_readiness() {
-    assert!(!raw_mode_ready(
-        "",
+    for reason in [
+        "failed to openpty: denied",
+        "failed to create pseudo console: HRESULT -1",
+    ] {
+        let error = format!("kettle exec: cannot start PTY: {reason}");
+        assert!(!raw_mode_ready("", 125, &error));
+    }
+    assert!(!no_pty(
         125,
-        "kettle exec: cannot start PTY: unavailable"
+        "kettle exec: cannot start PTY: Unable to spawn echo"
+    ));
+    assert!(!no_pty(
+        125,
+        "kettle exec: cannot start PTY writer arbiter: unavailable"
     ));
 }
 

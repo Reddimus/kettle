@@ -311,6 +311,29 @@ fn mcp_stdio_discovery_without_metadata_preserves_legacy_lifecycle() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn mcp_self_test_requires_a_successful_command() {
+    for (missing, code) in [(true, 125), (false, 7)] {
+        let root = kettle_test_support::private_tempdir("kettle-self-test-");
+        if !missing {
+            kettle_test_support::write_executable_fixture(
+                &root.path().join("echo"),
+                "#!/bin/sh\necho \"$@\"\nexit 7\n",
+            )
+            .unwrap();
+        }
+        let output = kettle(root.path())
+            .args(["mcp", "--self-test"])
+            .env("PATH", root.path())
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{stderr}");
+        assert!(stderr.contains(&format!("exit code: {code}")), "{stderr}");
+    }
+}
+
 #[test]
 fn mcp_stdio_initialize_list_and_kettle_run() {
     #[cfg(windows)]
@@ -380,10 +403,6 @@ fn mcp_stdio_initialize_list_and_kettle_run() {
     let text = call["result"]["content"][0]["text"]
         .as_str()
         .expect("tool text");
-    if text.contains("cannot start PTY") || text.contains("PTY") {
-        eprintln!("skipping kettle_run assertion: no PTY available");
-        return;
-    }
     assert_eq!(
         call["result"].get("isError").and_then(Value::as_bool),
         Some(false),

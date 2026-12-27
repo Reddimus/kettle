@@ -1189,12 +1189,8 @@ pub fn self_test() -> i32 {
         .pointer("/content/0/text")
         .and_then(Value::as_str)
         .unwrap_or("");
-    if !text.contains("mcp-self-test-ok") {
-        if text.contains("cannot start PTY") || text.contains("PTY") {
-            eprintln!("self-test: no PTY available; handshake and tools/list passed");
-            return 0;
-        }
-        eprintln!("self-test FAIL: kettle_run output missing marker: {text:?}");
+    if result["isError"] != false || !text.contains("mcp-self-test-ok") {
+        eprintln!("self-test FAIL: unexpected kettle_run result: {text:?}");
         return 1;
     }
     eprintln!("kettle mcp --self-test: OK");
