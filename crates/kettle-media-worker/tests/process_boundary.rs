@@ -2783,7 +2783,15 @@ fn apples_decoder_plays_a_session_with_its_sound_in_the_worker() {
     let deadline = played + 6 * SECOND;
     let mut shown = vec![0];
     loop {
-        match frames.next(deadline.saturating_duration_since(Instant::now())) {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let reply = frames.0.recv_timeout(remaining).unwrap_or_else(|error| {
+            panic!(
+                "audio playback {error:?} after {:?}, worker {:?}, frame times (ms) {shown:?}",
+                played.elapsed(),
+                child.try_wait()
+            )
+        });
+        match reply {
             Some(Frame::VideoFrame(frame)) => {
                 if frame.pts_ms != LAST_PTS_MS {
                     heartbeat_before_last_frame(&mut child, frame.pts_ms, LAST_PTS_MS);
