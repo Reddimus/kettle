@@ -29,7 +29,6 @@ fn field(kind: ModalKind) -> WindowState {
             ws.settings_nav = Some(crate::settings::SettingsNav::default());
             ws.settings_text_edit = Some(crate::settings::SettingsTextEdit {
                 key: "background-image",
-                dirty: false,
                 buf: editor,
             });
         }
@@ -113,13 +112,18 @@ fn an_accepted_paste_over_the_same_setting_is_an_edit() {
         let text = editor.text().to_owned();
         editor.select_all();
         modals::edit_modal_text(&mut ws, &key, || None, |_| false);
-        assert!(!ws.settings_text_edit.as_ref().unwrap().dirty);
+        assert!(!ws.settings_text_edit.as_ref().unwrap().buf.dirty);
         if delayed {
             modals::paste_into_modal_field(&mut ws, Ok(text)).unwrap();
         } else {
             modals::edit_modal_text(&mut ws, &key, || Some(text.clone()), |_| false);
         }
-        assert!(ws.settings_text_edit.unwrap().dirty);
+        let editor = modal_editor_mut(&mut ws).unwrap();
+        assert!(editor.dirty);
+        editor.undo();
+        assert!(!editor.dirty);
+        editor.redo();
+        assert!(editor.dirty);
     }
 }
 

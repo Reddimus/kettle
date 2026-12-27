@@ -136,7 +136,8 @@ pub(super) fn classify_number_edit(
         return None;
     }
     let text = edit.buf.text().trim();
-    if !edit.dirty || crate::settings::number_edit_initial(cfg, field).as_deref() == Some(text) {
+    if !edit.buf.dirty || crate::settings::number_edit_initial(cfg, field).as_deref() == Some(text)
+    {
         return Some(NumberEditCommit::Unchanged);
     }
     Some(match crate::settings::parse_number_input(field, text) {
@@ -155,8 +156,8 @@ pub(super) fn begin_settings_number_edit(
         None => crate::settings::number_edit_initial(cfg, field)?,
     };
     let mut edit = begin_settings_text_edit(field.key, &initial)?;
-    edit.dirty = initial_digit.is_some();
-    if !edit.dirty {
+    edit.buf.dirty = initial_digit.is_some();
+    if initial_digit.is_none() {
         edit.buf.select_all();
     }
     Some(edit)
@@ -172,7 +173,6 @@ pub(super) fn begin_settings_text_edit(
     }
     Some(crate::settings::SettingsTextEdit {
         key,
-        dirty: false,
         buf: cur.into(),
     })
 }
@@ -236,15 +236,6 @@ fn discard_native_marked_text(window: &winit::window::Window) {
     }
 }
 
-fn mark_settings_edit(ws: &mut WindowState) {
-    if ws.palette_input.is_none()
-        && ws.theme_picker_input.is_none()
-        && let Some(edit) = &mut ws.settings_text_edit
-    {
-        edit.dirty = true;
-    }
-}
-
 pub(super) fn edit_modal_text(
     ws: &mut WindowState,
     key: &Key,
@@ -265,14 +256,7 @@ pub(super) fn edit_modal_text(
     let Some(editor) = modal_editor_mut(ws) else {
         return false;
     };
-    // Pasting the same text over a selection is still an explicit edit.
-    let replacing =
-        editor.selection().is_some() && crate::modal_input::is_paste_chord(key.to_text(), mods);
-    let handled = crate::modal_input::edit_key(editor, key, mods, read, write);
-    if replacing && editor.selection().is_none() {
-        mark_settings_edit(ws);
-    }
-    handled
+    crate::modal_input::edit_key(editor, key, mods, read, write)
 }
 
 pub(super) fn place_picker_header(
@@ -727,7 +711,6 @@ impl App {
     pub(super) fn modal_edited(&mut self, ws: &mut WindowState, before: &str) {
         let changed = modal_editor(ws).is_some_and(|editor| editor.text() != before);
         if changed {
-            mark_settings_edit(ws);
             self.background_edit.cancel_path_check(ws);
             reset_modal_results(ws);
             if ws.global_search_input.is_some() {
@@ -3547,7 +3530,7 @@ impl App {
                 if let Some(t) = crate::modal_input::accept_text(text, ws.mods)
                     && let Some(e) = ws.settings_text_edit.as_mut()
                 {
-                    e.push_text(t);
+                    crate::modal_input::push_text(&mut e.buf, t);
                     if let Some(w) = &ws.window {
                         w.request_redraw();
                     }
@@ -6140,11 +6123,8 @@ pub(super) fn paste_into_modal_field(
 ) -> Result<(), kettle_i18n::Text> {
     if let Some(text) = field_text(pasted)?
         && let Some(editor) = modal_editor_mut(ws)
-        && editor
-            .insert(&text, crate::modal_input::MAX_MODAL_INPUT_BYTES)
-            .changed
     {
-        mark_settings_edit(ws);
+        editor.insert(&text, crate::modal_input::MAX_MODAL_INPUT_BYTES);
     }
     Ok(())
 }

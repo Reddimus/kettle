@@ -1169,14 +1169,7 @@ pub(crate) fn value_key_dir(cfg: &Config, field: &Field, key: ValueKey) -> Optio
 #[derive(Debug, Clone)]
 pub struct SettingsTextEdit {
     pub key: &'static str,
-    pub(crate) dirty: bool,
     pub(crate) buf: crate::text_editor::TextEditor,
-}
-
-impl SettingsTextEdit {
-    pub(crate) fn push_text(&mut self, text: &str) {
-        self.dirty |= crate::modal_input::push_text(&mut self.buf, text);
-    }
 }
 
 fn toggle(label: Text, key: &'static str) -> Field {

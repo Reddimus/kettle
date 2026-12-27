@@ -215,14 +215,8 @@ fn every_modal_text_field_routes_through_the_shared_input_rules() {
             body.contains("self.modal_editor_key(ws, key)"),
             "{name} must route editing commands to the shared editor"
         );
-        let append = if name == "fn settings_text_key(" {
-            assert!(body.contains("e.push_text(t)"));
-            finding_body(include_str!("../settings.rs"), "push_text")
-        } else {
-            body
-        };
         assert!(
-            append.contains("crate::modal_input::push_text("),
+            body.contains("crate::modal_input::push_text("),
             "{name} must append through modal_input::push_text so the \
                  byte cap and control-character filter apply"
         );
@@ -2641,13 +2635,13 @@ fn number_edit_selects_initial_value_or_seeds_typed_digit_and_commits_outside() 
         Some(super::NumberEditCommit::Unchanged)
     );
     let mut changed = activated.clone();
-    changed.push_text("nope");
+    crate::modal_input::push_text(&mut changed.buf, "nope");
     assert_eq!(
         super::classify_number_edit(&cfg, opacity, &changed),
         Some(super::NumberEditCommit::Invalid)
     );
     changed.buf.select_all();
-    changed.push_text("1");
+    crate::modal_input::push_text(&mut changed.buf, "1");
     assert_eq!(
         super::classify_number_edit(&cfg, opacity, &changed),
         Some(super::NumberEditCommit::Save("background-opacity", "1.00".into()))
@@ -2657,9 +2651,21 @@ fn number_edit_selects_initial_value_or_seeds_typed_digit_and_commits_outside() 
         super::classify_number_edit(&reloaded, opacity, &activated),
         Some(super::NumberEditCommit::Unchanged)
     );
+    let mut undone = activated.clone();
+    crate::modal_input::push_text(&mut undone.buf, "75");
+    assert!(undone.buf.undo());
+    assert_eq!(
+        super::classify_number_edit(&reloaded, opacity, &undone),
+        Some(super::NumberEditCommit::Unchanged)
+    );
+    assert!(undone.buf.redo());
+    assert_eq!(
+        super::classify_number_edit(&reloaded, opacity, &undone),
+        Some(super::NumberEditCommit::Save("background-opacity", "0.75".into()))
+    );
     let mut retyped = activated;
-    retyped.push_text("8");
-    retyped.push_text("6");
+    crate::modal_input::push_text(&mut retyped.buf, "8");
+    crate::modal_input::push_text(&mut retyped.buf, "6");
     assert_eq!(
         super::classify_number_edit(&reloaded, opacity, &retyped),
         Some(super::NumberEditCommit::Save("background-opacity", "0.86".into()))

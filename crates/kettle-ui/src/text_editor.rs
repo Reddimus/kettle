@@ -105,6 +105,7 @@ const UNDO_LIMIT: usize = 100;
 /// The query and caret as they were before an edit.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 struct EditorSnapshot {
+    dirty: bool,
     text: String,
     cursor: usize,
     anchor: Option<usize>,
@@ -112,6 +113,7 @@ struct EditorSnapshot {
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct TextEditor {
+    pub(crate) dirty: bool,
     text: String,
     cursor: usize,
     anchor: Option<usize>,
@@ -163,28 +165,31 @@ impl TextEditor {
         let mut editor = Self::default();
         editor.replace_all(&text, max_bytes);
         editor.undo.clear();
+        editor.dirty = false;
         editor
     }
 
     fn snapshot(&self) -> EditorSnapshot {
         EditorSnapshot {
+            dirty: self.dirty,
             text: self.text.clone(),
             cursor: self.cursor,
             anchor: self.anchor,
         }
     }
 
-    /// Record `before` as an undo step when an edit changed the query's text.
-    /// An edit that continues the last one's `run` joins its step. Returns
-    /// whether the text changed.
+    /// Consecutive edits in one run undo together. A replacement can change
+    /// the commit decision even if the text stays the same.
     fn edited(&mut self, before: EditorSnapshot, run: Option<EditRun>) -> bool {
         let boundary = grapheme_boundary_at_or_before(&self.text, self.cursor);
         if boundary != self.cursor {
             self.cursor = next_grapheme_boundary(&self.text, boundary);
         }
-        if before.text == self.text {
+        let changed = before.text != self.text;
+        if !changed && before.dirty == self.dirty {
             return false;
         }
+        self.dirty = true;
         if run.is_none() || run != self.run {
             self.undo.push(before);
             if self.undo.len() > UNDO_LIMIT {
@@ -193,13 +198,14 @@ impl TextEditor {
         }
         self.redo.clear();
         self.run = run;
-        true
+        changed
     }
 
     /// Put back `snapshot`. Returns whether the text changed, which is when
     /// the search has to run again.
     fn restore(&mut self, snapshot: EditorSnapshot) -> bool {
         let changed = snapshot.text != self.text;
+        self.dirty = snapshot.dirty;
         self.text = snapshot.text;
         self.cursor = snapshot.cursor;
         self.anchor = snapshot.anchor;
@@ -326,6 +332,8 @@ impl TextEditor {
         }
 
         let range = selected.unwrap_or(self.cursor..self.cursor);
+        // Replacing a selection with the same text is still an explicit edit.
+        self.dirty = true;
         self.text.replace_range(range.clone(), accepted);
         self.cursor = range.start + accepted.len();
         self.anchor = None;
