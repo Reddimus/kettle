@@ -104,6 +104,15 @@ pub(super) fn toggle_group(
         .mux
         .focused()
         .is_some_and(|p| p.group_name.as_ref() == Some(&name));
+    // A broadcast started on an older pane can resume once the shortcut
+    // recognizes and clears its original window group.
+    if grouped
+        && let GroupOrigin::Window(group) = origin
+        && ws.mux.broadcast_origin == GroupOrigin::Legacy(group)
+        && matches!(&ws.mux.broadcast, BroadcastScope::Group(target) if target == &name)
+    {
+        ws.mux.broadcast_origin = origin;
+    }
     for id in pane_ids {
         if let Some(p) = ws.mux.panes.get_mut(&id) {
             if grouped {
