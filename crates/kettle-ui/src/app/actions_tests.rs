@@ -460,11 +460,7 @@ fn window_toggle_recognizes_a_returning_group_member() {
         other.dock_tab(ws.mux.detach_tab(0).unwrap(), 1);
         if reassigned {
             for name in ["custom", "Window group 1"] {
-                let mut edit =
-                    begin_title_edit(&other, TitleEditScope::Group, GroupBulkScope::Single, "")
-                        .unwrap();
-                edit.input = name.into();
-                assert!(apply_mux_title_edit(&mut other, &edit));
+                name_focused_group(&mut other, name);
             }
         }
         if restore {
@@ -540,13 +536,88 @@ fn a_moved_tab_cannot_claim_another_tabs_retained_broadcast() {
     }
 }
 
+fn name_focused_group(mux: &mut Mux, name: &str) {
+    let mut edit =
+        begin_title_edit(mux, TitleEditScope::Group, GroupBulkScope::Single, "").unwrap();
+    edit.input = name.into();
+    assert!(apply_mux_title_edit(mux, &edit));
+}
+
+fn broadcast_focused_group(mux: &mut Mux) {
+    mux.autoclean_groups = false;
+    let (name, origin) = mux.focused().unwrap().group_membership().unwrap();
+    mux.broadcast = BroadcastScope::Group(name.into());
+    mux.broadcast_origin = origin;
+}
+
+#[test]
+fn a_manual_broadcast_cannot_follow_an_emptied_generated_group() {
+    for (tab, moved) in [(true, true), (true, false), (false, false)] {
+        let (mux, first, _) = title_test_split_mux();
+        let mut source = WindowState::new(1, mux);
+        super::toggle_group(&mut source, &Default::default(), tab);
+        let name = source.mux.focused().unwrap().group_name.clone().unwrap();
+        let manual = spawn_test_pane(&mut source.mux, None);
+        name_focused_group(&mut source.mux, &name);
+        broadcast_focused_group(&mut source.mux);
+        for pane in source.mux.panes.values_mut() {
+            pane.set_group(None);
+        }
+        if moved {
+            let mut other = WindowState::new(2, Mux::new());
+            other.mux.dock_tab(source.mux.detach_tab(0).unwrap(), 0);
+            let windows = [(1, source)].into();
+            super::toggle_group(&mut other, &windows, tab);
+            assert!(
+                other
+                    .mux
+                    .foreign_target_ids(&windows[&1].mux.broadcast)
+                    .is_empty()
+            );
+        } else {
+            assert!(source.mux.focus_pane(first));
+            super::toggle_group(&mut source, &Default::default(), tab);
+            assert!(source.mux.focus_pane(manual));
+            assert_eq!(source.mux.broadcast_target_ids(), [manual]);
+        }
+    }
+}
+
+#[test]
+fn window_toggle_respects_every_manual_claim_on_a_departed_group() {
+    for (reassigned, retained) in [(false, false), (true, false), (true, true)] {
+        let mut source = WindowState::new(1, title_test_tab_mux(if reassigned { 2 } else { 1 }).0);
+        super::toggle_group(&mut source, &Default::default(), false);
+        let mut other = Mux::new();
+        spawn_test_pane(&mut source.mux, None);
+        if reassigned {
+            other.dock_tab(source.mux.detach_tab(0).unwrap(), 0);
+            other.dock_tab(source.mux.detach_tab(0).unwrap(), 1);
+            name_focused_group(&mut other, "custom");
+            name_focused_group(&mut other, "Window group 1");
+        } else {
+            name_focused_group(&mut source.mux, "Window group 1");
+            source.mux.active = 0;
+            name_focused_group(&mut source.mux, "");
+            other.dock_tab(source.mux.detach_tab(1).unwrap(), 0);
+        }
+        if retained {
+            broadcast_focused_group(&mut other);
+            name_focused_group(&mut other, "");
+        }
+        let windows = [(2, WindowState::new(2, other))].into();
+        super::toggle_group(&mut source, &windows, false);
+        let scope = BroadcastScope::Group("Window group 1".into());
+        assert!(source.mux.foreign_target_ids(&scope).is_empty());
+    }
+}
+
 #[test]
 fn regrouping_a_split_tab_resumes_its_retained_broadcast() {
     let mut ws = WindowState::new(1, title_test_split_mux().0);
-    ws.mux.autoclean_groups = false;
     let windows = Default::default();
     super::toggle_group(&mut ws, &windows, true);
-    ws.mux.broadcast = BroadcastScope::Group(ws.mux.focused().unwrap().group_name.clone().unwrap());
+    broadcast_focused_group(&mut ws.mux);
     super::toggle_group(&mut ws, &windows, true);
     assert_eq!(ws.mux.broadcast_target_ids().len(), 1);
     super::toggle_group(&mut ws, &windows, true);
@@ -577,8 +648,7 @@ fn tab_group_cannot_reclaim_an_empty_broadcast_or_another_tabs_group() {
         assert!(ws.mux.focus_pane(ids[0]));
         super::toggle_group(&mut ws, &Default::default(), true);
         let name = ws.mux.focused().unwrap().group_name.clone().unwrap();
-        ws.mux.autoclean_groups = false;
-        ws.mux.broadcast = BroadcastScope::Group(name.clone());
+        broadcast_focused_group(&mut ws.mux);
         super::toggle_group(&mut ws, &Default::default(), true);
         let mut other = WindowState::new(2, title_test_tab_mux(1).0);
         if same_window {
@@ -607,10 +677,7 @@ fn a_manual_group_cannot_revive_a_cached_broadcast_name() {
         let name = ws.mux.focused().unwrap().group_name.clone().unwrap();
         super::toggle_group(&mut ws, &windows, tab_scope);
         windows.get_mut(&2).unwrap().mux.broadcast = BroadcastScope::Group(name.clone());
-        let mut edit =
-            begin_title_edit(&ws.mux, TitleEditScope::Group, GroupBulkScope::Single, "").unwrap();
-        edit.input = name.clone().into();
-        assert!(apply_mux_title_edit(&mut ws.mux, &edit));
+        name_focused_group(&mut ws.mux, &name);
         assert!(ws.mux.focus_pane(sibling));
         super::toggle_group(&mut ws, &windows, tab_scope);
         assert_ne!(ws.mux.panes[&sibling].group_name.as_ref().unwrap(), &name);
@@ -634,6 +701,9 @@ fn restored_window_toggle_distinguishes_generated_and_explicit_names() {
             serde_json::from_slice(&serde_json::to_vec(&snapshot).unwrap()).unwrap();
         let windows = saved.validated_restore_windows().unwrap();
         let mut ws = WindowState::new(9, restore_group_window(windows[0]));
+        if generated {
+            broadcast_focused_group(&mut ws.mux);
+        }
         super::toggle_group(&mut ws, &Default::default(), false);
         let expected = (!generated).then_some("Window group 9");
         assert!(
@@ -649,7 +719,6 @@ fn restored_window_toggle_distinguishes_generated_and_explicit_names() {
             super::toggle_group(&mut other, &restored, false);
             ws = restored.remove(&9).unwrap();
             ws.mux.dock_tab(other.mux.detach_tab(0).unwrap(), 2);
-            ws.mux.broadcast = BroadcastScope::Group("Window group 1".into());
             super::toggle_group(&mut ws, &Default::default(), false);
             assert_eq!(
                 ws.mux.focused().unwrap().group_name.as_deref(),
@@ -665,7 +734,7 @@ fn new_tab_joins_the_windows_active_group() {
         let mut ws = WindowState::new(1, title_test_tab_mux(1).0);
         let mut windows = Default::default();
         super::toggle_group(&mut ws, &windows, false);
-        ws.mux.broadcast = BroadcastScope::Group("Window group 1".into());
+        broadcast_focused_group(&mut ws.mux);
         spawn_test_pane(&mut ws.mux, None);
         if moved {
             let mut other = WindowState::new(2, Mux::new());

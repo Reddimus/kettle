@@ -408,7 +408,7 @@ mod tests {
                     cwd: None,
                     cmd: vec![],
                     group: None,
-                    departed_window_group: None,
+                    window_group: None,
                 },
                 focus: 0,
                 title_override: None,

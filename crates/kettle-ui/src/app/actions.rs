@@ -32,54 +32,50 @@ pub(super) fn toggle_group(
     windows: &std::collections::BTreeMap<u64, WindowState>,
     tab_scope: bool,
 ) {
-    let focused = ws.mux.focused().and_then(|pane| pane.group_name.clone());
-    let (pane_ids, tab) = if tab_scope {
+    use crate::mux::GroupOrigin;
+
+    let (pane_ids, cached) = if tab_scope {
         let Some(tab) = ws.mux.tabs.get(ws.mux.active) else {
             return;
         };
-        (tab.root.leaf_ids(), Some(tab))
+        (
+            tab.root.leaf_ids(),
+            tab.generated_group_name
+                .clone()
+                .map(|name| (name, GroupOrigin::Tab)),
+        )
     } else {
-        (ws.mux.panes.keys().copied().collect(), None)
-    };
-    let mut reserved: HashSet<_> = windows
-        .values()
-        .flat_map(|w| w.mux.group_names(tab))
-        .cloned()
-        .collect();
-    let has_member = |name: &String| {
-        pane_ids.iter().any(|id| {
+        (
+            ws.mux.panes.keys().copied().collect(),
             ws.mux
-                .panes
-                .get(id)
-                .and_then(|pane| pane.group_name.as_ref())
-                == Some(name)
-        })
+                .generated_window_group
+                .map(|group| (group.name(), GroupOrigin::Window(group))),
+        )
     };
-    let name = if let Some(tab) = tab {
-        let active = ws.mux.active;
-        reserved.extend(ws.mux.panes.values().filter_map(|p| p.group_name.clone()));
-        if tab
-            .generated_group_name
-            .as_ref()
-            .is_some_and(|name| reserved.contains(name) && !has_member(name))
-        {
-            ws.mux.tabs[active].generated_group_name = None;
-        }
-        // Our own empty broadcast can resume a cached group, but must not capture a new one.
-        if let BroadcastScope::Group(name) = &ws.mux.broadcast {
-            reserved.insert(name.clone());
-        }
-        generated_tab_group_name(&mut ws.mux.tabs[active], &reserved)
-    } else if let Some(name) = ws.mux.generated_window_group.and_then(|group| {
-        let name = group.name();
-        (!reserved.contains(&name)
-            || has_member(&name)
-            || windows.values().any(|w| w.mux.has_departed_member(group)))
-        .then_some(name)
-    }) {
-        name
+    // An active group can include deliberately joined panes. An empty toggle
+    // can only resume its own moved members and retained broadcasts.
+    let reserved: HashSet<_> = windows
+        .values()
+        .chain(std::iter::once(&*ws))
+        .flat_map(|window| window.mux.group_claims())
+        .filter(|(name, origin)| {
+            cached
+                .as_ref()
+                .is_none_or(|(saved, owner)| saved != *name || owner != origin)
+        })
+        .map(|(name, _)| name.to_owned())
+        .collect();
+    let (name, origin) = if let Some((name, origin)) = cached
+        && (!reserved.contains(&name)
+            || pane_ids.iter().any(|id| {
+                ws.mux.panes.get(id).and_then(Pane::group_membership) == Some((&name, origin))
+            })) {
+        (name, origin)
+    } else if tab_scope {
+        let tab = &mut ws.mux.tabs[ws.mux.active];
+        tab.generated_group_name = None;
+        (generated_tab_group_name(tab, &reserved), GroupOrigin::Tab)
     } else {
-        reserved.extend(ws.mux.group_names(None).cloned());
         let mut number = ws.seq;
         loop {
             let group = crate::session::WindowGroup::Owned {
@@ -94,15 +90,23 @@ pub(super) fn toggle_group(
                     .any(|w| w.mux.generated_window_group == Some(group))
             {
                 ws.mux.generated_window_group = Some(group);
-                break name;
+                break (name, GroupOrigin::Window(group));
             }
             number = number.wrapping_add(1);
         }
     };
-    let grouped = focused.as_ref() == Some(&name);
+    let grouped = ws
+        .mux
+        .focused()
+        .is_some_and(|p| p.group_name.as_ref() == Some(&name));
     for id in pane_ids {
         if let Some(p) = ws.mux.panes.get_mut(&id) {
-            p.set_group((!grouped).then(|| name.clone()));
+            if grouped {
+                p.set_group(None);
+            } else {
+                p.group_name = Some(name.clone());
+                p.group_origin = origin;
+            }
         }
     }
 }

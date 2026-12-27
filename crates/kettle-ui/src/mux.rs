@@ -1134,7 +1134,7 @@ pub struct Pane {
     /// span tabs and be enabled selectively. Per-tab broadcast remains the
     /// quick-toggle path.
     pub group_name: Option<String>,
-    departed_window_group: Option<WindowGroup>,
+    pub(crate) group_origin: GroupOrigin,
     /// Terminator parity (`icon_bell`): this pane rang its bell and the user
     /// has not looked at it since.
     ///
@@ -1209,9 +1209,13 @@ pub struct Pane {
 }
 
 impl Pane {
+    pub(crate) fn group_membership(&self) -> Option<(&str, GroupOrigin)> {
+        Some((self.group_name.as_deref()?, self.group_origin))
+    }
+
     pub(crate) fn set_group(&mut self, name: Option<String>) {
         self.group_name = name;
-        self.departed_window_group = None;
+        self.group_origin = GroupOrigin::Manual;
     }
 
     /// Everything now in the primary grid may be a remote session's output:
@@ -2315,6 +2319,15 @@ impl ClosedTab {
 /// standard is 8-10; we keep 10 to amortize accidental close-bursts.
 const CLOSED_TAB_RING_CAP: usize = 10;
 
+// Generated tab names are process-unique. Window names can be reused on restore.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum GroupOrigin {
+    #[default]
+    Manual,
+    Tab,
+    Window(WindowGroup),
+}
+
 /// Broadcast input scope: focused pane, active tab, window, or named group.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum BroadcastScope {
@@ -2400,9 +2413,7 @@ pub struct Mux {
     /// (window-wide), or `Group(name)` (a cross-tab named group). Callers
     /// that just want a yes/no should use `Mux::is_broadcast_on()`.
     pub broadcast: BroadcastScope,
-    // A generated tab name is process-unique. Only the tab that left
-    // this broadcast behind can reclaim it on returning to the window.
-    pub(crate) broadcast_tab_away: bool,
+    pub(crate) broadcast_origin: GroupOrigin,
     pub(crate) generated_window_group: Option<WindowGroup>,
     /// Set when a LuaEngine or the recorder needs PTY output.
     /// Controls whether spawn_pane attaches the output sidechannel
@@ -2619,7 +2630,7 @@ impl Mux {
             panes: HashMap::new(),
             active: 0,
             broadcast: BroadcastScope::Off,
-            broadcast_tab_away: false,
+            broadcast_origin: GroupOrigin::Manual,
             generated_window_group: None,
             lua_output_subscribed: false,
             record_lossless: false,
@@ -2960,7 +2971,7 @@ impl Mux {
                 title_origin,
                 title_before_remote: None,
                 group_name: None,
-                departed_window_group: None,
+                group_origin: GroupOrigin::Manual,
                 closed: false,
                 held: false,
                 osc52_notice: Osc52NoticeState::default(),
@@ -3001,7 +3012,10 @@ impl Mux {
                         .map(|p| p.term.argv.clone())
                         .unwrap_or_default(),
                     group: pane.and_then(|p| p.group_name.clone()),
-                    departed_window_group: pane.and_then(|p| p.departed_window_group),
+                    window_group: pane.and_then(|p| match p.group_origin {
+                        GroupOrigin::Window(group) => Some(group),
+                        _ => None,
+                    }),
                 }
             }
             Node::Split { dir, ratio, a, b } => SNode::Split {
@@ -3077,7 +3091,7 @@ impl Mux {
                 cwd,
                 cmd,
                 group,
-                departed_window_group,
+                window_group,
             } => {
                 let argv = if cmd.is_empty() {
                     shell_argv(cfg)
@@ -3109,8 +3123,11 @@ impl Mux {
                 spawned.push(id);
                 if let Some(p) = self.panes.get_mut(&id) {
                     p.group_name = group.clone();
-                    p.departed_window_group = departed_window_group
-                        .filter(|origin| group.as_ref() == Some(&origin.name()));
+                    if let Some(origin) = window_group
+                        && group.as_ref() == Some(&origin.name())
+                    {
+                        p.group_origin = GroupOrigin::Window(*origin);
+                    }
                     // Output saved as remote is remote output in this pane
                     // too, though the pane itself starts local.
                     if replayed_remote {
@@ -3577,12 +3594,12 @@ impl Mux {
         let group = self
             .active_focus()
             .and_then(|id| self.panes.get(&id))
-            .map(|pane| (pane.group_name.clone(), pane.departed_window_group));
+            .map(|pane| (pane.group_name.clone(), pane.group_origin));
         if let Some((Some(group), origin)) = group
             && let Some(pane) = self.panes.get_mut(&new_id)
         {
             pane.group_name = Some(group);
-            pane.departed_window_group = origin;
+            pane.group_origin = origin;
         }
     }
 
@@ -4544,29 +4561,15 @@ impl Mux {
         ids
     }
 
-    fn broadcasts_tab_group(&self, tab: &Tab) -> bool {
-        matches!(&self.broadcast, BroadcastScope::Group(name) if tab.generated_group_name.as_ref() == Some(name))
-    }
-
     pub fn detach_tab(&mut self, idx: usize) -> Option<DetachedTab> {
         let mut tab = self.extract_tab(idx)?;
-        if self.broadcasts_tab_group(&tab) {
-            self.broadcast_tab_away = true;
-        }
         // A lane shows what its window holds for it, which stays behind.
         tab.lanes.clear();
         let mut ids = Vec::new();
         collect_ids(&tab.root, &mut ids);
-        let group = self.generated_window_group.map(WindowGroup::name);
         let panes = ids
             .into_iter()
-            .filter_map(|id| {
-                let mut pane = self.panes.remove(&id)?;
-                if group.is_some() && pane.group_name == group {
-                    pane.departed_window_group = self.generated_window_group;
-                }
-                Some((id, pane))
-            })
+            .filter_map(|id| self.panes.remove(&id).map(|pane| (id, pane)))
             .collect();
         // The user lands on whichever tab slid into focus; mark it seen so
         // its activity dot clears (same as every other tab-switch path).
@@ -4574,73 +4577,39 @@ impl Mux {
         Some(DetachedTab { tab, panes })
     }
 
-    pub(crate) fn has_departed_member(&self, group: WindowGroup) -> bool {
-        self.panes
-            .values()
-            .any(|pane| pane.departed_window_group == Some(group))
-    }
-
-    pub(crate) fn group_names(&self, tab: Option<&Tab>) -> impl Iterator<Item = &String> {
-        let retained = self.broadcast_tab_away && tab.is_some_and(|t| self.broadcasts_tab_group(t));
+    pub(crate) fn group_claims(&self) -> impl Iterator<Item = (&str, GroupOrigin)> {
         let broadcast = match &self.broadcast {
-            BroadcastScope::Group(name) if !retained => Some(name),
+            BroadcastScope::Group(name) => Some((name.as_str(), self.broadcast_origin)),
             _ => None,
         };
-        broadcast.into_iter().chain(
-            self.panes
-                .values()
-                .filter_map(|pane| pane.group_name.as_ref()),
-        )
+        broadcast
+            .into_iter()
+            .chain(self.panes.values().filter_map(Pane::group_membership))
     }
 
-    // Claiming a name by hand or moving a named group into a window does not
-    // give an empty local toggle ownership of that group.
-    pub(crate) fn forget_empty_groups(&mut self, claimed: impl Fn(&str) -> bool) {
+    // Another group can claim a retained broadcast while its members are away.
+    pub(crate) fn forget_broadcast_origin_if(
+        &mut self,
+        claimed: impl FnOnce(&str, GroupOrigin) -> bool,
+    ) {
         if let BroadcastScope::Group(name) = &self.broadcast
-            && claimed(name)
+            && self.broadcast_origin != GroupOrigin::Manual
+            && claimed(name, self.broadcast_origin)
+            && !self
+                .panes
+                .values()
+                .any(|p| p.group_membership() == Some((name, self.broadcast_origin)))
         {
-            self.broadcast_tab_away = false;
-        }
-        if let Some(group) = self.generated_window_group {
-            let name = group.name();
-            if claimed(&name)
-                && self
-                    .panes
-                    .values()
-                    .all(|p| p.group_name.as_ref() != Some(&name))
-            {
-                self.generated_window_group = None;
-            }
-        }
-        for tab in &mut self.tabs {
-            if let Some(name) = &tab.generated_group_name
-                && claimed(name)
-                && !tab.root.leaf_ids().iter().any(|id| {
-                    self.panes.get(id).and_then(|pane| pane.group_name.as_ref()) == Some(name)
-                })
-            {
-                tab.generated_group_name = None;
-            }
+            self.broadcast_origin = GroupOrigin::Manual;
         }
     }
 
     pub(crate) fn dock_tab(&mut self, mut dt: DetachedTab, at: usize) -> usize {
-        let incoming: std::collections::HashSet<_> = dt
-            .panes
-            .iter()
-            .filter_map(|(_, pane)| pane.group_name.as_deref())
-            .collect();
-        let returning = dt.panes.iter().find_map(|(_, pane)| {
-            (pane.departed_window_group? == self.generated_window_group?)
-                .then_some(pane.group_name.as_deref()?)
+        self.forget_broadcast_origin_if(|name, origin| {
+            dt.panes
+                .iter()
+                .any(|(_, p)| p.group_name.as_deref() == Some(name) && p.group_origin != origin)
         });
-        self.forget_empty_groups(|name| incoming.contains(name) && returning != Some(name));
-        if let Some(name) = &dt.tab.generated_group_name
-            && !incoming.contains(name.as_str())
-            && self.group_names(Some(&dt.tab)).any(|local| local == name)
-        {
-            dt.tab.generated_group_name = None;
-        }
         // Font zoom belongs to the destination window.
         dt.tab.scaled_zoom_owner = false;
         self.attach_tab(dt, Some(at))
@@ -4652,9 +4621,6 @@ impl Mux {
     /// landed at. Pane ids can't collide: they're process-global
     /// (`NEXT_PANE_ID`), and a detached tab's ids left their source map.
     pub fn attach_tab(&mut self, dt: DetachedTab, at: Option<usize>) -> usize {
-        if self.broadcasts_tab_group(&dt.tab) {
-            self.broadcast_tab_away = false;
-        }
         for (id, p) in dt.panes {
             debug_assert!(
                 !self.panes.contains_key(&id),
@@ -4940,7 +4906,7 @@ impl Mux {
         let argv = pane.argv.clone();
         let launch = pane.reconnect_launch.clone();
         let group = pane.group_name.clone();
-        let origin = pane.departed_window_group;
+        let origin = pane.group_origin;
         let read_only = pane.read_only;
         let completion_overlay = pane.completion_overlay;
         self.spawn_pane_replaying(
@@ -4954,7 +4920,7 @@ impl Mux {
         )?;
         if let Some(pane) = self.panes.get_mut(&id) {
             pane.group_name = group;
-            pane.departed_window_group = origin;
+            pane.group_origin = origin;
             pane.read_only = read_only;
             // Replayed startup handlers still own the original completion capability.
             pane.completion_overlay = completion_overlay;
@@ -6505,7 +6471,7 @@ mod node_tests {
             cwd: Some("/home/me/project".into()),
             cmd: vec![launcher.clone(), "-d".into(), "Ubuntu".into()],
             group: None,
-            departed_window_group: None,
+            window_group: None,
         };
         let mut mux = Mux::new();
         let mut geometries = std::iter::once(PtyGeometry::from_cell_size(80, 24, 8, 16));
@@ -12732,7 +12698,7 @@ mod restore_content_tests {
                         cwd: None,
                         cmd: vec!["/bin/sh".into(), "-c".into(), "read wait".into()],
                         group: None,
-                        departed_window_group: None,
+                        window_group: None,
                     },
                     focus: 0,
                     title_override: None,
@@ -12817,7 +12783,7 @@ mod restore_content_tests {
                     cwd: None,
                     cmd: vec!["/bin/sh".into(), "-c".into(), script.into()],
                     group: None,
-                    departed_window_group: None,
+                    window_group: None,
                 },
                 focus: 0,
                 title_override: None,
