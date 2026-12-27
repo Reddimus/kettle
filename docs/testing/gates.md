@@ -105,15 +105,14 @@ A current-OS pass still needs the other native CI legs before release.
   GPU. On Linux, `no_gpu_driver_is_loaded_by_a_cpu_renderer` fails when a CPU
   renderer maps a Vulkan loader, Mesa, LLVM or NVIDIA library, or a
   `/dev/dri` node.
-- **CPU/GPU parity** (`backend::text::parity_tests`,
-  `backend::cpu_parity_tests`) draws the same text and whole scenes on both
-  backends and fails when any channel differs by more than 2. It needs a GPU
-  adapter; the CJK, Arabic and emoji cases need the host's Noto faces when
-  `KETTLE_REQUIRE_GPU` is set. `KETTLE_CPU_PARITY_DUMP=<dir>` saves each pair
-  as PNGs. On Linux the GPU side is always lavapipe, because the CPU
-  renderer's limits are measured against it and a hardware driver may round
-  blends differently; a host without lavapipe reports the comparison as
-  skipped. Elsewhere parity uses the host's adapter.
+- **CPU/GPU parity** compares text, raster pipelines and whole scenes within
+  two levels per channel by default. Hardware drivers round blends differently,
+  so comparisons use lavapipe on Linux, a software adapter (normally WARP) on
+  Windows and the host adapter on macOS. Linux skips parity without lavapipe.
+  With `KETTLE_REQUIRE_GPU` set, the CJK, Arabic and emoji cases also require
+  matching fonts. `KETTLE_CPU_PARITY_DIR=<dir>` saves text and raster frames
+  and their differences as PNGs. `KETTLE_CPU_PARITY_DUMP=<dir>` saves scene
+  crops where a channel differs by more than two.
 - **Damage tracking** (`backend::cpu_damage_tests`, Linux) drives a real CPU
   window renderer through seeded random sessions against model Wayland (odd
   seeds) and X11 (even seeds) presenters, filling every pixel it must repaint

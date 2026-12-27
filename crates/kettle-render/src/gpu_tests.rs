@@ -53,26 +53,18 @@ pub(crate) fn gpu_test_config() -> Config {
     }
 }
 
-/// `cfg` as the GPU side of a CPU parity check draws it.
-///
-/// The CPU renderer draws windows only on Linux, where its tolerances are
-/// measured against lavapipe. Hardware drivers round sRGB stores and blends
-/// within the shader language's freedom: an RTX 2080 lands up to 4 codes
-/// from lavapipe on translucent glyph edges. So on Linux parity pins
-/// lavapipe by name, even where a hardware adapter would be preferred, and
-/// a host without it skips ([`is_parity_reference`]). Elsewhere parity uses
-/// the host's adapter, as CI's WARP and paravirtual Metal runners do.
-/// `gpu-force-software` would not do: on Linux it moves the renderer itself
-/// to the CPU.
+/// Hardware sRGB rounding can differ by four codes on translucent glyphs.
+/// Use software adapters for parity without changing ordinary GPU tests.
 pub(crate) fn parity_config(cfg: &Config) -> Config {
-    if !cfg!(target_os = "linux") {
-        return cfg.clone();
+    let mut cfg = cfg.clone();
+    if cfg!(target_os = "linux") {
+        // Forcing software here would select Kettle's CPU renderer.
+        cfg.gpu_name = "llvmpipe".into();
+        cfg.gpu_backend = kettle_config::GpuBackend::Vulkan;
+    } else if cfg!(target_os = "windows") {
+        cfg.gpu_force_software = true;
     }
-    Config {
-        gpu_name: "llvmpipe".into(),
-        gpu_backend: kettle_config::GpuBackend::Vulkan,
-        ..cfg.clone()
-    }
+    cfg
 }
 
 /// Whether an adapter is the one [`parity_config`] asks for. A pinned name
