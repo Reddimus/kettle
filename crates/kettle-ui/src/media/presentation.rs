@@ -37,9 +37,11 @@ impl Overlay {
     }
 
     pub fn toggle_fullscreen(&mut self, current: bool) -> bool {
-        let next = !current;
-        self.fullscreen = next;
-        next
+        self.fullscreen = !current;
+        if current {
+            self.still_return = StillReturn::Pending;
+        }
+        self.fullscreen
     }
 
     pub fn step_control(&mut self, shown: &[u64], forward: bool) {

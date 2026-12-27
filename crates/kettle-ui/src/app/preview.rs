@@ -25,27 +25,20 @@ pub(super) fn fit_preview_panel(
     use crate::media::StillReturn;
     let previous = next.and_then(|panel| ws.preview_panels.insert(pane, panel));
     let overlay = ws.preview_overlay;
-    if let Some(mut open) = overlay.filter(|o| o.pane == pane) {
+    if let Some(mut open) = overlay.filter(|o| o.pane == pane && !o.fullscreen) {
         let video = preview_item(ws, pane)
             .is_some_and(|item| item.kind.media() == Some(kettle_media::MediaKind::Video));
-        if video {
-            open.still_return = StillReturn::None;
-        } else if open.fullscreen {
-            // Preserve the video's theater choice while browsing in fullscreen.
-            open.still_return = StillReturn::Pending;
-        } else {
+        if !video {
             open.theater = false;
-            if next.is_some() {
-                open.still_return = StillReturn::None;
-            }
         }
-        if !open.fullscreen && open.still_return != StillReturn::None {
-            // The compositor may restore the smaller split after Escape.
-            open.still_return = if ws.resize_fullscreen {
-                StillReturn::Pending
-            } else {
-                StillReturn::None
-            };
+        // The compositor may restore the smaller split after another shelf selection.
+        let returning = open.still_return != StillReturn::None;
+        open.still_return = if returning && ws.resize_fullscreen {
+            StillReturn::Pending
+        } else {
+            StillReturn::None
+        };
+        if returning && !video && next.is_none() {
             ws.preview_overlay = Some(open);
             if fits(ws) {
                 return true;
@@ -2387,7 +2380,7 @@ impl App {
             K::Exit => match preview_exit(LaneKeys::of(ws.preview_overlay)) {
                 PreviewExit::LeaveFullscreen => {
                     if let Some(open) = &mut ws.preview_overlay {
-                        open.fullscreen = false;
+                        open.toggle_fullscreen(true);
                     }
                     if let Some(window) = &ws.window {
                         window.set_fullscreen(None);

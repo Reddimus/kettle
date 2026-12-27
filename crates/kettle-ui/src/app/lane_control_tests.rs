@@ -3020,6 +3020,7 @@ fn switching_preview_to_an_image_exits_theater_only_if_it_fits() {
     for (id, kind) in [
         (1, kettle_media::MediaKind::Video),
         (2, kettle_media::MediaKind::Raster),
+        (3, kettle_media::MediaKind::Raster),
     ] {
         ws.mux.panes.get_mut(&pane).unwrap().media_shelf.publish(
             item(id, kind, b"clip"),
@@ -3054,24 +3055,33 @@ fn switching_preview_to_an_image_exits_theater_only_if_it_fits() {
     assert_eq!(ws.preview_panels[&pane].item, 2);
     assert!(!ws.preview_overlay.unwrap().theater);
     assert!(!fit(&mut ws, None, 32.0));
-    // A compositor can restore a maximized or a smaller window after Escape.
-    assert!(fit(&mut ws, Some(1), 800.0));
-    ws.preview_overlay
-        .as_mut()
-        .unwrap()
-        .toggle_fullscreen(false);
-    assert!(fit(&mut ws, Some(2), 800.0));
-    ws.preview_overlay.as_mut().unwrap().toggle_fullscreen(true);
-    ws.resize_snapped = true;
-    ws.resize_fullscreen = true;
-    assert!(fit(&mut ws, None, 800.0));
-    ws.resize_fullscreen = false;
-    ws.resize_snapped = false;
-    assert!(fit(&mut ws, None, 32.0));
+    // A shelf key can arrive before the compositor restores the smaller window.
+    for browse_in_fullscreen in [false, true] {
+        assert!(fit(&mut ws, Some(1), 800.0));
+        ws.preview_overlay
+            .as_mut()
+            .unwrap()
+            .toggle_fullscreen(false);
+        if browse_in_fullscreen {
+            assert!(fit(&mut ws, Some(2), 800.0));
+        }
+        ws.preview_overlay.as_mut().unwrap().toggle_fullscreen(true);
+        ws.resize_snapped = true;
+        ws.resize_fullscreen = true;
+        assert!(fit(&mut ws, None, 800.0));
+        assert!(fit(&mut ws, Some(3), 800.0));
+        ws.resize_fullscreen = false;
+        ws.resize_snapped = false;
+        assert!(
+            fit(&mut ws, None, 32.0),
+            "browse_in_fullscreen={browse_in_fullscreen}"
+        );
+    }
     assert!(!ws.preview_overlay.unwrap().theater);
     assert!(!super::lane_is_uncovered(ws.preview_overlay, pane + 1));
     assert!(!fit(&mut ws, Some(1), 32.0));
-    assert_eq!(ws.preview_panels[&pane].item, 2);
+    assert!(!fit(&mut ws, Some(2), 32.0));
+    assert_eq!(ws.preview_panels[&pane].item, 3);
     assert!(!super::lane_is_uncovered(ws.preview_overlay, pane + 1));
     ws.resize_snapped = true;
     assert!(fit(&mut ws, None, 800.0));
