@@ -28,17 +28,19 @@ pub(super) fn fit_preview_panel(
     if let Some(mut open) = overlay.filter(|o| o.pane == pane && !o.fullscreen) {
         let video = preview_item(ws, pane)
             .is_some_and(|item| item.kind.media() == Some(kettle_media::MediaKind::Video));
-        if !video {
-            open.theater = false;
-        }
-        // The compositor may restore the smaller split after another shelf selection.
+        // Until the compositor restores the split, a still can use its pane
+        // without discarding the video's theater setting.
         let returning = open.still_return != StillReturn::None;
-        open.still_return = if returning && ws.resize_fullscreen {
+        open.still_return = if !returning || !ws.resize_fullscreen {
+            open.theater &= video;
+            StillReturn::None
+        } else if video {
             StillReturn::Pending
         } else {
-            StillReturn::None
+            StillReturn::Pane
         };
-        if returning && !video && next.is_none() {
+        let same_item = previous.map(|panel| panel.item) == next.map(|panel| panel.item);
+        if returning && !video && same_item {
             ws.preview_overlay = Some(open);
             if fits(ws) {
                 return true;

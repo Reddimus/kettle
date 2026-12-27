@@ -3048,6 +3048,16 @@ fn switching_preview_to_an_image_exits_theater_only_if_it_fits() {
     assert!(fit(&mut ws, Some(1), 32.0));
     ws.preview_overlay.as_mut().unwrap().toggle_fullscreen(true);
     assert!(ws.preview_overlay.unwrap().theater);
+    ws.resize_fullscreen = true;
+    assert!(fit(&mut ws, None, 800.0));
+    assert!(!fit(&mut ws, Some(2), 32.0));
+    assert!(fit(&mut ws, Some(2), 800.0));
+    assert!(fit(&mut ws, None, 800.0));
+    assert!(!ws.preview_overlay.unwrap().covers_window());
+    assert!(fit(&mut ws, Some(1), 800.0));
+    ws.resize_fullscreen = false;
+    assert!(fit(&mut ws, None, 32.0));
+    assert!(ws.preview_overlay.unwrap().theater);
     assert!(!fit(&mut ws, Some(2), 32.0));
     assert_eq!(ws.preview_panels[&pane], PreviewPanel::new(1));
     assert!(ws.preview_overlay.unwrap().theater);
@@ -3079,9 +3089,12 @@ fn switching_preview_to_an_image_exits_theater_only_if_it_fits() {
     }
     assert!(!ws.preview_overlay.unwrap().theater);
     assert!(!super::lane_is_uncovered(ws.preview_overlay, pane + 1));
+    ws.preview_panels.get_mut(&pane).unwrap().notice =
+        Some(crate::window_state::LaneNotice::Changed);
+    assert!(fit(&mut ws, Some(3), 32.0));
     assert!(!fit(&mut ws, Some(1), 32.0));
     assert!(!fit(&mut ws, Some(2), 32.0));
-    assert_eq!(ws.preview_panels[&pane].item, 3);
+    assert_eq!(ws.preview_panels[&pane], PreviewPanel::new(3));
     assert!(!super::lane_is_uncovered(ws.preview_overlay, pane + 1));
     ws.resize_snapped = true;
     assert!(fit(&mut ws, None, 800.0));

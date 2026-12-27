@@ -6,6 +6,7 @@ use crate::mux::Rect;
 pub(crate) enum StillReturn {
     None,
     Pending,
+    Pane,
     Window,
 }
 
@@ -33,7 +34,9 @@ impl Overlay {
     }
 
     pub fn covers_window(self) -> bool {
-        self.fullscreen || self.theater || self.still_return == StillReturn::Window
+        self.fullscreen
+            || self.still_return == StillReturn::Window
+            || (self.theater && self.still_return != StillReturn::Pane)
     }
 
     pub fn toggle_fullscreen(&mut self, current: bool) -> bool {
