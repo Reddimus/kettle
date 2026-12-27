@@ -2243,7 +2243,7 @@ fn a_lane_holding_the_keyboard_is_wired_as_a_modal() {
         "top_modal(ws) == Some(KeyModal::Preview)",
         "ws.mux.active_focus() == Some(focus.pane)",
         ".is_some_and(|panel| panel.item == focus.item)",
-        ".is_some_and(|geometry| geometry.full);",
+        ".is_some_and(|geometry| geometry.full)",
     ] {
         assert!(check.contains(condition), "{condition}");
     }
@@ -3045,20 +3045,12 @@ fn switching_preview_to_an_image_exits_theater_only_if_it_fits() {
             &[],
         );
     }
-    let video = PreviewPanel::new(1);
-    assert!(super::preview::try_overlay_panel(
-        &mut ws,
-        pane,
-        video,
-        |_| true
-    ));
-    assert!(ws.preview_overlay.unwrap().theater);
-    ws.preview_focus = Some(crate::media::PreviewFocus { pane, item: 1 });
     let mut lane = super::tests::test_lane_panel();
     lane.pin_label = Some("Pin".into());
-    let mut switch = |ws: &mut super::WindowState, width| {
-        super::preview::try_overlay_panel(ws, pane, PreviewPanel::new(2), |ws| {
-            let width = if ws.preview_overlay.unwrap().theater {
+    let mut fit = |ws: &mut super::WindowState, item: Option<u64>, width| {
+        super::preview::fit_preview_panel(ws, pane, item.map(PreviewPanel::new), |ws| {
+            let open = ws.preview_overlay.unwrap();
+            let width = if open.theater || open.fullscreen {
                 800.0
             } else {
                 width
@@ -3068,12 +3060,27 @@ fn switching_preview_to_an_image_exits_theater_only_if_it_fits() {
                 .is_some_and(|geometry| geometry.full)
         })
     };
-    assert!(!switch(&mut ws, 32.0));
-    assert_eq!(ws.preview_panels[&pane], video);
+    assert!(fit(&mut ws, Some(1), 32.0));
+    ws.preview_focus = Some(crate::media::PreviewFocus { pane, item: 1 });
+    ws.preview_overlay
+        .as_mut()
+        .unwrap()
+        .toggle_fullscreen(false);
+    assert!(fit(&mut ws, Some(2), 32.0));
+    assert!(fit(&mut ws, Some(1), 32.0));
+    ws.preview_overlay.as_mut().unwrap().toggle_fullscreen(true);
     assert!(ws.preview_overlay.unwrap().theater);
-    assert_eq!(ws.preview_focus.unwrap().item, video.item);
-    assert!(switch(&mut ws, 800.0));
+    assert!(!fit(&mut ws, Some(2), 32.0));
+    assert_eq!(ws.preview_panels[&pane], PreviewPanel::new(1));
+    assert!(ws.preview_overlay.unwrap().theater);
+    assert_eq!(ws.preview_focus.unwrap().item, 1);
+    assert!(fit(&mut ws, Some(2), 800.0));
     assert_eq!(ws.preview_panels[&pane].item, 2);
+    assert!(!ws.preview_overlay.unwrap().theater);
+    // A compositor can restore the smaller window after fullscreen ends.
+    assert!(fit(&mut ws, None, 32.0));
+    assert!(ws.preview_overlay.unwrap().theater);
+    assert!(fit(&mut ws, None, 800.0));
     assert!(!ws.preview_overlay.unwrap().theater);
 }
 

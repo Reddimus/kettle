@@ -17,7 +17,8 @@ condensed to user-visible changes; for the full original notes, run
   or a manual name change. Sessions remember which window groups Kettle created.
 - Find Across Panes and Tabs discards stale results after partial scrolling
   without history. Home paths on Unix preserve literal backslashes.
-- Switching media clears the old preview and leaves theater mode for stills.
+- Switching media clears the old preview. Leaving fullscreen restores theater
+  mode for videos. Stills return to the pane as soon as they fit.
   A preview lane too small to show its contents keeps its previous item.
   Space controls playback even when a focused control becomes unavailable.
   Closing the viewer's pane keeps accessibility focus on a valid element.

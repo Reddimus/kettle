@@ -16,31 +16,39 @@ pub(super) fn pane_preview_holds_keyboard(
         .is_some_and(|window| window.preview_focus.is_some())
 }
 
-pub(super) fn try_overlay_panel(
+pub(super) fn fit_preview_panel(
     ws: &mut WindowState,
     pane: u64,
-    panel: crate::window_state::PreviewPanel,
-    fits: impl FnOnce(&WindowState) -> bool,
+    next: Option<crate::window_state::PreviewPanel>,
+    mut fits: impl FnMut(&WindowState) -> bool,
 ) -> bool {
-    let prev_panel = ws.preview_panels.insert(pane, panel);
-    let prev_theater = ws
-        .preview_overlay
-        .filter(|o| o.pane == pane)
-        .map(|o| o.theater);
-    if !preview_item(ws, pane)
-        .is_some_and(|item| item.kind.media() == Some(kettle_media::MediaKind::Video))
-        && let Some(open) = ws.preview_overlay.as_mut().filter(|open| open.pane == pane)
+    let previous = next.and_then(|panel| ws.preview_panels.insert(pane, panel));
+    // In fullscreen, theater remembers where the video should return.
+    let overlay = ws.preview_overlay;
+    if let Some(mut open) = overlay.filter(|o| o.pane == pane && !o.fullscreen)
+        && !preview_item(ws, pane)
+            .is_some_and(|item| item.kind.media() == Some(kettle_media::MediaKind::Video))
     {
         open.theater = false;
-    }
-    let shown = fits(ws);
-    if !shown && let Some(previous) = prev_panel {
-        ws.preview_panels.insert(pane, previous);
-        if let (Some(open), Some(theater)) = (&mut ws.preview_overlay, prev_theater) {
-            open.theater = theater;
+        ws.preview_overlay = Some(open);
+        // A still already on screen keeps the keyboard if the window
+        // returns from fullscreen before its split has room again.
+        if next.is_none() {
+            if fits(ws) {
+                return true;
+            }
+            open.theater = true;
+            ws.preview_overlay = Some(open);
         }
     }
-    shown
+    if fits(ws) {
+        return true;
+    }
+    ws.preview_overlay = overlay;
+    if let Some(previous) = previous {
+        ws.preview_panels.insert(pane, previous);
+    }
+    false
 }
 
 pub(super) fn try_lane_panel(
@@ -174,7 +182,7 @@ impl App {
             self.finish_selection_gesture(ws);
             ws.mux.focus_pane(pane);
             let resized = ws.mux.close_lane(pane);
-            let shown = try_overlay_panel(ws, pane, panel, |ws| {
+            let shown = fit_preview_panel(ws, pane, Some(panel), |ws| {
                 self.preview_lane_geometry_of(ws, pane)
                     .is_some_and(|geometry| geometry.full)
             });
@@ -2246,6 +2254,7 @@ impl App {
             .as_ref()
             .and_then(ContextMenuState::preview_target)
             .is_some_and(|target| target.pane == focus.pane && target.item == focus.item);
+        let overlay = ws.preview_overlay;
         let usable = (top_modal(ws) == Some(KeyModal::Preview)
             || (top_modal(ws) == Some(KeyModal::ContextMenu) && own_menu))
             && ws.mux.active_focus() == Some(focus.pane)
@@ -2253,9 +2262,10 @@ impl App {
                 .preview_panels
                 .get(&focus.pane)
                 .is_some_and(|panel| panel.item == focus.item)
-            && self
-                .preview_lane_geometry_of(ws, focus.pane)
-                .is_some_and(|geometry| geometry.full);
+            && fit_preview_panel(ws, focus.pane, None, |ws| {
+                self.preview_lane_geometry_of(ws, focus.pane)
+                    .is_some_and(|geometry| geometry.full)
+            });
         if !usable {
             if ws
                 .preview_overlay
@@ -2265,6 +2275,8 @@ impl App {
             } else {
                 self.exit_preview_focus(ws);
             }
+        } else if ws.preview_overlay != overlay {
+            self.lanes_changed(ws, false);
         }
     }
 
