@@ -6,6 +6,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import time
 
@@ -25,12 +26,11 @@ class RecordedLive(live_ui.LiveKettle):
 
 
 def frontmost_pid():
-    result = live_ui.run([
-        "osascript", "-e",
-        'tell application "System Events" to get unix id of first process whose frontmost is true',
+    pid = subprocess.check_output([
+        "osascript", "-l", "JavaScript", "-e",
+        'ObjC.import("AppKit"); $.NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier',
     ], timeout=10)
-    result.check_returncode()
-    return int(result.stdout.strip())
+    return int(pid)
 
 
 def focus(live):
