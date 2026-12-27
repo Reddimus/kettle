@@ -69,10 +69,9 @@ pub(super) fn toggle_group(
         && (!reserved.contains(&name)
             // Older layouts only marked the window. Clearing an intact group
             // doesn't require granting ownership to any pane by name.
-            || (!tab_scope
-                && ws.mux.panes.values().all(|p| {
-                    p.group_membership() == Some((&name, GroupOrigin::Manual))
-                }))
+            || matches!(origin, GroupOrigin::Window(group) if ws.mux.panes.values().all(|p| {
+                p.group_membership() == Some((&name, GroupOrigin::Legacy(group)))
+            }))
             || pane_ids.iter().any(|id| {
                 ws.mux.panes.get(id).and_then(Pane::group_membership) == Some((&name, origin))
             })) {

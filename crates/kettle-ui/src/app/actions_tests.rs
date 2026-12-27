@@ -710,33 +710,50 @@ fn a_restored_window_can_clear_its_group_without_leaf_owners() {
 
 #[test]
 fn restored_window_toggle_distinguishes_generated_and_explicit_names() {
-    for generated in [true, false] {
+    for (cached, manual) in [(true, false), (false, true), (true, true)] {
         let mut source = WindowState::new(1, title_test_tab_mux(2).0);
-        if generated {
+        if cached {
             super::toggle_group(&mut source, &Default::default(), false);
-        } else {
-            for pane in source.mux.panes.values_mut() {
-                pane.group_name = Some("Window group 1".into());
-            }
+        }
+        if manual {
+            let mut edit = begin_title_edit(
+                &source.mux,
+                TitleEditScope::Group,
+                GroupBulkScope::Window,
+                "",
+            )
+            .unwrap();
+            edit.input = "Window group 1".into();
+            assert!(apply_mux_title_edit(&mut source.mux, &edit));
         }
         let snapshot =
             App::snapshot_session(&source, std::iter::empty(), None, &Default::default()).unwrap();
+        if manual {
+            super::toggle_group(&mut source, &Default::default(), false);
+            assert!(
+                source
+                    .mux
+                    .panes
+                    .values()
+                    .all(|p| p.group_name.as_deref() == Some("Window group 2"))
+            );
+        }
         let saved: crate::session::Session =
             serde_json::from_slice(&serde_json::to_vec(&snapshot).unwrap()).unwrap();
         let windows = saved.validated_restore_windows().unwrap();
         let mut ws = WindowState::new(9, restore_group_window(windows[0]));
-        if generated {
+        if !manual {
             broadcast_focused_group(&mut ws.mux);
         }
         super::toggle_group(&mut ws, &Default::default(), false);
-        let expected = (!generated).then_some("Window group 9");
+        let expected = manual.then_some("Window group 9");
         assert!(
             ws.mux
                 .panes
                 .values()
                 .all(|p| p.group_name.as_deref() == expected)
         );
-        if generated {
+        if !manual {
             // Another window got the original sequence on restore.
             let mut other = WindowState::new(1, title_test_tab_mux(1).0);
             let mut restored = [(9, ws)].into();

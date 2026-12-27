@@ -54,6 +54,9 @@ pub enum SNode {
         departed_window_group: Option<WindowGroup>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         window_group: Option<WindowGroup>,
+        // Only needed when an explicit name matches the window's cached group.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        manual_group: bool,
     },
     Split {
         /// `true` = stacked (horizontal divider); `false` = side-by-side.
@@ -1887,6 +1890,7 @@ mod tests {
             cwd: None,
             cmd: Vec::new(),
             group: None,
+            manual_group: false,
             departed_window_group: None,
             window_group: None,
         }
@@ -2240,6 +2244,7 @@ mod tests {
                     cwd: Some("/tmp".into()),
                     cmd: vec!["bash".into()],
                     group: None,
+                    manual_group: false,
                     departed_window_group: None,
                     window_group: None,
                 },
@@ -2496,6 +2501,7 @@ mod tests {
                         cwd: Some("/tmp".into()),
                         cmd: vec![],
                         group: None,
+                        manual_group: false,
                         departed_window_group: None,
                         window_group: None,
                     }),
@@ -2503,6 +2509,7 @@ mod tests {
                         cwd: None,
                         cmd: vec!["ssh".into(), "-t".into(), "me@host".into()],
                         group: None,
+                        manual_group: false,
                         departed_window_group: None,
                         window_group: None,
                     }),
@@ -2939,6 +2946,7 @@ mod tests {
                         cwd: Some("/home/me".into()),
                         cmd: vec![],
                         group: Some("fleet".into()),
+                        manual_group: false,
                         departed_window_group: None,
                         window_group: None,
                     }),

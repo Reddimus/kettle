@@ -2324,6 +2324,7 @@ const CLOSED_TAB_RING_CAP: usize = 10;
 pub(crate) enum GroupOrigin {
     #[default]
     Manual,
+    Legacy(WindowGroup),
     Tab,
     Window(WindowGroup),
 }
@@ -3012,6 +3013,13 @@ impl Mux {
                         .map(|p| p.term.argv.clone())
                         .unwrap_or_default(),
                     group: pane.and_then(|p| p.group_name.clone()),
+                    manual_group: pane.is_some_and(|p| {
+                        self.generated_window_group.is_some_and(|owner| {
+                            !matches!(p.group_origin, GroupOrigin::Window(_))
+                                && p.group_origin != GroupOrigin::Legacy(owner)
+                                && p.group_name.as_ref() == Some(&owner.name())
+                        })
+                    }),
                     departed_window_group: None,
                     window_group: pane.and_then(|p| match p.group_origin {
                         GroupOrigin::Window(group) => Some(group),
@@ -3094,6 +3102,7 @@ impl Mux {
                 group,
                 departed_window_group,
                 window_group,
+                manual_group,
             } => {
                 let argv = if cmd.is_empty() {
                     shell_argv(cfg)
@@ -3125,10 +3134,17 @@ impl Mux {
                 spawned.push(id);
                 if let Some(p) = self.panes.get_mut(&id) {
                     p.group_name = group.clone();
-                    if let Some(origin) = window_group.xor(*departed_window_group)
-                        && group.as_ref() == Some(&origin.name())
-                    {
-                        p.group_origin = GroupOrigin::Window(origin);
+                    if !manual_group && let Some(name) = group {
+                        p.group_origin = match (*window_group, *departed_window_group) {
+                            (Some(owner), None) | (None, Some(owner)) if *name == owner.name() => {
+                                GroupOrigin::Window(owner)
+                            }
+                            (None, None) => self
+                                .generated_window_group
+                                .filter(|owner| *name == owner.name())
+                                .map_or(GroupOrigin::Manual, GroupOrigin::Legacy),
+                            _ => GroupOrigin::Manual,
+                        };
                     }
                     // Output saved as remote is remote output in this pane
                     // too, though the pane itself starts local.
@@ -6477,6 +6493,7 @@ mod node_tests {
             cwd: Some("/home/me/project".into()),
             cmd: vec![launcher.clone(), "-d".into(), "Ubuntu".into()],
             group: None,
+            manual_group: false,
             departed_window_group: None,
             window_group: None,
         };
@@ -12705,6 +12722,7 @@ mod restore_content_tests {
                         cwd: None,
                         cmd: vec!["/bin/sh".into(), "-c".into(), "read wait".into()],
                         group: None,
+                        manual_group: false,
                         departed_window_group: None,
                         window_group: None,
                     },
@@ -12791,6 +12809,7 @@ mod restore_content_tests {
                     cwd: None,
                     cmd: vec!["/bin/sh".into(), "-c".into(), script.into()],
                     group: None,
+                    manual_group: false,
                     departed_window_group: None,
                     window_group: None,
                 },

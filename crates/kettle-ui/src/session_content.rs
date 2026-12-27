@@ -408,6 +408,7 @@ mod tests {
                     cwd: None,
                     cmd: vec![],
                     group: None,
+                    manual_group: false,
                     departed_window_group: None,
                     window_group: None,
                 },
