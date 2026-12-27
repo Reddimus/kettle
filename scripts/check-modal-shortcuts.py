@@ -35,11 +35,13 @@ def frontmost_pid():
 
 def focus(live):
     live.json_ctl("perform_action", {"action": "focus_window"})
+    if live.json_ctl("ui_geometry").get("window_focused") is True and frontmost_pid() == live.pid:
+        return
     result = live_ui.run([
         "osascript", "-e",
         'tell application "System Events" to set frontmost of '
         f'(first process whose unix id is {live.pid}) to true',
-    ], timeout=10)
+    ], timeout=10, capture=False)
     result.check_returncode()
     deadline = time.monotonic() + 5
     while True:
