@@ -3309,15 +3309,17 @@ impl Mux {
                 }
             }
         }
-        // Older layouts only identify the group as a whole. Establish its
-        // owner once, before any pane moves or changes its name.
+        // Before each pane stored its owner, only docked tabs carried one.
+        // Their original owner survives even if its name matches this window.
         if spawned == self.panes.len()
             && let Some(group) = self.generated_window_group
-            && crate::session::has_only_legacy_groups(&s.tabs)
+            && crate::session::has_only_legacy_groups(&s.tabs, true)
         {
             let name = group.name();
             for pane in self.panes.values_mut() {
-                if pane.group_name.as_ref() == Some(&name) {
+                if pane.group_origin == GroupOrigin::Manual
+                    && pane.group_name.as_ref() == Some(&name)
+                {
                     pane.group_origin = GroupOrigin::Window(group);
                 }
             }

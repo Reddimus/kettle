@@ -67,21 +67,23 @@ pub enum SNode {
     },
 }
 
-pub(crate) fn has_only_legacy_groups(tabs: &[STab]) -> bool {
-    fn unmarked(node: &SNode) -> bool {
+pub(crate) fn has_only_legacy_groups(tabs: &[STab], allow_departed: bool) -> bool {
+    fn legacy(node: &SNode, allow_departed: bool) -> bool {
         match node {
             SNode::Leaf {
                 manual_group: false,
                 window_group: None,
-                departed_window_group: None,
+                departed_window_group,
+                group,
                 ..
-            } => true,
-            SNode::Split { a, b, .. } => unmarked(a) && unmarked(b),
+            } => departed_window_group
+                .is_none_or(|owner| allow_departed && group.as_ref() == Some(&owner.name())),
+            SNode::Split { a, b, .. } => legacy(a, allow_departed) && legacy(b, allow_departed),
             _ => false,
         }
     }
 
-    tabs.iter().all(|tab| unmarked(&tab.root))
+    tabs.iter().all(|tab| legacy(&tab.root, allow_departed))
 }
 
 impl SNode {
@@ -576,7 +578,7 @@ impl Session {
         // Only the old, name-only format used the restore order. A newer
         // layout can store another window's owner alongside a manual name.
         if restore.iter().all(|window| {
-            window.generated_window_group.is_none() && has_only_legacy_groups(window.tabs)
+            window.generated_window_group.is_none() && has_only_legacy_groups(window.tabs, false)
         }) {
             for (index, window) in restore.iter_mut().enumerate() {
                 let number = index as u64 + 1;

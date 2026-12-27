@@ -811,16 +811,28 @@ fn a_restored_window_can_clear_its_group_without_leaf_owners() {
 
 #[test]
 fn a_mixed_legacy_window_keeps_its_broadcast_when_regrouped() {
+    use crate::mux::GroupOrigin::{Manual, Window};
+    use crate::session::WindowGroup;
     use serde_json::json;
     let member = json!({"root":{"Leaf":{"group":"Window group 1"}}});
     let missing = std::env::current_exe().unwrap().join("missing");
-    for (other, restored) in [
-        (json!({}), 3),
-        (json!({"group":"other"}), 3),
-        (json!({"cmd":[missing]}), 2),
+    let foreign = WindowGroup::Owned {
+        number: 2,
+        owner: 2,
+    };
+    let moved = json!({"group":foreign.name(),"departed_window_group":foreign});
+    for (other, restored, origin) in [
+        (json!({}), 3, Manual),
+        (json!({"group":"other"}), 3, Manual),
+        (json!({"cmd":[missing]}), 2, Manual),
+        (moved, 3, Window(foreign)),
     ] {
+        let mut window = json!({"tabs":[{"root":{"Leaf":other}}, member, member], "active":1});
+        if origin == Window(foreign) {
+            window["generated_window_group"] = json!({"number":1,"owner":1});
+        }
         let session: crate::session::Session = serde_json::from_value(json!({
-            "tabs":[{"root":{"Leaf":other}}, member, member], "active":1
+            "tabs":[], "active":0, "windows":[window]
         }))
         .unwrap();
         let window = session.validated_restore_windows().unwrap()[0];
@@ -833,7 +845,7 @@ fn a_mixed_legacy_window_keeps_its_broadcast_when_regrouped() {
         } else {
             ws.mux.tabs[0].focus
         };
-        assert!(ws.mux.panes[&extra].group_origin == crate::mux::GroupOrigin::Manual);
+        assert!(ws.mux.panes[&extra].group_origin == origin);
         assert!(ws.mux.focus_pane(extra));
         super::toggle_group(&mut ws, &Default::default(), false);
         assert_eq!(ws.mux.broadcast_target_ids().len(), 3);
