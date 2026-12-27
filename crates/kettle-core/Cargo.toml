@@ -13,6 +13,8 @@ description = "kettle: PTY + alacritty_terminal VT glue, scrollback search, hype
 workspace = true
 
 [features]
+# Give downstream macOS tests the same PTY allocation budget as this crate's fixtures.
+fixture-pty = ["portable-pty/fixture-backoff"]
 # The asciicast v2 session recorder (`record.rs`). OFF by default at the
 # kettle-core level; enabled unconditionally by both kettle-ui (GUI `--record`
 # / `record = on`, a runtime toggle in every build) and the bin crate
@@ -71,6 +73,9 @@ windows-sys = { version = "0.101", features = [
     "Win32_System_Threading",
     "Win32_System_Pipes",
 ] }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+portable-pty = { version = "0.9.0", features = ["fixture-backoff"] }
 
 [dev-dependencies]
 # `record.rs` is compiled under `cfg(test)` (feature off) so its unit

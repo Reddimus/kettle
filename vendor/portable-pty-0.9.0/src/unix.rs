@@ -20,14 +20,19 @@ pub use std::os::unix::io::RawFd;
 pub struct UnixPtySystem {}
 
 // macOS can report either sign of ENXIO when PTYs open concurrently.
-fn retry_macos_openpty(mut open: impl FnMut() -> io::Result<()>) -> io::Result<()> {
-    for delay in [1, 2, 4, 8] {
+fn retry_macos_openpty(
+    mut open: impl FnMut() -> io::Result<()>,
+    fixture: bool,
+    mut wait: impl FnMut(std::time::Duration),
+) -> io::Result<()> {
+    let (initial_ms, retries) = if fixture { (20, 8) } else { (1, 4) };
+    for attempt in 0..retries {
         let Err(error) = open() else { return Ok(()) };
         let code = error.raw_os_error();
         if code != Some(libc::ENXIO) && code != Some(-libc::ENXIO) {
             return Err(error);
         }
-        std::thread::sleep(std::time::Duration::from_millis(delay));
+        wait(std::time::Duration::from_millis(initial_ms << attempt));
     }
     open()
 }
@@ -62,7 +67,7 @@ fn openpty(size: PtySize) -> anyhow::Result<(UnixMasterPty, UnixSlavePty)> {
         }
     };
     let result = if cfg!(target_os = "macos") {
-        retry_macos_openpty(open)
+        retry_macos_openpty(open, cfg!(feature = "fixture-backoff"), std::thread::sleep)
     } else {
         open()
     };
@@ -796,21 +801,39 @@ mod tests {
 
     #[test]
     fn macos_retries_only_transient_pty_open_failures() {
-        for (errors, attempts, last) in [
-            (&[-libc::ENXIO, libc::ENXIO][..], 3, None),
-            (&[libc::EACCES], 1, Some(libc::EACCES)),
-            (&[libc::ENXIO, libc::EACCES], 2, Some(libc::EACCES)),
-            (&[-libc::ENXIO; 5], 5, Some(-libc::ENXIO)),
+        for (fixture, errors, waits, last) in [
+            (false, &[-libc::ENXIO, libc::ENXIO][..], &[1, 2][..], None),
+            (false, &[libc::EACCES], &[], Some(libc::EACCES)),
+            (
+                true,
+                &[libc::ENXIO, libc::EACCES],
+                &[20],
+                Some(libc::EACCES),
+            ),
+            (false, &[-libc::ENXIO; 5], &[1, 2, 4, 8], Some(-libc::ENXIO)),
+            (true, &[libc::ENXIO; 5], &[20, 40, 80, 160, 320], None),
+            (
+                true,
+                &[-libc::ENXIO; 9],
+                &[20, 40, 80, 160, 320, 640, 1280, 2560],
+                Some(-libc::ENXIO),
+            ),
         ] {
             let mut calls = 0;
-            let result = retry_macos_openpty(|| {
-                calls += 1;
-                match errors.get(calls - 1) {
-                    Some(&code) => Err(io::Error::from_raw_os_error(code)),
-                    None => Ok(()),
-                }
-            });
-            assert_eq!(calls, attempts);
+            let mut delays = Vec::new();
+            let result = retry_macos_openpty(
+                || {
+                    calls += 1;
+                    match errors.get(calls - 1) {
+                        Some(&code) => Err(io::Error::from_raw_os_error(code)),
+                        None => Ok(()),
+                    }
+                },
+                fixture,
+                |delay| delays.push(delay.as_millis()),
+            );
+            assert_eq!(calls, waits.len() + 1);
+            assert_eq!(delays, waits);
             assert_eq!(result.err().and_then(|e| e.raw_os_error()), last);
         }
     }

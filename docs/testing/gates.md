@@ -154,7 +154,8 @@ Restricted sandboxes can skip those tests. ConPTY interprets child output and
 emits its own VT stream, so Windows fixtures check text and outcomes rather
 than exact bytes, and only native Windows CI proves ConPTY behavior. On macOS,
 concurrent PTY opens can return either sign of `ENXIO`. Kettle retries
-only the allocation, before starting the child.
+only the allocation, before starting the child. Core and UI tests allow
+more time for competing opens on shared runners.
 
 The full workspace suite includes offscreen wgpu tests.
 Most parser, state, and UI-decision tests need no GPU or child process.
