@@ -1979,6 +1979,8 @@ pub(crate) struct WindowState {
     /// Whether the window was fullscreen or maximized at its last committed
     /// resize: leaving either state shows no size chip either.
     pub(crate) resize_snapped: bool,
+    // The fullscreen request can change before the compositor restores the panes.
+    pub(crate) resize_fullscreen: bool,
     /// The physical size of the last committed resize; a commit at the same
     /// size leaves the size chip as it is.
     pub(crate) resized_to: Option<(u32, u32)>,
@@ -2473,6 +2475,7 @@ impl WindowState {
             picker_view: PickerView::default(),
             seen_first_resize: false,
             resize_snapped: false,
+            resize_fullscreen: false,
             resized_to: None,
             spawned_at: std::time::Instant::now(),
             pane_snapshots: Vec::new(),

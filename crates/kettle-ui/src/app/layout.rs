@@ -75,16 +75,9 @@ pub(super) fn font_size_chip(
     ws.accessibility_pending = true;
 }
 
-/// Whether the window is fullscreen or, outside macOS, maximized: a size the
-/// window manager sets in one step. macOS leaves zoom out because winit
-/// answers `is_maximized` there by briefly restyling a borderless window.
-pub(super) fn window_snapped(window: &winit::window::Window) -> bool {
-    window.fullscreen().is_some() || (!cfg!(target_os = "macos") && window.is_maximized())
-}
-
 /// After a window resize committed at `size` with the grid `(cols, rows)`,
 /// show the size chip or end one that is up. `snapped` is whether the window
-/// is now fullscreen or maximized (`window_snapped`). `after-first` shows the
+/// is now fullscreen or maximized. `after-first` shows the
 /// chip while someone resizes the window, not for its first placement and not
 /// when it enters or leaves fullscreen or maximized: those land in one step,
 /// so the chip would only outlast the change. A chip still up from an earlier
@@ -715,12 +708,16 @@ impl App {
         {
             r.resize(width, height);
         }
+        let window = ws.window.as_deref();
+        ws.resize_fullscreen = window.is_some_and(|w| w.fullscreen().is_some());
+        // On macOS winit briefly restyles a borderless window to answer is_maximized.
+        let snapped = ws.resize_fullscreen
+            || (!cfg!(target_os = "macos") && window.is_some_and(|w| w.is_maximized()));
         self.reclamp_context_menu(ws, (width as f32, height as f32));
         self.resize_all(ws);
         // The reflow can move the line a keyboard-opened menu sits beside.
         self.follow_line_menu(ws);
         let grid = self.grid_of(ws, self.area(ws));
-        let snapped = ws.window.as_deref().is_some_and(window_snapped);
         window_resize_chip(
             ws,
             self.cfg.resize_overlay,

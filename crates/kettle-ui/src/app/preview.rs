@@ -41,7 +41,7 @@ pub(super) fn fit_preview_panel(
         }
         if !open.fullscreen && open.still_return != StillReturn::None {
             // The compositor may restore the smaller split after Escape.
-            open.still_return = if ws.resize_snapped {
+            open.still_return = if ws.resize_fullscreen {
                 StillReturn::Pending
             } else {
                 StillReturn::None

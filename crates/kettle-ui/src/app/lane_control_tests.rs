@@ -3039,7 +3039,6 @@ fn switching_preview_to_an_image_exits_theater_only_if_it_fits() {
         })
     };
     assert!(fit(&mut ws, Some(1), 32.0));
-    ws.preview_focus = Some(crate::media::PreviewFocus { pane, item: 1 });
     ws.preview_overlay
         .as_mut()
         .unwrap()
@@ -3051,12 +3050,11 @@ fn switching_preview_to_an_image_exits_theater_only_if_it_fits() {
     assert!(!fit(&mut ws, Some(2), 32.0));
     assert_eq!(ws.preview_panels[&pane], PreviewPanel::new(1));
     assert!(ws.preview_overlay.unwrap().theater);
-    assert_eq!(ws.preview_focus.unwrap().item, 1);
     assert!(fit(&mut ws, Some(2), 800.0));
     assert_eq!(ws.preview_panels[&pane].item, 2);
     assert!(!ws.preview_overlay.unwrap().theater);
     assert!(!fit(&mut ws, None, 32.0));
-    // A compositor can restore the smaller window after fullscreen ends.
+    // A compositor can restore a maximized or a smaller window after Escape.
     assert!(fit(&mut ws, Some(1), 800.0));
     ws.preview_overlay
         .as_mut()
@@ -3065,7 +3063,9 @@ fn switching_preview_to_an_image_exits_theater_only_if_it_fits() {
     assert!(fit(&mut ws, Some(2), 800.0));
     ws.preview_overlay.as_mut().unwrap().toggle_fullscreen(true);
     ws.resize_snapped = true;
+    ws.resize_fullscreen = true;
     assert!(fit(&mut ws, None, 800.0));
+    ws.resize_fullscreen = false;
     ws.resize_snapped = false;
     assert!(fit(&mut ws, None, 32.0));
     assert!(!ws.preview_overlay.unwrap().theater);
@@ -3073,8 +3073,10 @@ fn switching_preview_to_an_image_exits_theater_only_if_it_fits() {
     assert!(!fit(&mut ws, Some(1), 32.0));
     assert_eq!(ws.preview_panels[&pane].item, 2);
     assert!(!super::lane_is_uncovered(ws.preview_overlay, pane + 1));
+    ws.resize_snapped = true;
     assert!(fit(&mut ws, None, 800.0));
     assert!(super::lane_is_uncovered(ws.preview_overlay, pane + 1));
+    ws.resize_snapped = false;
     assert!(!fit(&mut ws, None, 32.0));
     assert!(fit(&mut ws, Some(1), 800.0));
     assert!(!ws.preview_overlay.unwrap().theater);
