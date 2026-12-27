@@ -130,9 +130,11 @@ class PathSafetyTests(unittest.TestCase):
                     baseline.mkdir(parents=True, exist_ok=True)
                     self.symlink(alias, baseline)
                     baseline = alias
-                with contextlib.chdir(root):
+                with contextlib.ExitStack() as cleanup:
                     # The default output is absolute; the baseline spelling is relative.
                     if kind == "default-relative":
+                        cleanup.callback(os.chdir, Path.cwd())
+                        os.chdir(root)
                         baseline = Path("target/ui-states")
                     self.exercise(out, baseline, root, default_out=kind == "default-relative")
 
