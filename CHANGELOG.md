@@ -13,8 +13,8 @@ condensed to user-visible changes; for the full original notes, run
   Screen readers can still set the original value after a reload.
   A delayed background picker no longer clears unrelated edits. Scrollback
   limits below 1 MiB can step down to unlimited.
-- Window and tab group shortcuts avoid existing broadcast groups, including
-  manually reused names. Sessions remember which window groups Kettle created.
+- Window and tab group shortcuts avoid unrelated broadcasts after a tab move
+  or a manual name change. Sessions remember which window groups Kettle created.
 - Find Across Panes and Tabs discards stale results after partial scrolling
   without history. Home paths on Unix preserve literal backslashes.
 - Switching media clears the old preview and leaves theater mode for stills.
@@ -33,8 +33,8 @@ condensed to user-visible changes; for the full original notes, run
 - Bash integration preserves existing `DEBUG` traps and handles `histappend`
   on Bash 3.2.
 - Updates follow only HTTPS redirects. Linux `latest` installs check the signed
-  release date and require a package manifest. Newly created private directories
-  on macOS drop inherited access control entries.
+  release date and require a package manifest. On macOS, Kettle clears inherited
+  permissions on new private directories only where other users cannot replace them.
 - Restored Rust 1.101 compatibility, fixed a Windows installer test race and
   documented `kettle ctl show` in the Linux manual.
 

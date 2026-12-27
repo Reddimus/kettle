@@ -98,8 +98,8 @@ A current-OS pass still needs the other native CI legs before release.
 
 ## Renderer backends
 
-`cargo test -p kettle-render --lib backend::` runs the backend tests below;
-`cpu_present::` selects the Linux presenter tests.
+Run `cargo test --locked -p kettle-render --lib -- backend:: cpu_raster::parity_tests`
+for the backend and raster tests. Use `cpu_present::` for the Linux presenter tests.
 
 - **CPU backend** (`backend::cpu_tests`) drives the real frame path with no
   GPU. On Linux, `no_gpu_driver_is_loaded_by_a_cpu_renderer` fails when a CPU
@@ -110,9 +110,10 @@ A current-OS pass still needs the other native CI legs before release.
   so comparisons use lavapipe on Linux, a software adapter (normally WARP) on
   Windows and the host adapter on macOS. Linux skips parity without lavapipe.
   With `KETTLE_REQUIRE_GPU` set, the CJK, Arabic and emoji cases also require
-  matching fonts. `KETTLE_CPU_PARITY_DIR=<dir>` saves text and raster frames
-  and their differences as PNGs. `KETTLE_CPU_PARITY_DUMP=<dir>` saves scene
-  crops where a channel differs by more than two.
+  matching fonts. Set `KETTLE_CPU_PARITY_DIR` to an existing directory to save
+  text and raster frames and their differences as PNGs.
+  `KETTLE_CPU_PARITY_DUMP=<dir>` saves scene crops where a channel differs by
+  more than two.
 - **Damage tracking** (`backend::cpu_damage_tests`, Linux) drives a real CPU
   window renderer through seeded random sessions against model Wayland (odd
   seeds) and X11 (even seeds) presenters, filling every pixel it must repaint
