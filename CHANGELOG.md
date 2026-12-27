@@ -15,6 +15,7 @@ condensed to user-visible changes; for the full original notes, run
   limits below 1 MiB can step down to unlimited.
 - Window and tab group shortcuts avoid unrelated broadcasts after a tab move
   or a manual name change. Sessions remember which window groups Kettle created.
+  Older sessions keep their window groups when restored alongside ungrouped tabs.
 - Find Across Panes and Tabs discards stale results after partial scrolling
   without history. Home paths on Unix preserve literal backslashes.
 - Switching media clears the old preview. Leaving fullscreen restores theater

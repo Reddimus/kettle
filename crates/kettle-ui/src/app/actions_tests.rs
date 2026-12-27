@@ -810,6 +810,37 @@ fn a_restored_window_can_clear_its_group_without_leaf_owners() {
 }
 
 #[test]
+fn a_mixed_legacy_window_keeps_its_broadcast_when_regrouped() {
+    use serde_json::json;
+    let member = json!({"root":{"Leaf":{"group":"Window group 1"}}});
+    let missing = std::env::current_exe().unwrap().join("missing");
+    for (other, restored) in [
+        (json!({}), 3),
+        (json!({"group":"other"}), 3),
+        (json!({"cmd":[missing]}), 2),
+    ] {
+        let session: crate::session::Session = serde_json::from_value(json!({
+            "tabs":[{"root":{"Leaf":other}}, member, member], "active":1
+        }))
+        .unwrap();
+        let window = session.validated_restore_windows().unwrap()[0];
+        let mut ws = WindowState::new(1, restore_group_window(window));
+        assert_eq!(ws.mux.tabs.len(), restored);
+        broadcast_focused_group(&mut ws.mux);
+        assert_eq!(ws.mux.broadcast_target_ids().len(), 2);
+        let extra = if restored == 2 {
+            spawn_test_pane(&mut ws.mux, None)
+        } else {
+            ws.mux.tabs[0].focus
+        };
+        assert!(ws.mux.panes[&extra].group_origin == crate::mux::GroupOrigin::Manual);
+        assert!(ws.mux.focus_pane(extra));
+        super::toggle_group(&mut ws, &Default::default(), false);
+        assert_eq!(ws.mux.broadcast_target_ids().len(), 3);
+    }
+}
+
+#[test]
 fn restored_window_toggle_distinguishes_generated_and_explicit_names() {
     for (cached, manual) in [(true, false), (false, true), (true, true)] {
         let mut source = WindowState::new(1, title_test_tab_mux(2).0);

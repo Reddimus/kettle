@@ -67,26 +67,31 @@ pub enum SNode {
     },
 }
 
-pub(crate) fn legacy_groups_match(tabs: &[STab], group: Option<WindowGroup>) -> bool {
-    fn matches(node: &SNode, name: Option<&str>) -> bool {
+pub(crate) fn has_only_legacy_groups(tabs: &[STab]) -> bool {
+    fn unmarked(node: &SNode) -> bool {
         match node {
             SNode::Leaf {
-                group,
                 manual_group: false,
                 window_group: None,
                 departed_window_group: None,
                 ..
-            } => name.is_none_or(|name| group.as_deref() == Some(name)),
-            SNode::Split { a, b, .. } => matches(a, name) && matches(b, name),
+            } => true,
+            SNode::Split { a, b, .. } => unmarked(a) && unmarked(b),
             _ => false,
         }
     }
 
-    let name = group.map(WindowGroup::name);
-    tabs.iter().all(|tab| matches(&tab.root, name.as_deref()))
+    tabs.iter().all(|tab| unmarked(&tab.root))
 }
 
 impl SNode {
+    fn contains_group(&self, name: &str) -> bool {
+        match self {
+            Self::Leaf { group, .. } => group.as_deref() == Some(name),
+            Self::Split { a, b, .. } => a.contains_group(name) || b.contains_group(name),
+        }
+    }
+
     /// Number of leaf panes in this tree. Only tests call it; restore uses
     /// `bounded_leaf_count` to bound the PTY fan-out of a crafted-but-small
     /// `session.json`. serde_json's default 128-level recursion limit already
@@ -571,7 +576,7 @@ impl Session {
         // Only the old, name-only format used the restore order. A newer
         // layout can store another window's owner alongside a manual name.
         if restore.iter().all(|window| {
-            window.generated_window_group.is_none() && legacy_groups_match(window.tabs, None)
+            window.generated_window_group.is_none() && has_only_legacy_groups(window.tabs)
         }) {
             for (index, window) in restore.iter_mut().enumerate() {
                 let number = index as u64 + 1;
@@ -579,7 +584,9 @@ impl Session {
                     number,
                     owner: number,
                 };
-                if legacy_groups_match(window.tabs, Some(group)) {
+                // Tabs and splits opened after the shortcut can be ungrouped.
+                let name = group.name();
+                if window.tabs.iter().any(|tab| tab.root.contains_group(&name)) {
                     window.generated_window_group = Some(group);
                 }
             }

@@ -3313,10 +3313,13 @@ impl Mux {
         // owner once, before any pane moves or changes its name.
         if spawned == self.panes.len()
             && let Some(group) = self.generated_window_group
-            && crate::session::legacy_groups_match(&s.tabs, Some(group))
+            && crate::session::has_only_legacy_groups(&s.tabs)
         {
+            let name = group.name();
             for pane in self.panes.values_mut() {
-                pane.group_origin = GroupOrigin::Window(group);
+                if pane.group_name.as_ref() == Some(&name) {
+                    pane.group_origin = GroupOrigin::Window(group);
+                }
             }
         }
         self.restore_content.clear();
