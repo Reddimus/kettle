@@ -750,26 +750,7 @@ pub(super) fn apply_mux_title_edit(mux: &mut Mux, state: &TitleEditState) -> boo
                 }
                 _ => return false,
             };
-            // Recreating an empty group by hand does not give a toggle ownership of it.
-            let member = |pane: &Pane| pane.group_name.as_deref() == Some(value);
-            if mux
-                .generated_window_group
-                .is_some_and(|id| value == format!("Window group {id}"))
-                && !mux.panes.values().any(member)
-            {
-                mux.generated_window_group = None;
-            }
-            for tab in &mut mux.tabs {
-                if tab.generated_group_name.as_deref() == Some(value)
-                    && !tab
-                        .root
-                        .leaf_ids()
-                        .iter()
-                        .any(|id| mux.panes.get(id).is_some_and(member))
-                {
-                    tab.generated_group_name = None;
-                }
-            }
+            mux.forget_empty_groups(|name| name == value);
             for id in ids {
                 if let Some(pane) = mux.panes.get_mut(&id) {
                     pane.group_name = (!value.is_empty()).then(|| value.to_string());

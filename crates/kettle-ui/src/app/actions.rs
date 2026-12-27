@@ -27,26 +27,16 @@ pub(super) fn generated_tab_group_name(
         .clone()
 }
 
-fn group_names(window: &WindowState) -> impl Iterator<Item = &String> {
-    let broadcast = match &window.mux.broadcast {
-        BroadcastScope::Group(name) => Some(name),
-        _ => None,
-    };
-    broadcast.into_iter().chain(
-        window
-            .mux
-            .panes
-            .values()
-            .filter_map(|pane| pane.group_name.as_ref()),
-    )
-}
-
 pub(super) fn toggle_group(
     ws: &mut WindowState,
     windows: &std::collections::BTreeMap<u64, WindowState>,
     tab_scope: bool,
 ) {
-    let mut reserved: HashSet<_> = windows.values().flat_map(group_names).cloned().collect();
+    let mut reserved: HashSet<_> = windows
+        .values()
+        .flat_map(|w| w.mux.group_names())
+        .cloned()
+        .collect();
     let pane_ids: Vec<u64> = if tab_scope {
         let Some(tab) = ws.mux.tabs.get(ws.mux.active) else {
             return;
@@ -88,7 +78,7 @@ pub(super) fn toggle_group(
     {
         name
     } else {
-        reserved.extend(group_names(ws).cloned());
+        reserved.extend(ws.mux.group_names().cloned());
         let mut id = ws.seq;
         loop {
             let name = format!("Window group {id}");

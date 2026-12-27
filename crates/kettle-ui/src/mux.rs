@@ -4546,6 +4546,62 @@ impl Mux {
         Some(DetachedTab { tab, panes })
     }
 
+    pub(crate) fn group_names(&self) -> impl Iterator<Item = &String> {
+        let broadcast = match &self.broadcast {
+            BroadcastScope::Group(name) => Some(name),
+            _ => None,
+        };
+        broadcast.into_iter().chain(
+            self.panes
+                .values()
+                .filter_map(|pane| pane.group_name.as_ref()),
+        )
+    }
+
+    // Claiming a name by hand or moving a named group into a window does not
+    // give an empty local toggle ownership of that group.
+    pub(crate) fn forget_empty_groups(&mut self, claimed: impl Fn(&str) -> bool) {
+        if let Some(id) = self.generated_window_group {
+            let name = format!("Window group {id}");
+            if claimed(&name)
+                && self
+                    .panes
+                    .values()
+                    .all(|p| p.group_name.as_ref() != Some(&name))
+            {
+                self.generated_window_group = None;
+            }
+        }
+        for tab in &mut self.tabs {
+            if let Some(name) = &tab.generated_group_name
+                && claimed(name)
+                && !tab.root.leaf_ids().iter().any(|id| {
+                    self.panes.get(id).and_then(|pane| pane.group_name.as_ref()) == Some(name)
+                })
+            {
+                tab.generated_group_name = None;
+            }
+        }
+    }
+
+    pub(crate) fn dock_tab(&mut self, mut dt: DetachedTab, at: usize) -> usize {
+        let incoming: std::collections::HashSet<_> = dt
+            .panes
+            .iter()
+            .filter_map(|(_, pane)| pane.group_name.as_deref())
+            .collect();
+        self.forget_empty_groups(|name| incoming.contains(name));
+        if let Some(name) = &dt.tab.generated_group_name
+            && !incoming.contains(name.as_str())
+            && self.group_names().any(|local| local == name)
+        {
+            dt.tab.generated_group_name = None;
+        }
+        // Font zoom belongs to the destination window.
+        dt.tab.scaled_zoom_owner = false;
+        self.attach_tab(dt, Some(at))
+    }
+
     /// Attach a detached tab (panes and all) to this Mux
     /// at `at` (clamped; `None` = append). The inserted tab becomes active —
     /// `insert_tab` semantics — and is marked seen. Returns the index it

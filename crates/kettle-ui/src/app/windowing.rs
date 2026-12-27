@@ -2026,21 +2026,17 @@ impl App {
         true
     }
 
-    /// Receive a docked tab: attach at the insertion
-    /// slot (attach_tab makes it active + seen), clear the preview, resize,
-    /// take focus, notify agents.
+    /// Move a live tab into an existing window and notify agents.
     pub(super) fn dock_tab_into(
         &mut self,
         target: &mut WindowState,
-        mut dt: crate::mux::DetachedTab,
+        dt: crate::mux::DetachedTab,
         paste: crate::window_state::MovedPasteState,
         idx: usize,
         from_seq: u64,
     ) {
-        // Docking keeps the destination font; the source owns its baseline.
-        dt.tab.scaled_zoom_owner = false;
         let pre_focus = self.focus_key(target);
-        let landed = target.mux.attach_tab(dt, Some(idx));
+        let landed = target.mux.dock_tab(dt, idx);
         target.adopt_moved_paste_state(paste);
         self.note_focus_change(target, pre_focus);
         target.dock_preview = None;
