@@ -746,7 +746,12 @@ fn exec_normal_exit_does_not_time_out_on_background_helper() {
         let _child = Command::new("/bin/sh")
             .args([
                 "-c",
-                "i=0; while [ -d \"$0\" ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done",
+                r#"i=0
+                while [ -d "$0" ] && [ $i -lt 100 ]; do
+                    if [ -f "$0/probe" ]; then : > "$0/reply"; exit; fi
+                    sleep 0.1
+                    i=$((i+1))
+                done"#,
             ])
             .arg(dir)
             .stdin(Stdio::null())
@@ -778,6 +783,10 @@ fn exec_normal_exit_does_not_time_out_on_background_helper() {
         code, 0,
         "normal completion with a closed-fd helper must not time out: stdout={out:?}; stderr={err:?}"
     );
+    std::fs::write(scratch.path().join("probe"), []).unwrap();
+    let reply = scratch.path().join("reply");
+    kettle_test_support::poll_until(Duration::from_secs(2), || reply.is_file().then_some(()))
+        .expect("background helper did not acknowledge normal exit");
 }
 
 /// A descendant that leaves the PTY session with `setsid` is out of reach of
