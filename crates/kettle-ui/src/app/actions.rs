@@ -73,21 +73,28 @@ pub(super) fn toggle_group(
     } else if let Some(name) = ws
         .mux
         .generated_window_group
-        .as_ref()
-        .map(|id| format!("Window group {id}"))
+        .map(crate::session::WindowGroup::name)
         .filter(|name| !reserved.contains(name) || has_member(name))
     {
         name
     } else {
         reserved.extend(ws.mux.group_names().cloned());
-        let mut id = ws.seq;
+        let mut group = crate::session::WindowGroup {
+            number: ws.seq,
+            owner: ws.seq,
+        };
         loop {
-            let name = format!("Window group {id}");
-            if !reserved.contains(&name) {
-                ws.mux.generated_window_group = Some(Arc::new(id));
+            let name = group.name();
+            // Restore can give a different window the original owner's sequence.
+            if !reserved.contains(&name)
+                && !windows
+                    .values()
+                    .any(|w| w.mux.generated_window_group == Some(group))
+            {
+                ws.mux.generated_window_group = Some(group);
                 break name;
             }
-            id = id.wrapping_add(1);
+            group.number = group.number.wrapping_add(1);
         }
     };
     let grouped = focused.as_ref() == Some(&name);

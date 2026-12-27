@@ -18,6 +18,19 @@ const MAX_RESTORE_SURFACE_DIMENSION: u32 = 8192;
 const MAX_RESTORE_SURFACE_PIXELS: u64 = 32 * 1024 * 1024;
 const MAX_SESSION_BYTES: u64 = 16 * 1024 * 1024;
 
+// A different window can reuse the number while this group is empty.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct WindowGroup {
+    pub number: u64,
+    pub owner: u64,
+}
+
+impl WindowGroup {
+    pub fn name(self) -> String {
+        format!("Window group {}", self.number)
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone)]
 pub enum SNode {
     Leaf {
@@ -31,6 +44,8 @@ pub enum SNode {
         /// by `Mux::snap`, consumed by `Mux::build_node`.
         #[serde(default)]
         group: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        departed_window_group: Option<WindowGroup>,
     },
     Split {
         /// `true` = stacked (horizontal divider); `false` = side-by-side.
@@ -167,7 +182,7 @@ pub struct SWindow {
     pub tabs: Vec<STab>,
     // A pane can be named "Window group N" by hand.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub generated_window_group: Option<u64>,
+    pub generated_window_group: Option<WindowGroup>,
     #[serde(default)]
     pub active: usize,
     #[serde(default)]
@@ -200,7 +215,7 @@ pub struct Session {
 #[derive(Clone, Copy)]
 pub(crate) struct RestoreWindowRef<'a> {
     pub tabs: &'a [STab],
-    pub generated_window_group: Option<u64>,
+    pub generated_window_group: Option<WindowGroup>,
     pub active: usize,
     pub geometry: Option<SGeometry>,
 }
@@ -1792,6 +1807,7 @@ mod tests {
                 cwd: None,
                 cmd: vec![],
                 group: None,
+                departed_window_group: None,
             },
             focus: 0,
             title_override: Some("x".repeat(9 * 1024 * 1024)),
@@ -1860,6 +1876,7 @@ mod tests {
             cwd: None,
             cmd: Vec::new(),
             group: None,
+            departed_window_group: None,
         }
     }
 
@@ -1895,6 +1912,7 @@ mod tests {
             cwd: None,
             cmd: vec![],
             group: None,
+            departed_window_group: None,
         };
         assert_eq!(leaf().leaf_count(), 1);
         let tree = SNode::Split {
@@ -1917,6 +1935,7 @@ mod tests {
             cwd: None,
             cmd: Vec::new(),
             group: None,
+            departed_window_group: None,
         };
         let tree = SNode::Split {
             vertical: false,
@@ -2221,6 +2240,7 @@ mod tests {
                     cwd: Some("/tmp".into()),
                     cmd: vec!["bash".into()],
                     group: None,
+                    departed_window_group: None,
                 },
                 focus: 0,
                 title_override: None,
@@ -2267,6 +2287,7 @@ mod tests {
                     cwd: None,
                     cmd: vec![],
                     group: None,
+                    departed_window_group: None,
                 },
                 focus: 0,
                 title_override: None,
@@ -2486,11 +2507,13 @@ mod tests {
                         cwd: Some("/tmp".into()),
                         cmd: vec![],
                         group: None,
+                        departed_window_group: None,
                     }),
                     b: Box::new(SNode::Leaf {
                         cwd: None,
                         cmd: vec!["ssh".into(), "-t".into(), "me@host".into()],
                         group: None,
+                        departed_window_group: None,
                     }),
                 },
                 focus: 1, // second leaf focused — round-trip should keep it
@@ -2535,6 +2558,7 @@ mod tests {
                 cwd: None,
                 cmd: vec![],
                 group: None,
+                departed_window_group: None,
             },
             focus: 0,
             title_override: None,
@@ -2890,11 +2914,13 @@ mod tests {
                         cwd: None,
                         cmd: vec![],
                         group: None,
+                        departed_window_group: None,
                     }),
                     b: Box::new(SNode::Leaf {
                         cwd: None,
                         cmd: vec![],
                         group: None,
+                        departed_window_group: None,
                     }),
                 },
                 focus: 1,
@@ -2930,12 +2956,14 @@ mod tests {
                         cwd: Some("/home/me".into()),
                         cmd: vec![],
                         group: Some("fleet".into()),
+                        departed_window_group: None,
                     }),
                     // Second leaf is ungrouped (None must round-trip too).
                     b: Box::new(SNode::Leaf {
                         cwd: None,
                         cmd: vec![],
                         group: None,
+                        departed_window_group: None,
                     }),
                 },
                 focus: 0,

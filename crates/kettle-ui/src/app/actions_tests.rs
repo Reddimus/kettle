@@ -437,9 +437,21 @@ fn docking_a_tab_does_not_give_its_group_to_the_window_toggle() {
     assert!(destination.mux.foreign_target_ids(scope).is_empty());
 }
 
+fn restore_group_window(window: crate::session::RestoreWindowRef<'_>) -> Mux {
+    let mut mux = Mux::new();
+    mux.generated_window_group = window.generated_window_group;
+    let session = crate::session::Session {
+        tabs: window.tabs.to_vec(),
+        active: window.active,
+        ..Default::default()
+    };
+    assert!(mux.restore(&session, &title_test_config(), 8, 16, &|| Arc::new(|| {})));
+    mux
+}
+
 #[test]
 fn window_toggle_recognizes_a_returning_group_member() {
-    for reassigned in [false, true] {
+    for (restore, reassigned) in [(false, false), (false, true), (true, true), (true, false)] {
         let mut ws = WindowState::new(1, title_test_tab_mux(1).0);
         let windows = Default::default();
         super::toggle_group(&mut ws, &windows, false);
@@ -455,6 +467,17 @@ fn window_toggle_recognizes_a_returning_group_member() {
                 assert!(apply_mux_title_edit(&mut other, &edit));
             }
         }
+        if restore {
+            let foreign = WindowState::new(2, other);
+            let snapshot =
+                App::snapshot_session(&ws, [&foreign].into_iter(), None, &Default::default())
+                    .unwrap();
+            let saved: crate::session::Session =
+                serde_json::from_slice(&serde_json::to_vec(&snapshot).unwrap()).unwrap();
+            let windows = saved.validated_restore_windows().unwrap();
+            ws.mux = restore_group_window(windows[0]);
+            other = restore_group_window(windows[1]);
+        }
         ws.mux.dock_tab(other.detach_tab(1).unwrap(), 1);
         super::toggle_group(&mut ws, &windows, false);
         let expected = reassigned.then_some("Window group 2");
@@ -462,7 +485,8 @@ fn window_toggle_recognizes_a_returning_group_member() {
             ws.mux
                 .panes
                 .values()
-                .all(|p| p.group_name.as_deref() == expected)
+                .all(|p| p.group_name.as_deref() == expected),
+            "restore={restore}, reassigned={reassigned}"
         );
     }
 }
@@ -600,14 +624,8 @@ fn restored_window_toggle_distinguishes_generated_and_explicit_names() {
             App::snapshot_session(&source, std::iter::empty(), None, &Default::default()).unwrap();
         let saved: crate::session::Session =
             serde_json::from_slice(&serde_json::to_vec(&snapshot).unwrap()).unwrap();
-        let mut ws = WindowState::new(9, Mux::new());
-        ws.mux.generated_window_group = saved.validated_restore_windows().unwrap()[0]
-            .generated_window_group
-            .map(Arc::new);
-        assert!(
-            ws.mux
-                .restore(&saved, &title_test_config(), 8, 16, &|| Arc::new(|| {}))
-        );
+        let windows = saved.validated_restore_windows().unwrap();
+        let mut ws = WindowState::new(9, restore_group_window(windows[0]));
         super::toggle_group(&mut ws, &Default::default(), false);
         let expected = (!generated).then_some("Window group 9");
         assert!(
@@ -617,6 +635,12 @@ fn restored_window_toggle_distinguishes_generated_and_explicit_names() {
                 .all(|p| p.group_name.as_deref() == expected)
         );
         if generated {
+            // Another window got the original sequence on restore.
+            let mut other = WindowState::new(1, title_test_tab_mux(1).0);
+            let mut restored = [(9, ws)].into();
+            super::toggle_group(&mut other, &restored, false);
+            ws = restored.remove(&9).unwrap();
+            ws.mux.dock_tab(other.mux.detach_tab(0).unwrap(), 2);
             ws.mux.broadcast = BroadcastScope::Group("Window group 1".into());
             super::toggle_group(&mut ws, &Default::default(), false);
             assert_eq!(
