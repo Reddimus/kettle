@@ -40,8 +40,10 @@ curl -fsSL https://raw.githubusercontent.com/Reddimus/kettle/main/scripts/instal
 You can combine `KETTLE_PREFIX` and `KETTLE_VERSION`. The installer verifies
 current releases against the signed manifest before extraction. For `latest`,
 it rejects invalid timestamps and dates over 24 hours ahead. A manifest older
-than 90 days must match the installer's own release. To install a different
-older version, verify its tag and pin it explicitly.
+than 90 days must match the installer's own release. During the first 24 hours
+after a release cut, the installer also accepts the previous release in case
+publication is still in progress. To install another older version, verify its
+tag and pin it explicitly.
 
 The installer refuses unsafe paths, changed managed files and package-manager
 collisions. On Linux

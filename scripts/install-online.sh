@@ -58,6 +58,7 @@ export LC_ALL LANG CDPATH
 
 REPO="Reddimus/kettle"
 INSTALLER_VERSION="v6.2.1"
+PREVIOUS_RELEASE="v6.2.0@1797983746"
 VERSION="${KETTLE_VERSION:-latest}"
 # Whether the caller named the version, or the release channel did. It decides
 # whether the pre-manifest trust path may be taken at all; see the floor below.
@@ -738,7 +739,7 @@ if [ "$OPENSSL_ED25519" -eq 1 ] \
   fi
   MANIFEST_SHA=$1
   MANIFEST_SIZE=$2
-  if [ "$VERSION_PINNED" -eq 0 ] && ! python3 - "$3" "$VERSION" "$INSTALLER_VERSION" <<'PYTHON'
+  if [ "$VERSION_PINNED" -eq 0 ] && ! python3 - "$3" "$VERSION" "$INSTALLER_VERSION" "$PREVIOUS_RELEASE" <<'PYTHON'
 from datetime import datetime, timedelta, timezone
 import re
 import sys
@@ -758,10 +759,13 @@ if published > now + timedelta(hours=24):
     sys.exit(1)
 # The release shipped with this installer can remain current for months.
 if published < now - timedelta(days=90) and sys.argv[2] != sys.argv[3]:
-    sys.exit(1)
+    # main gets the new installer before the release replaces latest.
+    previous, cut = sys.argv[4].split("@")
+    if sys.argv[2] != previous or not 0 <= now.timestamp() - int(cut) <= 86400:
+        sys.exit(1)
 PYTHON
   then
-    echo "kettle install-online.sh: refusing 'latest' (${VERSION}): signed manifest published_at '$3' is invalid, more than 24 hours ahead, or older than 90 days for a different release." >&2
+    echo "kettle install-online.sh: refusing 'latest' (${VERSION}): signed manifest published_at '$3' is invalid, more than 24 hours ahead, or older than 90 days outside the allowed releases." >&2
     echo "Check the system clock and release tag. To request this version explicitly, set KETTLE_VERSION=${VERSION}." >&2
     exit 1
   fi

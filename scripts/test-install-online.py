@@ -135,6 +135,7 @@ class OnlineInstallerTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temporary = tempfile.TemporaryDirectory()
         self.root = Path(self.temporary.name)
+        self.installer = INSTALLER
         self.fake_bin = self.root / "bin"
         self.fake_bin.mkdir()
         self.curl_log = self.root / "curl.log"
@@ -768,7 +769,7 @@ fi
                 encoding="ascii",
                 newline="\n",
             )
-        command = ["sh", str(INSTALLER)]
+        command = ["sh", str(self.installer)]
         process = subprocess.Popen(
             command,
             cwd=ROOT,
@@ -866,6 +867,26 @@ fi
         pinned = self._run(archive, version=tag, signed=True, published_at=stale)
         self.assertEqual(pinned.returncode, 0, pinned.stderr)
         self.assertNotIn("older than 90 days", pinned.stderr)
+
+    def test_latest_during_publication_accepts_only_the_just_replaced_release(self):
+        archive = self._archive(include_manifest=True)
+        now = datetime.now(timezone.utc)
+        stale = (now - timedelta(days=91)).isoformat()
+        self.installer = self.root / "installer.sh"
+        for age, tag, allowed in [(25, "v2.36.1", False), (1, "v2.36.0", False), (1, "v2.36.1", True)]:
+            with self.subTest(hours=age, tag=tag):
+                cut = int((now - timedelta(hours=age)).timestamp())
+                self.installer.write_text(re.sub(
+                    r'^PREVIOUS_RELEASE=.*$', f'PREVIOUS_RELEASE="v2.36.1@{cut}"',
+                    INSTALLER.read_text(), flags=re.MULTILINE,
+                ))
+                result = self._run(archive, version=None, signed=True, published_at=stale,
+                                   extra_environment={"FIXTURE_LATEST_TAG": tag})
+                if allowed:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                else:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("published_at", result.stderr)
 
     def test_a_named_old_release_may_still_take_the_legacy_path(self):
         """Naming an old version explicitly is a human decision, not the

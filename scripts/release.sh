@@ -165,8 +165,7 @@ replace_exact_line() {
 }
 
 # Replace exactly one complete line selected by a POSIX extended regular
-# expression. This is reserved for generated history values whose previous
-# counts are not known until release time. As above, drift fails closed.
+# expression. Use it for generated values that vary with the previous cut.
 replace_matching_line() {
     local file="$1" pattern="$2" repl="$3"
     awk -v pattern="${pattern}" -v repl="${repl}" '
@@ -227,6 +226,10 @@ fi
 replace_exact_line scripts/install-online.sh \
     "INSTALLER_VERSION=\"v${PREV}\"" \
     "INSTALLER_VERSION=\"v${VERSION}\""
+CUT_TIME=$(date -u +%s)
+replace_matching_line scripts/install-online.sh \
+    '^PREVIOUS_RELEASE="v[0-9]+[.][0-9]+[.][0-9]+@[0-9]+"$' \
+    "PREVIOUS_RELEASE=\"v${PREV}@${CUT_TIME}\""
 chmod +x scripts/install-online.sh
 
 # Keep only the live install examples in lockstep. README.md and the other

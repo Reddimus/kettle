@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 import unittest
 from unittest import mock
 from collections.abc import Iterator
@@ -82,7 +83,7 @@ def release_fixture(
         scripts.mkdir()
         copied_release = scripts / "release.sh"
         shutil.copy2(RELEASE_SCRIPT, copied_release)
-        write(scripts / "install-online.sh", 'INSTALLER_VERSION="v3.3.0"\n')
+        write(scripts / "install-online.sh", 'INSTALLER_VERSION="v3.3.0"\nPREVIOUS_RELEASE="v3.2.0@1"\n')
 
         write(
             root / "Cargo.toml",
@@ -231,6 +232,7 @@ class ReleaseScriptTests(unittest.TestCase):
 
     def test_release_bump_preserves_archived_version_references(self) -> None:
         with release_fixture() as (root, environment, _real_git):
+            start = int(time.time())
             result = run_release(root, environment)
             self.assertEqual(result.returncode, 0, result.stderr)
 
@@ -252,7 +254,10 @@ class ReleaseScriptTests(unittest.TestCase):
             )
             self.assertNotIn('version = "3.3.0"', manifest)
             installer = root / "scripts/install-online.sh"
-            self.assertEqual(installer.read_text(), 'INSTALLER_VERSION="v4.0.0"\n')
+            version, previous = installer.read_text().splitlines()
+            self.assertEqual(version, 'INSTALLER_VERSION="v4.0.0"')
+            self.assertRegex(previous, r'^PREVIOUS_RELEASE="v3\.3\.0@[0-9]+"$')
+            self.assertTrue(start <= int(previous.split("@")[1][:-1]) <= time.time())
             self.assertTrue(installer.stat().st_mode & stat.S_IXUSR)
             self.assertIn("KETTLE_VERSION=v4.0.0", install)
             self.assertIn("current latest: v4.0.0", install)
