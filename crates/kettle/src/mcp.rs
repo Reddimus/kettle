@@ -1727,12 +1727,19 @@ mod tests {
     }
 
     #[test]
-    fn regression_short_writes_keep_a_slow_mcp_reader_alive() {
-        struct SlowWriter;
-        impl Write for SlowWriter {
+    fn mcp_publishes_progress_between_short_writes() {
+        struct ShortWriter {
+            progress: Arc<WriterProgress>,
+            accepted: u64,
+        }
+        impl Write for ShortWriter {
             fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-                std::thread::sleep(Duration::from_millis(4));
-                Ok(bytes.len().min(64))
+                if self.progress.completed.load(Ordering::Acquire) != self.accepted {
+                    return Err(std::io::Error::other("missing short write progress"));
+                }
+                let written = bytes.len().min(64);
+                self.accepted += written as u64;
+                Ok(written)
             }
             fn flush(&mut self) -> std::io::Result<()> {
                 Ok(())
@@ -1745,14 +1752,18 @@ mod tests {
                 "params": init_params(MCP_PROTOCOL_VERSION)
             })
         );
-        let started = Instant::now();
-        let code = run_mcp_with(
+        let progress = Arc::new(WriterProgress::default());
+        let code = run_mcp_with_progress(
             std::io::Cursor::new(input.into_bytes()),
-            SlowWriter,
+            ShortWriter {
+                progress: progress.clone(),
+                accepted: 0,
+            },
             ToolSelection::Full,
+            progress.clone(),
         );
-        assert_eq!(code, 0, "steady short writes were misclassified as stalled");
-        assert!(started.elapsed() > STDOUT_STALL_LIMIT);
+        assert_eq!(code, 0);
+        assert!(progress.completed.load(Ordering::Acquire) > 16 * 1024);
     }
 
     /// Discovery is this session's alone, never reused, in both modes, as

@@ -987,7 +987,7 @@ mod tests {
     struct Script {
         /// What it writes to stdout once it has read Hello.
         output: Vec<u8>,
-        /// Whether it then closes stdout (it exits) or holds it open.
+        /// Whether it then closes stdout or holds it open.
         closes: bool,
         /// How it exits by itself once stdout is closed, if it does.
         exits: Option<WorkerExit>,
@@ -1000,11 +1000,6 @@ mod tests {
         exits_at_kill: bool,
         /// What measuring its memory says: bytes, or `None` for an error.
         footprint: Option<u64>,
-        /// How long after closing stdout it exits.
-        exit_delay: Duration,
-        /// Whether it exits just as its memory is measured, so the
-        /// measurement fails.
-        exits_when_measured: bool,
     }
 
     impl Script {
@@ -1017,8 +1012,6 @@ mod tests {
                 exits_holding_stdout: false,
                 exits_at_kill: false,
                 footprint: Some(1024 * 1024),
-                exit_delay: Duration::ZERO,
-                exits_when_measured: false,
             }
         }
         fn silent() -> Self {
@@ -1030,8 +1023,6 @@ mod tests {
                 exits_holding_stdout: false,
                 exits_at_kill: false,
                 footprint: Some(1024 * 1024),
-                exit_delay: Duration::ZERO,
-                exits_when_measured: false,
             }
         }
         /// Writes `output` and exits with `exit`, leaving stdout open.
@@ -1055,7 +1046,6 @@ mod tests {
         reaped: Arc<AtomicUsize>,
         exits_at_kill: bool,
         footprint: Option<u64>,
-        exits_when_measured: bool,
     }
 
     impl FakeProcess {
@@ -1087,10 +1077,6 @@ mod tests {
             Ok(exit)
         }
         fn footprint(&mut self) -> std::io::Result<u64> {
-            if self.exits_when_measured {
-                *self.done.lock().unwrap() = true;
-                return Err(std::io::Error::other("it exited as it was measured"));
-            }
             self.footprint
                 .ok_or_else(|| std::io::Error::other("cannot measure"))
         }
@@ -1231,7 +1217,6 @@ mod tests {
                     reaped: Arc::clone(&self.reaped),
                     exits_at_kill: script.exits_at_kill,
                     footprint: script.footprint,
-                    exits_when_measured: script.exits_when_measured,
                 }),
                 stdin: Box::new(CheckedStdin {
                     inner: stdin_writer,
@@ -1269,8 +1254,9 @@ mod tests {
             });
             if script.closes {
                 drop(stdout);
-                std::thread::sleep(script.exit_delay);
-                *done.lock().unwrap() = true;
+                if script.exits.is_some() && !script.exits_at_kill {
+                    *done.lock().unwrap() = true;
+                }
             } else {
                 if script.exits_holding_stdout {
                     *done.lock().unwrap() = true;
@@ -1983,35 +1969,20 @@ mod tests {
 
     #[test]
     fn the_limit_holds_while_a_replying_worker_exits() {
-        // A full reply and a clean end, then over the limit on its way out
-        // before exiting 0 inside the cleanup budget: not a success.
-        // Several sampling ticks fit inside its exit, however the earlier
-        // samples fell.
+        // The worker exceeds its limit after replying, then exits cleanly
+        // when stopped. Its exit must not hide the failed measurement.
         let budgets = Budgets {
             cleanup: Duration::from_millis(500),
-            ..FAST
+            ..PROMPT
         };
         let output = reply(&[ready(build_id()), frame(&Frame::Rendered(rendered()))]);
         let fake = Fake::new(vec![Script {
             footprint: Some(FAST.footprint_limit + 1),
-            exit_delay: Duration::from_millis(300),
+            exits_at_kill: true,
             ..Script::replies(output, WorkerExit::Code(0))
         }]);
         let client = WorkerClient::with(build_id(), Box::new(Arc::clone(&fake)), budgets);
         assert_eq!(client.render(&job(1)), Err(FailureCode::RenderResource));
-    }
-
-    #[test]
-    fn an_exit_seen_while_measuring_keeps_the_reply() {
-        // After a complete reply, the worker exits 0 just as a measurement
-        // runs, so the measurement fails but sees the exit: the reply stands.
-        let output = reply(&[ready(build_id()), frame(&Frame::Rendered(rendered()))]);
-        let fake = Fake::new(vec![Script {
-            exit_delay: Duration::from_secs(10),
-            exits_when_measured: true,
-            ..Script::replies(output, WorkerExit::Code(0))
-        }]);
-        assert_eq!(prompt(&fake).render(&job(1)), Ok(rendered()));
     }
 
     #[test]
@@ -2036,16 +2007,17 @@ mod tests {
     }
 
     #[test]
-    fn a_probe_failure_survives_a_clean_exit_during_cleanup() {
+    fn a_failed_measurement_keeps_the_reply_only_if_it_observes_the_exit() {
         struct ExitsAfterProbe {
             waits: usize,
+            exit_on: usize,
             reaped: Arc<AtomicUsize>,
         }
 
         impl WorkerProcess for ExitsAfterProbe {
             fn try_wait(&mut self) -> std::io::Result<Option<WorkerExit>> {
                 self.waits += 1;
-                if self.waits < 3 {
+                if self.waits < self.exit_on {
                     Ok(None)
                 } else {
                     self.reaped.fetch_add(1, Ordering::SeqCst);
@@ -2065,19 +2037,28 @@ mod tests {
 
         let fake = Fake::new(vec![]);
         let client = client(&fake);
-        let reaped = Arc::new(AtomicUsize::new(0));
-        let process = Box::new(ExitsAfterProbe {
-            waits: 0,
-            reaped: Arc::clone(&reaped),
-        });
-        let mut worker = Running::new(process, &client.shared, FAST);
-        worker.next_sample = Instant::now();
-        assert_eq!(
-            stop_rendered(&mut worker, Work::Render(&job(1)), None, rendered())
-                .map(|output| output.rendered),
-            Err(FailureCode::WorkerUnavailable)
-        );
-        assert_eq!(reaped.load(Ordering::SeqCst), 1);
+        // First poll finds the worker alive. The second follows the failed
+        // measurement. An exit first seen by cleanup (third poll) is too late.
+        for (exit_on, expected) in [
+            (2, Ok(rendered())),
+            (3, Err(FailureCode::WorkerUnavailable)),
+        ] {
+            let reaped = Arc::new(AtomicUsize::new(0));
+            let process = Box::new(ExitsAfterProbe {
+                waits: 0,
+                exit_on,
+                reaped: Arc::clone(&reaped),
+            });
+            let mut worker = Running::new(process, &client.shared, FAST);
+            worker.next_sample = Instant::now();
+            assert_eq!(
+                stop_rendered(&mut worker, Work::Render(&job(1)), None, rendered())
+                    .map(|output| output.rendered),
+                expected,
+                "exit on poll {exit_on}"
+            );
+            assert_eq!(reaped.load(Ordering::SeqCst), 1);
+        }
     }
 
     #[test]
@@ -2453,53 +2434,40 @@ mod tests {
     }
 
     #[test]
-    fn admission_deadline_also_covers_the_final_clean_exit() {
+    fn admission_deadline_includes_cleanup_even_if_the_worker_exits_cleanly() {
         use crate::client::RenderError;
-        let output = reply(&[ready(build_id()), frame(&Frame::Rendered(rendered()))]);
-        let fake = Fake::new(vec![Script {
-            exit_delay: Duration::from_millis(40),
-            ..Script::replies(output, WorkerExit::Code(0))
-        }]);
-        let client = client(&fake);
-        let control = RenderControl::with_deadline(Instant::now() + Duration::from_millis(20));
-        assert_eq!(
-            client.render_with_control(&job(1), &control),
-            Err(RenderError::Failure(FailureCode::RenderTimeout))
-        );
-        assert_eq!(fake.spawns.load(Ordering::SeqCst), 1);
-        assert_eq!(fake.reaped.load(Ordering::SeqCst), 1);
-    }
-
-    /// A worker that replied but lingers is killed when its job runs out of
-    /// time, not after the whole cleanup budget.
-    #[test]
-    fn interruption_cuts_short_the_wait_for_a_clean_exit() {
-        use crate::client::RenderError;
-        let output = reply(&[ready(build_id()), frame(&Frame::Rendered(rendered()))]);
-        let fake = Fake::new(vec![Script {
-            exit_delay: Duration::from_secs(10),
-            ..Script::replies(output, WorkerExit::Code(0))
-        }]);
-        let client = WorkerClient::with(
-            build_id(),
-            Box::new(Arc::clone(&fake)),
-            Budgets {
-                cleanup: Duration::from_secs(5),
-                ..PATIENT
-            },
-        );
-        let started = Instant::now();
-        let control = RenderControl::with_deadline(started + Duration::from_millis(300));
-        assert_eq!(
-            client.render_with_control(&job(1), &control),
-            Err(RenderError::Failure(FailureCode::RenderTimeout))
-        );
-        assert!(
-            started.elapsed() < Duration::from_secs(3),
-            "waited out the cleanup budget"
-        );
-        assert_eq!(fake.kills.load(Ordering::SeqCst), 1);
-        assert_eq!(fake.reaped.load(Ordering::SeqCst), 1);
+        // A clean exit racing the kill must not turn a late reply into success.
+        for exits_at_kill in [false, true] {
+            let output = reply(&[ready(build_id()), frame(&Frame::Rendered(rendered()))]);
+            let fake = Fake::new(vec![Script {
+                closes: true,
+                exits: exits_at_kill.then_some(WorkerExit::Code(0)),
+                exits_at_kill,
+                ..Script::silent_with(output)
+            }]);
+            let client = WorkerClient::with(
+                build_id(),
+                Box::new(Arc::clone(&fake)),
+                Budgets {
+                    cleanup: Duration::from_secs(5),
+                    ..PATIENT
+                },
+            );
+            let started = Instant::now();
+            let control = RenderControl::with_deadline(started + Duration::from_millis(500));
+            assert_eq!(
+                client.render_with_control(&job(1), &control),
+                Err(RenderError::Failure(FailureCode::RenderTimeout))
+            );
+            assert!(
+                started.elapsed() < Duration::from_secs(3),
+                "waited out the cleanup budget"
+            );
+            wait_for_count(&fake.observed_jobs, 1);
+            assert_eq!(fake.spawns.load(Ordering::SeqCst), 1);
+            assert_eq!(fake.kills.load(Ordering::SeqCst), 1);
+            assert_eq!(fake.reaped.load(Ordering::SeqCst), 1);
+        }
     }
 
     /// A job interrupted while the worker file is being checked starts no
