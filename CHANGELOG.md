@@ -10,13 +10,15 @@ condensed to user-visible changes; for the full original notes, run
 ### Fixed
 
 - Undoing a numeric Settings edit now preserves values reloaded from disk.
+  Screen readers can still set the original value after a reload.
   A delayed background picker no longer clears unrelated edits. Scrollback
   limits below 1 MiB can step down to unlimited.
-- Window and tab group shortcuts avoid collisions with other windows' broadcast
-  groups. Sessions remember which window groups Kettle created.
+- Window and tab group shortcuts avoid existing broadcast groups, including
+  manually reused names. Sessions remember which window groups Kettle created.
 - Find Across Panes and Tabs discards stale results after partial scrolling
   without history. Home paths on Unix preserve literal backslashes.
 - Switching media clears the old preview and leaves theater mode for stills.
+  A preview lane too small to show its contents keeps its previous item.
   Space controls playback even when a focused control becomes unavailable.
   Closing the viewer's pane keeps accessibility focus on a valid element.
 - The renderer reports initial GPU surface failures and releases the old
