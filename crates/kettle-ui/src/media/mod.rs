@@ -65,7 +65,7 @@ pub(crate) use playback::{
     Button as PlaybackButton, LanePlayback, MAX_PLAYING, Notice as PlaybackNotice,
     Session as PlaybackSession, Sound as PlaybackSound, Toggled as PlaybackToggled,
 };
-pub(crate) use presentation::{Overlay, centered_rect as centered_preview_rect};
+pub(crate) use presentation::{Overlay, StillReturn, centered_rect as centered_preview_rect};
 pub(crate) use preview::{
     FIRST_FRAME_WITHIN as PREVIEW_FIRST_FRAME_WITHIN, Frames as PreviewFrames,
     HOVER_DWELL as PREVIEW_HOVER_DWELL, LanePreview, Layout as PreviewLayout, Seen as PreviewSeen,

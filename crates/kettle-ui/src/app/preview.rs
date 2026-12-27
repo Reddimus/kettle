@@ -22,24 +22,37 @@ pub(super) fn fit_preview_panel(
     next: Option<crate::window_state::PreviewPanel>,
     mut fits: impl FnMut(&WindowState) -> bool,
 ) -> bool {
+    use crate::media::StillReturn;
     let previous = next.and_then(|panel| ws.preview_panels.insert(pane, panel));
-    // In fullscreen, theater remembers where the video should return.
     let overlay = ws.preview_overlay;
-    if let Some(mut open) = overlay.filter(|o| o.pane == pane && !o.fullscreen)
-        && !preview_item(ws, pane)
-            .is_some_and(|item| item.kind.media() == Some(kettle_media::MediaKind::Video))
-    {
-        open.theater = false;
-        ws.preview_overlay = Some(open);
-        // A still already on screen keeps the keyboard if the window
-        // returns from fullscreen before its split has room again.
-        if next.is_none() {
+    if let Some(mut open) = overlay.filter(|o| o.pane == pane) {
+        let video = preview_item(ws, pane)
+            .is_some_and(|item| item.kind.media() == Some(kettle_media::MediaKind::Video));
+        if video {
+            open.still_return = StillReturn::None;
+        } else if open.fullscreen {
+            // Preserve the video's theater choice while browsing in fullscreen.
+            open.still_return = StillReturn::Pending;
+        } else {
+            open.theater = false;
+            if next.is_some() {
+                open.still_return = StillReturn::None;
+            }
+        }
+        if !open.fullscreen && open.still_return != StillReturn::None {
+            // The compositor may restore the smaller split after Escape.
+            open.still_return = if ws.resize_snapped {
+                StillReturn::Pending
+            } else {
+                StillReturn::None
+            };
+            ws.preview_overlay = Some(open);
             if fits(ws) {
                 return true;
             }
-            open.theater = true;
-            ws.preview_overlay = Some(open);
+            open.still_return = StillReturn::Window;
         }
+        ws.preview_overlay = Some(open);
     }
     if fits(ws) {
         return true;
@@ -170,13 +183,7 @@ impl App {
         // in its own tab even when it already has a panel.
         let (shown, resized) = if overlay {
             if ws.preview_overlay.is_none() {
-                ws.install_preview_overlay(crate::media::Overlay {
-                    pane,
-                    origin: ws.mux.active_focus(),
-                    control: None,
-                    theater: false,
-                    fullscreen: false,
-                });
+                ws.install_preview_overlay(crate::media::Overlay::new(pane, ws.mux.active_focus()));
             }
             self.release_held_buttons(ws, |_| true);
             self.finish_selection_gesture(ws);
@@ -2910,7 +2917,7 @@ impl App {
         partition: crate::pane_partition::PanePartition,
     ) -> Option<(Rect, bool)> {
         if let Some(open) = ws.preview_overlay.filter(|open| open.pane == pane) {
-            if open.theater || open.fullscreen {
+            if open.covers_window() {
                 let surface = ws.renderer.as_ref()?.surface_size();
                 let rect = (0.0, 0.0, surface.0 as f32, surface.1 as f32);
                 return if open.fullscreen {
@@ -3331,7 +3338,7 @@ impl App {
         if let Some(open) = ws.preview_overlay.filter(|open| open.pane == pane) {
             lane["presentation"] = if open.fullscreen {
                 "fullscreen"
-            } else if open.theater {
+            } else if open.covers_window() {
                 "theater"
             } else {
                 "pane"

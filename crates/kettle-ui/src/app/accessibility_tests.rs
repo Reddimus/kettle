@@ -4576,7 +4576,8 @@ fn stale_viewer_focus_after_pane_close_falls_back_to_the_root() {
     }
     let mut ws = WindowState::new(1, Mux::new());
     ws.install_preview_overlay(crate::media::Overlay {
-        pane: 7, origin: None, control: Some(1), theater: false, fullscreen: false,
+        control: Some(1),
+        ..crate::media::Overlay::new(7, None)
     });
     let initial = App::initial_accessibility_tree(&EN_TEXT);
     let mut tree = Tree::new(initial.clone(), true);

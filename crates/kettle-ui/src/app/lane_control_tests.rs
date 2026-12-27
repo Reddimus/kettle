@@ -2785,11 +2785,8 @@ fn the_fullscreen_viewer_names_no_key_that_does_something_else() {
     use kettle_config::Key;
     use kettle_render::MediaLaneHit as Hit;
     let open = |fullscreen| crate::media::Overlay {
-        pane: 1,
-        origin: None,
-        control: None,
-        theater: false,
         fullscreen,
+        ..crate::media::Overlay::new(1, None)
     };
     assert_eq!(LaneKeys::of(None), LaneKeys::Lane);
     assert_eq!(LaneKeys::of(Some(open(false))), LaneKeys::Viewer);
@@ -2876,13 +2873,7 @@ fn media_overlay_interaction_preserves_viewer_pointer_and_scrub_with_search_open
 
     let mut ws = WindowState::new(1, Mux::new());
     ws.search.open = true;
-    ws.preview_overlay = Some(crate::media::Overlay {
-        pane: 7,
-        origin: None,
-        control: None,
-        theater: false,
-        fullscreen: false,
-    });
+    ws.preview_overlay = Some(crate::media::Overlay::new(7, None));
     ws.native_pointer = Some(PhysicalPosition::new(240.0, 180.0));
     ws.lane_drag = Some(LaneDrag {
         pane: 7,
@@ -2979,13 +2970,7 @@ fn hovered_lane_picture_allows_centered_viewer_and_blocks_other_modals() {
     use crate::window_state::WindowState;
 
     let mut ws = WindowState::new(1, Mux::new());
-    ws.preview_overlay = Some(crate::media::Overlay {
-        pane: 7,
-        origin: None,
-        control: None,
-        theater: false,
-        fullscreen: false,
-    });
+    ws.preview_overlay = Some(crate::media::Overlay::new(7, None));
     // Centered preview overlay counts as pointer_modal_open, not non_search_modal_open.
     assert!(super::modal_owns_pointer(&ws));
     assert!(!super::non_search_modal(&ws));
@@ -3029,11 +3014,8 @@ fn switching_preview_to_an_image_exits_theater_only_if_it_fits() {
     let pane = panes[0];
     let mut ws = super::WindowState::new(1, mux);
     ws.install_preview_overlay(crate::media::Overlay {
-        pane,
-        origin: None,
-        control: None,
         theater: true,
-        fullscreen: false,
+        ..crate::media::Overlay::new(pane, None)
     });
     for (id, kind) in [
         (1, kettle_media::MediaKind::Video),
@@ -3050,11 +3032,7 @@ fn switching_preview_to_an_image_exits_theater_only_if_it_fits() {
     let mut fit = |ws: &mut super::WindowState, item: Option<u64>, width| {
         super::preview::fit_preview_panel(ws, pane, item.map(PreviewPanel::new), |ws| {
             let open = ws.preview_overlay.unwrap();
-            let width = if open.theater || open.fullscreen {
-                800.0
-            } else {
-                width
-            };
+            let width = if open.covers_window() { 800.0 } else { width };
             lane.rect = crate::media::centered_preview_rect((0.0, 0.0, width, 480.0)).unwrap();
             kettle_render::media_lane_geometry(&lane, (8.0, 16.0), (8.0, 16.0))
                 .is_some_and(|geometry| geometry.full)
@@ -3077,10 +3055,28 @@ fn switching_preview_to_an_image_exits_theater_only_if_it_fits() {
     assert!(fit(&mut ws, Some(2), 800.0));
     assert_eq!(ws.preview_panels[&pane].item, 2);
     assert!(!ws.preview_overlay.unwrap().theater);
+    assert!(!fit(&mut ws, None, 32.0));
     // A compositor can restore the smaller window after fullscreen ends.
-    assert!(fit(&mut ws, None, 32.0));
-    assert!(ws.preview_overlay.unwrap().theater);
+    assert!(fit(&mut ws, Some(1), 800.0));
+    ws.preview_overlay
+        .as_mut()
+        .unwrap()
+        .toggle_fullscreen(false);
+    assert!(fit(&mut ws, Some(2), 800.0));
+    ws.preview_overlay.as_mut().unwrap().toggle_fullscreen(true);
+    ws.resize_snapped = true;
     assert!(fit(&mut ws, None, 800.0));
+    ws.resize_snapped = false;
+    assert!(fit(&mut ws, None, 32.0));
+    assert!(!ws.preview_overlay.unwrap().theater);
+    assert!(!super::lane_is_uncovered(ws.preview_overlay, pane + 1));
+    assert!(!fit(&mut ws, Some(1), 32.0));
+    assert_eq!(ws.preview_panels[&pane].item, 2);
+    assert!(!super::lane_is_uncovered(ws.preview_overlay, pane + 1));
+    assert!(fit(&mut ws, None, 800.0));
+    assert!(super::lane_is_uncovered(ws.preview_overlay, pane + 1));
+    assert!(!fit(&mut ws, None, 32.0));
+    assert!(fit(&mut ws, Some(1), 800.0));
     assert!(!ws.preview_overlay.unwrap().theater);
 }
 
@@ -3089,11 +3085,8 @@ fn stale_viewer_control_releases_space_to_playback() {
     use winit::keyboard::{Key, NamedKey};
     let mut ws = super::WindowState::new(1, crate::mux::Mux::new());
     ws.install_preview_overlay(crate::media::Overlay {
-        pane: 1,
-        origin: None,
         control: Some(19),
-        theater: false,
-        fullscreen: false,
+        ..crate::media::Overlay::new(1, None)
     });
     assert!(!super::preview::missing_viewer_control(
         &mut ws,

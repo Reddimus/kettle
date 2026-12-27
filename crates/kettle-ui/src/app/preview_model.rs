@@ -1,7 +1,7 @@
 use super::*;
 
 pub(super) fn lane_is_uncovered(overlay: Option<crate::media::Overlay>, pane: u64) -> bool {
-    overlay.is_none_or(|open| !(open.theater || open.fullscreen) || open.pane == pane)
+    overlay.is_none_or(|open| !open.covers_window() || open.pane == pane)
 }
 
 /// A sender line naming `program` and its `signer`, with where each sits in

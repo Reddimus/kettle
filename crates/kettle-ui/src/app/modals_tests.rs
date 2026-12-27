@@ -598,13 +598,7 @@ fn installing_a_preview_overlay_ends_a_divider_drag() {
         path: Vec::new(),
         dir: Dir::Horizontal,
     });
-    ws.install_preview_overlay(crate::media::Overlay {
-        pane: 7,
-        origin: Some(3),
-        control: None,
-        theater: false,
-        fullscreen: false,
-    });
+    ws.install_preview_overlay(crate::media::Overlay::new(7, Some(3)));
     assert!(ws.dragging_split.is_none());
     let overlay = ws.preview_overlay.unwrap();
     assert_eq!(overlay.pane, 7);
