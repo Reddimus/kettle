@@ -1633,11 +1633,12 @@ def check_fish(executable: str) -> None:
         # Kettle's detached metadata remains the only list Fish publishes.
         os.write(master, b"\x03")
         drain(0.25)
+        # The next Ctrl-C can interrupt the binding as soon as we read the buffer.
         os.write(
             master,
             b"function __kettle_probe_buffer; "
-            b"printf '\\nKETTLE_SINGLETON_BUFFER=<%s>\\n' (commandline -b); "
-            b"commandline -r ''; end; "
+            b"set -l buffer (commandline -b); commandline -r ''; "
+            b"printf '\\nKETTLE_SINGLETON_BUFFER=<%s>\\n' $buffer; end; "
             b"function kettle-singleton; end; "
             b"bind \\cg __kettle_probe_buffer; "
             b"complete -c kettle-singleton -f -a ordinary\n",
