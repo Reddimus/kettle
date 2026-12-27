@@ -26,7 +26,7 @@ use std::{
 	time::{Duration, Instant},
 };
 
-use crate::platform::x11_incr::{read_paste, IncrRead, PasteFormat, PASTE_IMAGE_MAX_BYTES};
+use crate::platform::x11_incr::{read_paste, IncrRead, PasteFormat};
 
 use log::{error, trace, warn};
 use parking_lot::{Condvar, Mutex, MutexGuard, RwLock};
@@ -51,9 +51,9 @@ use super::{
 	into_unknown, paths_to_uri_list, LinuxClipboardKind, WaitConfig, KDE_EXCLUSION_HINT,
 	KDE_EXCLUSION_MIME,
 };
-#[cfg(feature = "image-data")]
-use crate::ImageData;
 use crate::{classify_file_uri_list, common::ScopeGuard, Error, FileUriList};
+#[cfg(feature = "image-data")]
+use crate::{platform::x11_incr::PASTE_IMAGE_MAX_BYTES, ImageData};
 
 type Result<T, E = Error> = std::result::Result<T, E>;
 
@@ -1090,11 +1090,7 @@ impl Clipboard {
 		if bytes.len() > PASTE_IMAGE_MAX_BYTES {
 			return Err(Error::LimitExceeded);
 		}
-		let image = decode_pasted_png(&bytes)?;
-		let (w, h) = image.dimensions();
-		let image_data =
-			ImageData { width: w as usize, height: h as usize, bytes: image.into_raw().into() };
-		Ok(image_data)
+		decode_pasted_png(&bytes)
 	}
 
 	#[cfg(feature = "image-data")]

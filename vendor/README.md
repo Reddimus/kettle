@@ -1054,8 +1054,8 @@ them.
   malformed or over the 1 MiB, 32-path, or 16 KiB-per-URI limit. CRLF line
   endings are removed before decoding, and encoded `%0D` stays in the name.
   The classifier uses the same `url` crate as the product.
-- Patch: the Linux and macOS image readers use the current `image::ImageReader`
-  name for the same type, avoiding deprecated aliases in warnings-denied builds.
+- Patch: the macOS image reader uses the current `image::ImageReader` name
+  for the same type, avoiding a deprecated alias in warnings-denied builds.
   macOS uses the current typed Core Graphics constructors and removes only
   redundant unsafe blocks; pixel layout and ownership remain unchanged.
 - Patch: read X11 INCR segments as any type, so each one is deleted and the
@@ -1082,15 +1082,14 @@ them.
 - Patch: rewrite the `wrap_html` header-length expression as the five field
   lengths plus four ten-digit offsets (the same value) so every `rustfmt`
   version agrees on its layout.
-- Patch: a pasted PNG is decoded under Kettle's pasted-image limits instead of
-  the `image` crate's defaults: 16,384 pixels a side and `max_alloc` of 256 MiB,
-  set before the decoder reads the header and charged for the decoded buffer
-  before it is allocated, with the RGBA8 copy held to the same 256 MiB. On
-  Windows, `read_png` and `read_cf_dibv5` enforce the same limits and return
-  `Error::LimitExceeded` before allocating pixel buffers. These are Kettle's
-  policy for an untrusted clipboard image, not an upstream defect.
-- Patch: present Windows DIBV5 bitfields to `image` as a V3 header with the
-  same inline masks. The 0.25.10 V5 reader skips the first 12 pixel bytes.
+- Patch: Linux and Windows share a bounded PNG decoder. It sets limits before
+  reading the header. Windows DIBV5 uses the same checks before allocating
+  pixels. Images over 16,384 pixels a side or over 256 MiB in either the
+  decoded format or RGBA8 return `Error::LimitExceeded`.
+- Patch: for Windows DIBV5 bitfields, `image` 0.25.10 expects the extra 12 bytes
+  of RGB masks written by Snipping Tool. When the pixels follow the header
+  directly, present a V3 header with the same inline masks to avoid skipping
+  the first 12 pixel bytes.
 - Patch: on Windows, `add_cf_dibv5`, `add_png_file`, and `Set::file_list`
   guard `GlobalAlloc` handles with an RAII `GlobalFree` guard disarmed only
   after `SetClipboardData` succeeds, avoiding `HGLOBAL` leaks on `GlobalLock`

@@ -34,55 +34,17 @@ use windows_sys::Win32::{
 #[cfg(feature = "image-data")]
 mod image_data {
 	use super::*;
-	#[cfg(test)]
-	use crate::common::png_with_header;
 	use crate::common::ScopeGuard;
+	use crate::platform::pasted_image::{decode_bounded, map_image_error, pasted_image_limits};
 	use image::codecs::bmp::BmpDecoder;
-	use image::codecs::png::PngDecoder;
 	use image::codecs::png::PngEncoder;
-	use image::DynamicImage;
 	use image::ExtendedColorType;
-	use image::ImageDecoder;
 	use image::ImageEncoder;
 	use std::{convert::TryInto, mem::size_of, ptr::copy_nonoverlapping};
 	use windows_sys::Win32::{
 		Graphics::Gdi::{BITMAPV5HEADER, BI_BITFIELDS, BI_RGB, LCS_GM_IMAGES},
 		System::Ole::CF_DIBV5,
 	};
-
-	const MAX_SIDE: u32 = 16_384;
-	const MAX_BYTES: u64 = 256 * 1024 * 1024;
-
-	fn pasted_image_limits() -> image::Limits {
-		let mut limits = image::Limits::default();
-		limits.max_image_width = Some(MAX_SIDE);
-		limits.max_image_height = Some(MAX_SIDE);
-		limits.max_alloc = Some(MAX_BYTES);
-		limits
-	}
-
-	fn map_image_error(error: image::ImageError) -> Error {
-		match error {
-			image::ImageError::Limits(_) => Error::LimitExceeded,
-			_ => Error::ConversionFailure,
-		}
-	}
-
-	fn decode_bounded<D: ImageDecoder>(
-		decoder: D,
-		mut limits: image::Limits,
-	) -> Result<ImageData<'static>, Error> {
-		let (width, height) = decoder.dimensions();
-		limits.check_dimensions(width, height).map_err(map_image_error)?;
-		if u64::from(width) * u64::from(height) * 4 > MAX_BYTES {
-			return Err(Error::LimitExceeded);
-		}
-		limits.reserve(decoder.total_bytes()).map_err(map_image_error)?;
-		let bytes =
-			DynamicImage::from_decoder(decoder).map_err(map_image_error)?.into_rgba8().into_raw();
-
-		Ok(ImageData { width: width as usize, height: height as usize, bytes: bytes.into() })
-	}
 
 	pub(super) fn add_cf_dibv5(
 		_open_clipboard: OpenClipboard,
@@ -293,13 +255,6 @@ mod image_data {
 		}
 
 		let decoder = BmpDecoder::new_without_file_header(std::io::Cursor::new(prepare_dib(dibv5)))
-			.map_err(map_image_error)?;
-		decode_bounded(decoder, limits)
-	}
-
-	pub(super) fn read_png(data: &[u8]) -> Result<ImageData<'static>, Error> {
-		let limits = pasted_image_limits();
-		let decoder = PngDecoder::with_limits(std::io::Cursor::new(data), limits.clone())
 			.map_err(map_image_error)?;
 		decode_bounded(decoder, limits)
 	}
@@ -545,29 +500,6 @@ mod image_data {
 		buf[14..16].copy_from_slice(&bit_count.to_le_bytes());
 		buf[16..20].copy_from_slice(&BI_RGB.to_le_bytes());
 		buf
-	}
-
-	#[test]
-	fn read_png_enforces_pasted_image_limits() {
-		let pixels = [1u8, 2, 3, 255, 4, 5, 6, 128];
-		let mut png = Vec::new();
-		PngEncoder::new(&mut png).write_image(&pixels, 2, 1, ExtendedColorType::Rgba8).unwrap();
-		let image = read_png(&png).unwrap();
-		assert_eq!((image.width, image.height), (2, 1));
-		assert_eq!(image.bytes.as_ref(), &pixels);
-		assert!(matches!(read_png(b"not a png"), Err(Error::ConversionFailure)));
-
-		assert!(matches!(read_png(&png_with_header(20_000, 1, 8, 6)), Err(Error::LimitExceeded)));
-		assert!(matches!(read_png(&png_with_header(1, 16_385, 8, 6)), Err(Error::LimitExceeded)));
-		assert!(matches!(
-			read_png(&png_with_header(8_000, 8_000, 16, 6)),
-			Err(Error::LimitExceeded)
-		));
-		assert!(matches!(
-			read_png(&png_with_header(16_000, 16_000, 8, 0)),
-			Err(Error::LimitExceeded)
-		));
-		assert!(matches!(read_png(&png_with_header(8, 8, 8, 6)), Err(Error::ConversionFailure)));
 	}
 
 	#[test]
@@ -850,7 +782,7 @@ impl<'clipboard> Get<'clipboard> {
 			// Looks like PNG is available! Let's try it
 			clipboard_win::raw::get_vec(id, &mut data)
 				.map_err(|_| Error::unknown("failed to read clipboard PNG data"))?;
-			return image_data::read_png(&data);
+			return super::pasted_image::decode_pasted_png(&data);
 		}
 
 		if !clipboard_win::is_format_avail(clipboard_win::formats::CF_DIBV5) {

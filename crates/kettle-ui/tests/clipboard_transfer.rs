@@ -6,6 +6,7 @@ pub use arboard::{Clear, Get, Set};
 mod common;
 pub use common::Error;
 
+#[expect(unexpected_cfgs, reason = "image-data is an arboard feature")]
 #[rustfmt::skip]
 #[path = "../../../vendor/arboard-3.6.1/src/platform/x11_incr.rs"]
 mod x11_incr;

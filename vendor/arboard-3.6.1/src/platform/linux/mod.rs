@@ -9,9 +9,9 @@ use std::{
 use log::{trace, warn};
 use percent_encoding::{percent_encode, AsciiSet, CONTROLS};
 
-#[cfg(feature = "image-data")]
-use crate::ImageData;
 use crate::{common::private, Error, FileUriList};
+#[cfg(feature = "image-data")]
+use crate::{platform::pasted_image::decode_pasted_png, ImageData};
 
 // Magic strings used in `Set::exclude_from_history()` on linux
 const KDE_EXCLUSION_MIME: &str = "x-kde-passwordManagerHint";
@@ -24,40 +24,6 @@ mod wayland;
 
 fn into_unknown<E: std::fmt::Display>(error: E) -> Error {
 	Error::Unknown { description: error.to_string() }
-}
-
-/// Decode a PNG another program put on the clipboard, for a paste.
-///
-/// The bytes are untrusted, so the decoder gets Kettle's pasted-image limits
-/// before it reads the header: 16,384 pixels a side and 256 MiB of
-/// allocation, which the decoded buffer is charged against before it exists.
-/// The RGBA8 copy the caller gets is held to the same 256 MiB.
-#[cfg(feature = "image-data")]
-fn decode_pasted_png(bytes: &[u8]) -> Result<image::RgbaImage, Error> {
-	use image::ImageDecoder as _;
-
-	const MAX_SIDE: u32 = 16_384;
-	const MAX_BYTES: u64 = 256 * 1024 * 1024;
-
-	let mut limits = image::Limits::default();
-	limits.max_image_width = Some(MAX_SIDE);
-	limits.max_image_height = Some(MAX_SIDE);
-	limits.max_alloc = Some(MAX_BYTES);
-	let refuse = |error: image::ImageError| match error {
-		image::ImageError::Limits(_) => Error::LimitExceeded,
-		_ => Error::ConversionFailure,
-	};
-
-	let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes));
-	reader.set_format(image::ImageFormat::Png);
-	reader.limits(limits.clone());
-	let decoder = reader.into_decoder().map_err(refuse)?;
-	let (width, height) = decoder.dimensions();
-	if u64::from(width) * u64::from(height) * 4 > MAX_BYTES {
-		return Err(Error::LimitExceeded);
-	}
-	limits.reserve(decoder.total_bytes()).map_err(refuse)?;
-	image::DynamicImage::from_decoder(decoder).map(|image| image.into_rgba8()).map_err(refuse)
 }
 
 #[cfg(feature = "image-data")]
@@ -491,7 +457,6 @@ impl ClearExtLinux for crate::Clear<'_> {
 #[cfg(all(test, feature = "image-data"))]
 mod pasted_png_tests {
 	use super::*;
-	use crate::common::png_with_header;
 
 	#[test]
 	fn a_pasted_png_decodes_to_its_pixels() {
@@ -499,39 +464,8 @@ mod pasted_png_tests {
 		let png =
 			encode_as_png(&ImageData { width: 2, height: 1, bytes: pixels[..].into() }).unwrap();
 		let image = decode_pasted_png(&png).unwrap();
-		assert_eq!(image.dimensions(), (2, 1));
-		assert_eq!(image.into_raw(), pixels);
-		assert!(matches!(decode_pasted_png(b"not a png"), Err(Error::ConversionFailure)));
-	}
-
-	#[test]
-	fn a_pasted_png_is_refused_by_its_header_before_any_pixel_is_allocated() {
-		// A side over 16,384 px.
-		assert!(matches!(
-			decode_pasted_png(&png_with_header(20_000, 1, 8, 6)),
-			Err(Error::LimitExceeded)
-		));
-		assert!(matches!(
-			decode_pasted_png(&png_with_header(1, 16_385, 8, 6)),
-			Err(Error::LimitExceeded)
-		));
-		// 8000x8000 at 16 bits a channel is 512 MB decoded, over the 256 MiB
-		// the decoder may allocate, though its RGBA8 copy would fit.
-		assert!(matches!(
-			decode_pasted_png(&png_with_header(8000, 8000, 16, 6)),
-			Err(Error::LimitExceeded)
-		));
-		// 16,000x16,000 greyscale decodes into 256 MB and would then grow
-		// to 1 GB as RGBA8.
-		assert!(matches!(
-			decode_pasted_png(&png_with_header(16_000, 16_000, 8, 0)),
-			Err(Error::LimitExceeded)
-		));
-		// The same truncated stream within the limits is only a bad PNG.
-		assert!(matches!(
-			decode_pasted_png(&png_with_header(8, 8, 8, 6)),
-			Err(Error::ConversionFailure)
-		));
+		assert_eq!((image.width, image.height), (2, 1));
+		assert_eq!(image.bytes.as_ref(), pixels);
 	}
 
 	#[test]
