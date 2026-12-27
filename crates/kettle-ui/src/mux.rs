@@ -3012,6 +3012,7 @@ impl Mux {
                         .map(|p| p.term.argv.clone())
                         .unwrap_or_default(),
                     group: pane.and_then(|p| p.group_name.clone()),
+                    departed_window_group: None,
                     window_group: pane.and_then(|p| match p.group_origin {
                         GroupOrigin::Window(group) => Some(group),
                         _ => None,
@@ -3091,6 +3092,7 @@ impl Mux {
                 cwd,
                 cmd,
                 group,
+                departed_window_group,
                 window_group,
             } => {
                 let argv = if cmd.is_empty() {
@@ -3123,10 +3125,10 @@ impl Mux {
                 spawned.push(id);
                 if let Some(p) = self.panes.get_mut(&id) {
                     p.group_name = group.clone();
-                    if let Some(origin) = window_group
+                    if let Some(origin) = window_group.xor(*departed_window_group)
                         && group.as_ref() == Some(&origin.name())
                     {
-                        p.group_origin = GroupOrigin::Window(*origin);
+                        p.group_origin = GroupOrigin::Window(origin);
                     }
                     // Output saved as remote is remote output in this pane
                     // too, though the pane itself starts local.
@@ -4608,7 +4610,11 @@ impl Mux {
         self.forget_broadcast_origin_if(|name, origin| {
             dt.panes
                 .iter()
-                .any(|(_, p)| p.group_name.as_deref() == Some(name) && p.group_origin != origin)
+                .any(|(_, p)| p.group_name.as_deref() == Some(name))
+                && !dt
+                    .panes
+                    .iter()
+                    .any(|(_, p)| p.group_membership() == Some((name, origin)))
         });
         // Font zoom belongs to the destination window.
         dt.tab.scaled_zoom_owner = false;
@@ -6471,6 +6477,7 @@ mod node_tests {
             cwd: Some("/home/me/project".into()),
             cmd: vec![launcher.clone(), "-d".into(), "Ubuntu".into()],
             group: None,
+            departed_window_group: None,
             window_group: None,
         };
         let mut mux = Mux::new();
@@ -12698,6 +12705,7 @@ mod restore_content_tests {
                         cwd: None,
                         cmd: vec!["/bin/sh".into(), "-c".into(), "read wait".into()],
                         group: None,
+                        departed_window_group: None,
                         window_group: None,
                     },
                     focus: 0,
@@ -12783,6 +12791,7 @@ mod restore_content_tests {
                     cwd: None,
                     cmd: vec!["/bin/sh".into(), "-c".into(), script.into()],
                     group: None,
+                    departed_window_group: None,
                     window_group: None,
                 },
                 focus: 0,

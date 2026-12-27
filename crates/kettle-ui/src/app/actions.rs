@@ -67,6 +67,12 @@ pub(super) fn toggle_group(
         .collect();
     let (name, origin) = if let Some((name, origin)) = cached
         && (!reserved.contains(&name)
+            // Older layouts only marked the window. Clearing an intact group
+            // doesn't require granting ownership to any pane by name.
+            || (!tab_scope
+                && ws.mux.panes.values().all(|p| {
+                    p.group_membership() == Some((&name, GroupOrigin::Manual))
+                }))
             || pane_ids.iter().any(|id| {
                 ws.mux.panes.get(id).and_then(Pane::group_membership) == Some((&name, origin))
             })) {

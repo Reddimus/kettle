@@ -638,6 +638,15 @@ fn regrouping_a_split_tab_resumes_its_retained_broadcast() {
     assert!(other.mux.foreign_target_ids(scope).is_empty());
     super::toggle_group(&mut other, &windows, true);
     assert_eq!(other.mux.foreign_target_ids(scope).len(), 2);
+
+    let name = other.mux.focused().unwrap().group_name.clone().unwrap();
+    name_focused_group(&mut other.mux, &name);
+    let mut ws = windows.into_values().next().unwrap();
+    ws.mux.dock_tab(other.mux.detach_tab(1).unwrap(), 1);
+    super::toggle_group(&mut ws, &Default::default(), true);
+    assert_eq!(ws.mux.broadcast_target_ids().len(), 1);
+    super::toggle_group(&mut ws, &Default::default(), true);
+    assert_eq!(ws.mux.broadcast_target_ids().len(), 2);
 }
 
 #[test]
@@ -681,6 +690,21 @@ fn a_manual_group_cannot_revive_a_cached_broadcast_name() {
         assert!(ws.mux.focus_pane(sibling));
         super::toggle_group(&mut ws, &windows, tab_scope);
         assert_ne!(ws.mux.panes[&sibling].group_name.as_ref().unwrap(), &name);
+    }
+}
+
+#[test]
+fn a_restored_window_can_clear_its_group_without_leaf_owners() {
+    let tab = r#"{"root":{"Leaf":{"cwd":null,"group":"Window group 3"}}}"#;
+    for owner in ["3", r#"{"number":3,"owner":1}"#] {
+        let saved = format!(
+            r#"{{"tabs":[],"active":0,"windows":[{{"tabs":[{tab},{tab}],"generated_window_group":{owner}}}]}}"#
+        );
+        let session: crate::session::Session = serde_json::from_str(&saved).unwrap();
+        let window = session.validated_restore_windows().unwrap()[0];
+        let mut ws = WindowState::new(1, restore_group_window(window));
+        super::toggle_group(&mut ws, &Default::default(), false);
+        assert!(ws.mux.panes.values().all(|p| p.group_name.is_none()));
     }
 }
 

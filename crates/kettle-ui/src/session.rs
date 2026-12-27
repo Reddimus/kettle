@@ -48,11 +48,11 @@ pub enum SNode {
         /// by `Mux::snap`, consumed by `Mux::build_node`.
         #[serde(default)]
         group: Option<String>,
-        #[serde(
-            default,
-            alias = "departed_window_group",
-            skip_serializing_if = "Option::is_none"
-        )]
+        // The output sidecar binds to the serialized field name, so a read
+        // alias would discard saved rows when the layout is hashed again.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        departed_window_group: Option<WindowGroup>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         window_group: Option<WindowGroup>,
     },
     Split {
@@ -1819,12 +1819,7 @@ mod tests {
         let dir = private_tempdir();
         let path = dir.path().join("session.json");
         let tab = STab {
-            root: SNode::Leaf {
-                cwd: None,
-                cmd: vec![],
-                group: None,
-                window_group: None,
-            },
+            root: leaf_node(),
             focus: 0,
             title_override: Some("x".repeat(9 * 1024 * 1024)),
             zoomed: false,
@@ -1892,6 +1887,7 @@ mod tests {
             cwd: None,
             cmd: Vec::new(),
             group: None,
+            departed_window_group: None,
             window_group: None,
         }
     }
@@ -1924,22 +1920,16 @@ mod tests {
     /// tree.
     #[test]
     fn snode_leaf_count_walks_the_tree() {
-        let leaf = || SNode::Leaf {
-            cwd: None,
-            cmd: vec![],
-            group: None,
-            window_group: None,
-        };
-        assert_eq!(leaf().leaf_count(), 1);
+        assert_eq!(leaf_node().leaf_count(), 1);
         let tree = SNode::Split {
             vertical: false,
             ratio: 0.5,
-            a: Box::new(leaf()),
+            a: Box::new(leaf_node()),
             b: Box::new(SNode::Split {
                 vertical: true,
                 ratio: 0.5,
-                a: Box::new(leaf()),
-                b: Box::new(leaf()),
+                a: Box::new(leaf_node()),
+                b: Box::new(leaf_node()),
             }),
         };
         assert_eq!(tree.leaf_count(), 3);
@@ -1947,21 +1937,15 @@ mod tests {
 
     #[test]
     fn saved_leaf_rects_match_mux_rounding_and_dfs_spawn_order() {
-        let leaf = || SNode::Leaf {
-            cwd: None,
-            cmd: Vec::new(),
-            group: None,
-            window_group: None,
-        };
         let tree = SNode::Split {
             vertical: false,
             ratio: 0.5,
-            a: Box::new(leaf()),
+            a: Box::new(leaf_node()),
             b: Box::new(SNode::Split {
                 vertical: true,
                 ratio: 0.4,
-                a: Box::new(leaf()),
-                b: Box::new(leaf()),
+                a: Box::new(leaf_node()),
+                b: Box::new(leaf_node()),
             }),
         };
 
@@ -2256,6 +2240,7 @@ mod tests {
                     cwd: Some("/tmp".into()),
                     cmd: vec!["bash".into()],
                     group: None,
+                    departed_window_group: None,
                     window_group: None,
                 },
                 focus: 0,
@@ -2298,20 +2283,8 @@ mod tests {
         let s1 = Session::default();
         save_to_path(&s1, &path).expect("first save");
         let s2 = Session {
-            tabs: vec![STab {
-                root: SNode::Leaf {
-                    cwd: None,
-                    cmd: vec![],
-                    group: None,
-                    window_group: None,
-                },
-                focus: 0,
-                title_override: None,
-                zoomed: false,
-            }],
-            active: 0,
-            theme: None,
-            windows: vec![],
+            tabs: vec![tab_with_leaves(1)],
+            ..Session::default()
         };
         save_to_path(&s2, &path).expect("second save");
         let loaded = load_from_path(&path).expect("load");
@@ -2523,12 +2496,14 @@ mod tests {
                         cwd: Some("/tmp".into()),
                         cmd: vec![],
                         group: None,
+                        departed_window_group: None,
                         window_group: None,
                     }),
                     b: Box::new(SNode::Leaf {
                         cwd: None,
                         cmd: vec!["ssh".into(), "-t".into(), "me@host".into()],
                         group: None,
+                        departed_window_group: None,
                         window_group: None,
                     }),
                 },
@@ -2569,25 +2544,14 @@ mod tests {
     fn session_v2_windows_round_trip_with_geometry() {
         // Windows with geometry survive a JSON round-trip, and
         // windows_normalized returns them in order.
-        let leaf = || STab {
-            root: SNode::Leaf {
-                cwd: None,
-                cmd: vec![],
-                group: None,
-                window_group: None,
-            },
-            focus: 0,
-            title_override: None,
-            zoomed: false,
-        };
         let s = Session {
             // Dual-write mirror of window 1 (what save_session produces).
-            tabs: vec![leaf()],
+            tabs: vec![tab_with_leaves(1)],
             active: 0,
             theme: None,
             windows: vec![
                 SWindow {
-                    tabs: vec![leaf()],
+                    tabs: vec![tab_with_leaves(1)],
                     generated_window_group: None,
                     active: 0,
                     geometry: Some(SGeometry {
@@ -2598,7 +2562,7 @@ mod tests {
                     }),
                 },
                 SWindow {
-                    tabs: vec![leaf(), leaf()],
+                    tabs: vec![tab_with_leaves(1), tab_with_leaves(1)],
                     generated_window_group: None,
                     active: 1,
                     geometry: None,
@@ -2939,18 +2903,8 @@ mod tests {
                 root: SNode::Split {
                     vertical: true,
                     ratio: 0.6,
-                    a: Box::new(SNode::Leaf {
-                        cwd: None,
-                        cmd: vec![],
-                        group: None,
-                        window_group: None,
-                    }),
-                    b: Box::new(SNode::Leaf {
-                        cwd: None,
-                        cmd: vec![],
-                        group: None,
-                        window_group: None,
-                    }),
+                    a: Box::new(leaf_node()),
+                    b: Box::new(leaf_node()),
                 },
                 focus: 1,
                 title_override: None,
@@ -2985,15 +2939,11 @@ mod tests {
                         cwd: Some("/home/me".into()),
                         cmd: vec![],
                         group: Some("fleet".into()),
+                        departed_window_group: None,
                         window_group: None,
                     }),
                     // Second leaf is ungrouped (None must round-trip too).
-                    b: Box::new(SNode::Leaf {
-                        cwd: None,
-                        cmd: vec![],
-                        group: None,
-                        window_group: None,
-                    }),
+                    b: Box::new(leaf_node()),
                 },
                 focus: 0,
                 title_override: Some("deploys".into()),
