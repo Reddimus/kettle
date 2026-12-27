@@ -748,20 +748,21 @@ fn create_private_dirs_macos<'a>(
     directory: &Path,
     missing: &[&'a Path],
 ) -> io::Result<Vec<&'a Path>> {
-    use std::os::unix::fs::DirBuilderExt as _;
-
-    if missing.is_empty() {
-        if !directory.as_os_str().is_empty() && !directory.is_dir() {
-            std::fs::DirBuilder::new().mode(0o700).create(directory)?;
-        }
-        return Ok(Vec::new());
-    }
+    use std::os::unix::fs::OpenOptionsExt as _;
 
     let mut created = Vec::new();
     for &path in missing.iter().rev() {
         if create_one_private_dir_macos(path)? {
             created.push(path);
         }
+    }
+    // A failed create can leave an inaccessible directory. Check that an
+    // existing leaf is searchable without changing a caller-owned directory.
+    if !directory.as_os_str().is_empty() && created.last().copied() != Some(directory) {
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_SEARCH)
+            .open(directory)?;
     }
     Ok(created)
 }
@@ -7667,6 +7668,7 @@ mod tests {
 
         let inaccessible = parent.join("inaccessible");
         let result = create(&inaccessible, 0o700);
+        let retry = create_private_dirs(&inaccessible);
         let mode = inaccessible.metadata().unwrap().permissions().mode() & 0o777;
         std::fs::remove_dir(&inaccessible).unwrap();
         assert_eq!(
@@ -7674,6 +7676,7 @@ mod tests {
             "an unopened directory must not be chmodded by name"
         );
         assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(retry.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
     }
 
     #[cfg(target_os = "macos")]
