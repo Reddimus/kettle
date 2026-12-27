@@ -260,8 +260,6 @@ mod private_dir_chain_umask_tests {
     use std::os::unix::fs::PermissionsExt as _;
     use std::path::{Path, PathBuf};
 
-    const CHILD_ENV: &str = "KETTLE_CTL_PERMISSIVE_UMASK_CHILD";
-
     fn mode_of(path: &Path) -> u32 {
         std::fs::symlink_metadata(path)
             .unwrap_or_else(|error| panic!("stat {}: {error}", path.display()))
@@ -300,19 +298,11 @@ mod private_dir_chain_umask_tests {
     }
 
     fn in_child(name: &str, body: impl FnOnce()) {
-        if std::env::var_os(CHILD_ENV).is_none() {
-            let status = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", name, "--nocapture"])
-                .env(CHILD_ENV, "1")
-                .status()
-                .expect("re-exec the test binary");
-            assert!(status.success(), "permissive-umask child failed: {status}");
-            return;
-        }
-        // SAFETY: only the isolated child reaches here, before it starts any
-        // application threads.
-        unsafe { libc::umask(0o002) };
-        body();
+        kettle_test_support::run_alone_in_child(name, || {
+            // SAFETY: the process-wide umask changes only in this isolated child.
+            unsafe { libc::umask(0o002) };
+            body();
+        });
     }
 
     #[test]
