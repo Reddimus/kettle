@@ -472,7 +472,8 @@ fn dx12_rebuild_retains_window_state_until_a_retry_succeeds() {
         completion: Some(completion),
         cancellation: None,
         recovery_wake: None,
-    }).unwrap();
+    })
+    .unwrap();
     let cfg = kettle_config::Config::default();
     let failed = super::rebuild_window_gpu_renderer(&mut ws, &cfg, true, || {
         anyhow::bail!("configuration failed")
@@ -481,10 +482,18 @@ fn dx12_rebuild_retains_window_state_until_a_retry_succeeds() {
     assert!(ws.renderer.is_none() && ws.renderer_recovery.is_some());
     let mut replacement = super::rebuild_window_gpu_renderer(&mut ws, &cfg, true, || {
         kettle_render::Renderer::new_cpu_offscreen(64, 32, 1.0, &cfg, None)
-    }).unwrap();
+    })
+    .unwrap();
     assert_eq!(replacement.font_size(), 23.0);
     let queued = replacement.take_pending_screenshot().unwrap();
-    queued.completion.unwrap().send(Ok(queued.out_path)).unwrap();
-    assert_eq!(reply.try_recv().unwrap().unwrap(), std::path::Path::new("queued.png"));
+    queued
+        .completion
+        .unwrap()
+        .send(Ok(queued.out_path))
+        .unwrap();
+    assert_eq!(
+        reply.try_recv().unwrap().unwrap(),
+        std::path::Path::new("queued.png")
+    );
     assert!(ws.renderer_recovery.is_none());
 }
