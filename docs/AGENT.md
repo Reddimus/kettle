@@ -166,8 +166,7 @@ The child runs under ConPTY, which differs from a Unix PTY:
 
 The control server lets another process inspect and drive a *running* Kettle.
 It is **off by default**. Turn it on for one launch with `kettle --agent-server
-full`, or set `agent-server = full` in the [config file](CONFIG.md). Modes: `off` (no server), `read-only` (read the screen, list panes, subscribe)
-and `full` (also send input and run commands). Read the
+full`, or set `agent-server = full` in the [config file](CONFIG.md). Read the
 [threat model](#security--threat-model) before turning it on.
 
 ### Control and display policy

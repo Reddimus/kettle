@@ -29,8 +29,9 @@ backtraces. These workflow overrides apply to the dev and test profiles.
 The `build` matrix runs formatting, locked workspace build, warnings-denied
 Clippy, and tests. It adds the media stub-worker and panic-fault feature legs.
 It validates Justfile parsing and current-platform recipe visibility.
-It runs portable-pty tests/Clippy on each native OS, shell snippets in installed
-native interpreters, and the live-helper and Wayland-trace self-tests.
+Each OS tests and lints the [clipboard and PTY patches](coverage.md#vendor-coverage).
+It also runs shell snippets in installed native interpreters and the live-helper
+and Wayland-trace self-tests.
 
 The `build` job allows 75 minutes on Linux, 60 minutes on Windows, and 90 minutes
 on macOS.
@@ -41,7 +42,7 @@ release build. All mandatory PTY, JSON and MCP probes remain enabled.
 
 Linux adds these checks inside `build`:
 
-- Direct vendor parser tests/Clippy and the clipboard URI patch.
+- Vendored parser tests and Clippy, plus live X11 clipboard tests under Xvfb.
 - Tracked-file audit, required Mermaid rendering, and generated icons.
 - Package templates, update-manifest, draft-asset, release-script, package/media
   installation, and online-installer fixtures.
