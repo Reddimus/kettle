@@ -80,7 +80,7 @@ fi
 # to restore these files if any command fails before the release commit lands.
 RESTORE_FILES=(
     Cargo.toml Cargo.lock CHANGELOG.md flake.nix
-    docs/INSTALL.md docs/VERSION-HISTORY.md fuzz/Cargo.lock
+    docs/INSTALL.md docs/VERSION-HISTORY.md fuzz/Cargo.lock scripts/install-online.sh
 )
 MUTATIONS_STARTED=0
 cleanup_release_attempt() {
@@ -224,6 +224,10 @@ if [ -f flake.nix ]; then
         "          version = \"${VERSION}\";"
 fi
 
+replace_exact_line scripts/install-online.sh \
+    "INSTALLER_VERSION=\"v${PREV}\"" \
+    "INSTALLER_VERSION=\"v${VERSION}\""
+
 # Keep only the live install examples in lockstep. README.md and the other
 # versioned references in these documents are historical records, so every
 # replacement is a complete, unique line keyed to the previous workspace
@@ -312,7 +316,7 @@ fi
 # Commit. Add flake.nix only when it exists, matching the conditional bump
 # above. `git add` of a missing path exits 128, which aborts the release under
 # `set -e`.
-ADD_FILES=(Cargo.toml Cargo.lock CHANGELOG.md)
+ADD_FILES=(Cargo.toml Cargo.lock CHANGELOG.md scripts/install-online.sh)
 if [ -f flake.nix ]; then
     ADD_FILES+=(flake.nix)
 fi

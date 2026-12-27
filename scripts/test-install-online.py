@@ -20,6 +20,7 @@ import tarfile
 import tempfile
 import threading
 import time
+import tomllib
 import unittest
 from urllib.parse import urlsplit
 
@@ -841,7 +842,7 @@ fi
         pinned = self._run(archive, version=tag, signed=True)
         self.assertEqual(pinned.returncode, 0, pinned.stderr)
 
-    def test_latest_rejects_invalid_dates_and_warns_on_old_manifests(self):
+    def test_latest_rejects_invalid_dates_and_stale_prior_releases(self):
         archive = self._archive(include_manifest=True)
         now = datetime.now(timezone.utc)
         tag = "v2.36.0"
@@ -852,13 +853,16 @@ fi
             with self.subTest(timestamp=timestamp):
                 result = self._run(archive, version="latest", signed=True, published_at=timestamp,
                                    extra_environment={"FIXTURE_LATEST_TAG": tag})
-                if timestamp in (stale, fresh):
+                if timestamp == fresh:
                     self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertEqual("older than 90 days" in result.stderr, timestamp == stale)
                 else:
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn("published_at", result.stderr)
                     self.assertFalse((self.root / "prefix").exists())
+        workspace = tomllib.loads((ROOT / "Cargo.toml").read_text())["workspace"]
+        current = self._run(archive, version=None, signed=True, published_at=stale,
+                            extra_environment={"FIXTURE_LATEST_TAG": "v" + workspace["package"]["version"]})
+        self.assertEqual(current.returncode, 0, current.stderr)
         pinned = self._run(archive, version=tag, signed=True, published_at=stale)
         self.assertEqual(pinned.returncode, 0, pinned.stderr)
         self.assertNotIn("older than 90 days", pinned.stderr)

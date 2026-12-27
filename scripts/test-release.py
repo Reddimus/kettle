@@ -82,6 +82,7 @@ def release_fixture(
         scripts.mkdir()
         copied_release = scripts / "release.sh"
         shutil.copy2(RELEASE_SCRIPT, copied_release)
+        write(scripts / "install-online.sh", 'INSTALLER_VERSION="v3.3.0"\n')
 
         write(
             root / "Cargo.toml",
@@ -250,6 +251,7 @@ class ReleaseScriptTests(unittest.TestCase):
                 manifest,
             )
             self.assertNotIn('version = "3.3.0"', manifest)
+            self.assertEqual((root / "scripts/install-online.sh").read_text(), 'INSTALLER_VERSION="v4.0.0"\n')
             self.assertIn("KETTLE_VERSION=v4.0.0", install)
             self.assertIn("current latest: v4.0.0", install)
             self.assertEqual(install.count("releases/download/v4.0.0/"), 2)

@@ -38,8 +38,13 @@ curl -fsSL https://raw.githubusercontent.com/Reddimus/kettle/main/scripts/instal
 ```
 
 You can combine `KETTLE_PREFIX` and `KETTLE_VERSION`. The installer verifies
-current releases against the signed manifest before extraction. It refuses
-unsafe paths, changed managed files and package-manager collisions. On Linux
+current releases against the signed manifest before extraction. For `latest`,
+it rejects invalid timestamps and dates over 24 hours ahead. A manifest older
+than 90 days must match the installer's own release. To install a different
+older version, verify its tag and pin it explicitly.
+
+The installer refuses unsafe paths, changed managed files and package-manager
+collisions. On Linux
 distributions with a default `umask 002` (such as Ubuntu or Fedora), existing
 group-writable destination directories under `~/.local` (for example
 `~/.local/bin` at mode `0775`) are refused before downloading with the exact
