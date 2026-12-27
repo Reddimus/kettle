@@ -1552,7 +1552,9 @@ def check_fish_bindings(executable: str) -> None:
         )
         session_before_clear = managed_prompt()
         os.write(master, b"\x0c")
-        after_clear = drain_until(rb"\x1b\[2J", 0.5)
+        after_clear = drain_until(rb"\x1b\[2J")
+        if b"\x1b[2J" not in after_clear:
+            raise RuntimeError(f"Fish Ctrl-L did not clear the screen: {after_clear[-512:]!r}")
         os.write(master, b"git ch\t")
         after_tab, initial_elapsed = drain_until_completion(5.0)
         # The private OSC is emitted before Fish has finished its complete key
