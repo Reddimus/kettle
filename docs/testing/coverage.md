@@ -117,8 +117,8 @@ Use the recipes below rather than assuming `cargo test --workspace` covers them.
 
 [vendor/README.md](../../vendor/README.md) describes the retained patches.
 `just vendor-check` combines `vendor-parser-check`, `vendor-pty-check`, and
-`vendor-clipboard-check`. CI runs the parser patches on Linux and
-portable-pty on all three native hosts. Only Windows executes the
+`vendor-clipboard-check`. CI runs the parser patches on Linux and the
+clipboard and PTY patches on all three native hosts. Only Windows executes the
 ConPTY-specific code and only Unix the descriptor and process-group paths, so
 a local vendor pass covers only the current platform.
 
@@ -175,9 +175,10 @@ other Unix refuses to spawn. No gate builds that refusal test
 (`spawning_is_refused_without_a_complete_descriptor_sweep`); to run it on
 Linux, change the Linux `cfg` in its file so Linux takes the generic path.
 
-The clipboard gate runs display-free Linux URI-list tests, then the X11 INCR
-paste tests under `xvfb-run` when xvfb-run and xclip are installed. Other
-hosts check formatting for that patch. The Kettle side is in
+The clipboard gate checks formatting, runs the
+[platform tests](../../vendor/README.md#arboard-361) and runs Clippy.
+Linux also runs X11 INCR tests when `xvfb-run` and `xclip` are installed.
+The Kettle side is in
 [Clipboard and paste](regressions.md#clipboard-and-paste).
 
 `cosmic-text` stays outside the vendor validation workspace.

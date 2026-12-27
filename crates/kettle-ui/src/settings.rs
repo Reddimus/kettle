@@ -2445,6 +2445,9 @@ pub fn number_matches_persisted(cfg: &Config, field: &Field, new_val: &str) -> b
     let FieldKind::Number { suffix, .. } = field.kind else {
         return false;
     };
+    if field.key == "scrollback-bytes" && new_val == "0MB" {
+        return cfg.scrollback_bytes == 0;
+    }
     write_number(field.key, read_number(cfg, field.key), suffix) == new_val
         && (field.key != "window-padding-x"
             || (cfg.padding_x - cfg.padding_y).abs() <= f32::EPSILON)
@@ -4410,6 +4413,13 @@ mod tests {
         );
         assert_eq!(next_value(&cfg, &bytes, -1), "3990MB");
         assert_eq!(next_value(&cfg, &bytes, 1), "4010MB");
+        cfg.scrollback_bytes = kettle_config::MAX_SCROLLBACK_BYTES;
+        assert!(number_step_at_bound(&cfg, &bytes).1);
+        cfg.scrollback_bytes = 500_000;
+        assert!(!number_step_at_bound(&cfg, &bytes).0);
+        assert_eq!(next_value(&cfg, &bytes, -1), "0MB");
+        cfg.scrollback_bytes = 0;
+        assert!(number_step_at_bound(&cfg, &bytes).0);
 
         cfg.update_check_interval_hours = 8_760;
         let updates = number(

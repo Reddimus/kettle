@@ -23,18 +23,12 @@ def main():
         "--locked", "--manifest-path", "vendor/Cargo.toml",
         "--target-dir", "target/vendor-check", "-p", "arboard",
     ]
-    if platform.system() != "Linux":
-        print("SKIP: live X11 clipboard tests require Linux")
-        if platform.system() == "Darwin":
-            run("test", *common, "--lib", "file_uri_list::tests::")
-            run("test", *common, "--lib", "platform::osx::tests::")
-        run("clippy", *common, "--all-targets", "--", "-D", "warnings")
-        return
-    run("test", *common, "--lib", "platform::linux::")
-    run("test", *common, "--lib", "file_uri_list::tests::")
+    run("test", *common, "--lib", "--", "platform::", "file_uri_list::tests::")
     # The X11 tests take the clipboard, so they run only on a private X
     # server; on a desktop the run above skips it.
-    if shutil.which("xvfb-run") and shutil.which("xclip"):
+    if platform.system() != "Linux":
+        print("SKIP: live X11 clipboard tests require Linux")
+    elif shutil.which("xvfb-run") and shutil.which("xclip"):
         subprocess.run(
             ["xvfb-run", "-a", "env", "KETTLE_X11_CLIPBOARD_TEST=1", "cargo", "test", *common,
              "--lib", "platform::linux::x11::incr_tests", "--", "--nocapture"],

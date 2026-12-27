@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 from io import BytesIO
 import hashlib
 import gzip
@@ -11,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 import signal
 import ssl
@@ -133,6 +135,7 @@ class OnlineInstallerTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temporary = tempfile.TemporaryDirectory()
         self.root = Path(self.temporary.name)
+        self.installer = INSTALLER
         self.fake_bin = self.root / "bin"
         self.fake_bin.mkdir()
         self.curl_log = self.root / "curl.log"
@@ -704,12 +707,13 @@ fi
         if signed:
             self._write_fake_openssl(verification_succeeds=signature_verifies)
             archive_size = archive.stat().st_size
+            tag = (extra_environment or {}).get("FIXTURE_LATEST_TAG", version)
             document = {
                 "schema": 1,
                 "product": "kettle",
                 "channel": "stable",
-                "version": version[1:],
-                "tag": version,
+                "version": tag[1:],
+                "tag": tag,
                 "published_at": published_at,
                 "assets": [
                     {
@@ -765,7 +769,7 @@ fi
                 encoding="ascii",
                 newline="\n",
             )
-        command = ["sh", str(INSTALLER)]
+        command = ["sh", str(self.installer)]
         process = subprocess.Popen(
             command,
             cwd=ROOT,
@@ -827,6 +831,62 @@ fi
         self.assertIn("predates signed manifests", result.stderr)
         self.assertEqual(len(self.curl_log.read_text(encoding="ascii").splitlines()), 1)
         self.assertFalse((self.root / "prefix").exists())
+
+    def test_latest_requires_a_package_manifest_even_with_a_valid_signature(self):
+        archive = self._archive()
+        tag = "v2.35.0"
+        result = self._run(archive, version=None, signed=True,
+                           extra_environment={"FIXTURE_LATEST_TAG": tag})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("predates package manifests", result.stderr)
+        self.assertEqual(len(self.curl_log.read_text().splitlines()), 1)
+        pinned = self._run(archive, version=tag, signed=True)
+        self.assertEqual(pinned.returncode, 0, pinned.stderr)
+
+    def test_latest_rejects_invalid_dates_and_stale_prior_releases(self):
+        archive = self._archive(include_manifest=True)
+        now = datetime.now(timezone.utc)
+        tag = "v2.36.0"
+        stale = (now - timedelta(days=91)).isoformat()
+        future = (now + timedelta(hours=25)).isoformat()
+        fresh = now.isoformat().replace("+00:00", "Z")
+        for timestamp in (future, "2026-02-30T00:00:00Z", "2026-01-01", stale, fresh):
+            with self.subTest(timestamp=timestamp):
+                result = self._run(archive, version="latest", signed=True, published_at=timestamp,
+                                   extra_environment={"FIXTURE_LATEST_TAG": tag})
+                if timestamp == fresh:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                else:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("published_at", result.stderr)
+                    self.assertFalse((self.root / "prefix").exists())
+        version, = re.findall(r'^version = "([0-9.]+)"$', (ROOT / "Cargo.toml").read_text(), re.MULTILINE)
+        current = self._run(archive, version=None, signed=True, published_at=stale,
+                            extra_environment={"FIXTURE_LATEST_TAG": "v" + version})
+        self.assertEqual(current.returncode, 0, current.stderr)
+        pinned = self._run(archive, version=tag, signed=True, published_at=stale)
+        self.assertEqual(pinned.returncode, 0, pinned.stderr)
+        self.assertNotIn("older than 90 days", pinned.stderr)
+
+    def test_latest_during_publication_accepts_only_the_just_replaced_release(self):
+        archive = self._archive(include_manifest=True)
+        now = datetime.now(timezone.utc)
+        stale = (now - timedelta(days=91)).isoformat()
+        self.installer = self.root / "installer.sh"
+        for age, tag, allowed in [(25, "v2.36.1", False), (1, "v2.36.0", False), (1, "v2.36.1", True)]:
+            with self.subTest(hours=age, tag=tag):
+                cut = int((now - timedelta(hours=age)).timestamp())
+                self.installer.write_text(re.sub(
+                    r'^PREVIOUS_RELEASE=.*$', f'PREVIOUS_RELEASE="v2.36.1@{cut}"',
+                    INSTALLER.read_text(), flags=re.MULTILINE,
+                ))
+                result = self._run(archive, version=None, signed=True, published_at=stale,
+                                   extra_environment={"FIXTURE_LATEST_TAG": tag})
+                if allowed:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                else:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("published_at", result.stderr)
 
     def test_a_named_old_release_may_still_take_the_legacy_path(self):
         """Naming an old version explicitly is a human decision, not the

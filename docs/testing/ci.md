@@ -19,7 +19,7 @@ backtraces. These workflow overrides apply to the dev and test profiles.
 
 | Job ID | Host | What it runs |
 | --- | --- | --- |
-| `fish-shell-integration` | Ubuntu 24.04 | Shell fixtures with Fish 3.7.x, 4.2.1, and 4.9.3; Apple payload fixture |
+| `fish-shell-integration` | Ubuntu 24.04 | Default shell fixtures with Fish 3.7.x, Fish-only checks on 4.2.1 and 4.9.3, and Apple payload tests |
 | `macos-26-release-icon` | macOS 26 | Release AppIcon compilation with Xcode 26.x and retained assets |
 | `build` | Ubuntu, macOS, Windows latest | Stable workspace and native checks described below |
 | `msrv` | Ubuntu latest | Locked workspace build and tests with Rust 1.95 |
@@ -29,8 +29,9 @@ backtraces. These workflow overrides apply to the dev and test profiles.
 The `build` matrix runs formatting, locked workspace build, warnings-denied
 Clippy, and tests. It adds the media stub-worker and panic-fault feature legs.
 It validates Justfile parsing and current-platform recipe visibility.
-It runs portable-pty tests/Clippy on each native OS, shell snippets in installed
-native interpreters, and the live-helper and Wayland-trace self-tests.
+Each OS tests and lints the [clipboard and PTY patches](coverage.md#vendor-coverage).
+It also runs shell snippets in installed native interpreters and the live-helper
+and Wayland-trace self-tests.
 
 The `build` job allows 75 minutes on Linux, 60 minutes on Windows, and 90 minutes
 on macOS.
@@ -41,7 +42,7 @@ release build. All mandatory PTY, JSON and MCP probes remain enabled.
 
 Linux adds these checks inside `build`:
 
-- Direct vendor parser tests/Clippy and the clipboard URI patch.
+- Vendored parser tests and Clippy, plus live X11 clipboard tests under Xvfb.
 - Tracked-file audit, required Mermaid rendering, and generated icons.
 - Package templates, update-manifest, draft-asset, release-script, package/media
   installation, and online-installer fixtures.
@@ -186,11 +187,12 @@ scripts/tests, or this workflow. It also runs daily at 06:00.
 The product command explicitly ignores `RUSTSEC-2026-0253` under the scope guard.
 It also ignores the maintenance-only notices `RUSTSEC-2026-0370`,
 `RUSTSEC-2026-0371` and `RUSTSEC-2026-0372` for the exact reviewed D-Bus graph.
-`scripts/check-dbus-scope.py` verifies exact package versions, registry sources
-and every reverse dependency across all targets before admitting these notices.
-Its regression suite covers graph drift, source changes and unexpected
-consumers. `--deny warnings` remains enabled; vulnerability notices and all
-other warnings still fail. The vendor and fuzz graphs inherit none of these exceptions.
+`scripts/check-dbus-scope.py` verifies exact package versions, registry
+sources, the [zbus 5 backport](../../vendor/README.md#zbus-5190) path and every
+reverse dependency across all targets. Linux tests check the backport because
+Cargo audit checks registry releases but skips local paths. All other
+advisories and warnings reported by `cargo audit --deny warnings` fail the
+job. The vendor and fuzz graphs inherit none of these exceptions.
 Read the Cargo audit configuration and guard before changing an exception.
 A changed or resolved dependency path must trigger reassessment and cleanup.
 

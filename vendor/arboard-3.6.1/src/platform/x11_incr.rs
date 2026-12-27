@@ -8,12 +8,14 @@ const DRAIN_CHUNKS_MAX: usize = 4096;
 /// Raw formats read by the default file/image paste branches, before decoding.
 #[derive(Clone, Copy)]
 pub(super) enum PasteFormat {
+	#[cfg(any(test, feature = "image-data"))]
 	Image,
 	Files,
 }
 
 /// Most encoded PNG bytes a paste reads. Kettle's Wayland route has the same
 /// cap. The decoded bitmap has its own limits (`decode_pasted_png`).
+#[cfg(any(test, feature = "image-data"))]
 pub(super) const PASTE_IMAGE_MAX_BYTES: usize = 64 * 1024 * 1024;
 
 pub(super) fn read_paste<T>(
@@ -22,6 +24,7 @@ pub(super) fn read_paste<T>(
 ) -> Result<T, Error> {
 	let max_bytes = match format {
 		// One sentinel byte past the cap: an image that reaches it is refused.
+		#[cfg(any(test, feature = "image-data"))]
 		PasteFormat::Image => PASTE_IMAGE_MAX_BYTES + 1,
 		PasteFormat::Files => crate::common::FILE_URI_LIST_MAX_BYTES + 1,
 	};

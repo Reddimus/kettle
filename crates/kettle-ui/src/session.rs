@@ -18,6 +18,23 @@ const MAX_RESTORE_SURFACE_DIMENSION: u32 = 8192;
 const MAX_RESTORE_SURFACE_PIXELS: u64 = 32 * 1024 * 1024;
 const MAX_SESSION_BYTES: u64 = 16 * 1024 * 1024;
 
+// A different window can reuse the number while this group is empty.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Hash)]
+#[serde(untagged)]
+pub(crate) enum WindowGroup {
+    Owned { number: u64, owner: u64 },
+    Number(u64),
+}
+
+impl WindowGroup {
+    pub fn name(self) -> String {
+        let number = match self {
+            Self::Owned { number, .. } | Self::Number(number) => number,
+        };
+        format!("Window group {number}")
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone)]
 pub enum SNode {
     Leaf {
@@ -31,6 +48,15 @@ pub enum SNode {
         /// by `Mux::snap`, consumed by `Mux::build_node`.
         #[serde(default)]
         group: Option<String>,
+        // The output sidecar binds to the serialized field name, so a read
+        // alias would discard saved rows when the layout is hashed again.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        departed_window_group: Option<WindowGroup>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        window_group: Option<WindowGroup>,
+        // Explicit names can look like shortcuts from an older session.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        manual_group: bool,
     },
     Split {
         /// `true` = stacked (horizontal divider); `false` = side-by-side.
@@ -41,7 +67,33 @@ pub enum SNode {
     },
 }
 
+pub(crate) fn has_only_legacy_groups(tabs: &[STab], allow_departed: bool) -> bool {
+    fn legacy(node: &SNode, allow_departed: bool) -> bool {
+        match node {
+            SNode::Leaf {
+                manual_group: false,
+                window_group: None,
+                departed_window_group,
+                group,
+                ..
+            } => departed_window_group
+                .is_none_or(|owner| allow_departed && group.as_ref() == Some(&owner.name())),
+            SNode::Split { a, b, .. } => legacy(a, allow_departed) && legacy(b, allow_departed),
+            _ => false,
+        }
+    }
+
+    tabs.iter().all(|tab| legacy(&tab.root, allow_departed))
+}
+
 impl SNode {
+    fn contains_group(&self, name: &str) -> bool {
+        match self {
+            Self::Leaf { group, .. } => group.as_deref() == Some(name),
+            Self::Split { a, b, .. } => a.contains_group(name) || b.contains_group(name),
+        }
+    }
+
     /// Number of leaf panes in this tree. Only tests call it; restore uses
     /// `bounded_leaf_count` to bound the PTY fan-out of a crafted-but-small
     /// `session.json`. serde_json's default 128-level recursion limit already
@@ -165,6 +217,9 @@ pub struct SGeometry {
 #[derive(Serialize, Deserialize, Clone)]
 pub struct SWindow {
     pub tabs: Vec<STab>,
+    // A pane can be named "Window group N" by hand.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generated_window_group: Option<WindowGroup>,
     #[serde(default)]
     pub active: usize,
     #[serde(default)]
@@ -197,6 +252,7 @@ pub struct Session {
 #[derive(Clone, Copy)]
 pub(crate) struct RestoreWindowRef<'a> {
     pub tabs: &'a [STab],
+    pub generated_window_group: Option<WindowGroup>,
     pub active: usize,
     pub geometry: Option<SGeometry>,
 }
@@ -492,21 +548,49 @@ impl Session {
                 &mut total_panes,
                 RestoreWindowRef {
                     tabs: &self.tabs,
+                    generated_window_group: None,
                     active: self.active,
                     geometry: None,
                 },
             )?;
         } else {
-            for window in &self.windows {
+            for (index, window) in self.windows.iter().enumerate() {
+                // Numeric snapshots can repeat a group number in windows with empty groups.
+                let generated_window_group = match window.generated_window_group {
+                    Some(WindowGroup::Number(number)) => Some(WindowGroup::Owned {
+                        number,
+                        owner: index as u64 + 1,
+                    }),
+                    group => group,
+                };
                 push(
                     &mut restore,
                     &mut total_panes,
                     RestoreWindowRef {
                         tabs: &window.tabs,
+                        generated_window_group,
                         active: window.active,
                         geometry: window.geometry,
                     },
                 )?;
+            }
+        }
+        // Only the old, name-only format used the restore order. A newer
+        // layout can store another window's owner alongside a manual name.
+        if restore.iter().all(|window| {
+            window.generated_window_group.is_none() && has_only_legacy_groups(window.tabs, false)
+        }) {
+            for (index, window) in restore.iter_mut().enumerate() {
+                let number = index as u64 + 1;
+                let group = WindowGroup::Owned {
+                    number,
+                    owner: number,
+                };
+                // Tabs and splits opened after the shortcut can be ungrouped.
+                let name = group.name();
+                if window.tabs.iter().any(|tab| tab.root.contains_group(&name)) {
+                    window.generated_window_group = Some(group);
+                }
             }
         }
         Ok(restore)
@@ -524,6 +608,7 @@ impl Session {
                 .into_iter()
                 .map(|window| SWindow {
                     tabs: window.tabs.to_vec(),
+                    generated_window_group: window.generated_window_group,
                     active: window.active,
                     geometry: window.geometry,
                 })
@@ -1781,11 +1866,7 @@ mod tests {
         let dir = private_tempdir();
         let path = dir.path().join("session.json");
         let tab = STab {
-            root: SNode::Leaf {
-                cwd: None,
-                cmd: vec![],
-                group: None,
-            },
+            root: leaf_node(),
             focus: 0,
             title_override: Some("x".repeat(9 * 1024 * 1024)),
             zoomed: false,
@@ -1800,6 +1881,7 @@ mod tests {
         let mut loaded = load_from_path(&path).expect("a valid compact legacy session");
         loaded.windows.push(SWindow {
             tabs: loaded.tabs.clone(),
+            generated_window_group: None,
             active: 0,
             geometry: None,
         });
@@ -1852,6 +1934,9 @@ mod tests {
             cwd: None,
             cmd: Vec::new(),
             group: None,
+            manual_group: false,
+            departed_window_group: None,
+            window_group: None,
         }
     }
 
@@ -1883,21 +1968,16 @@ mod tests {
     /// tree.
     #[test]
     fn snode_leaf_count_walks_the_tree() {
-        let leaf = || SNode::Leaf {
-            cwd: None,
-            cmd: vec![],
-            group: None,
-        };
-        assert_eq!(leaf().leaf_count(), 1);
+        assert_eq!(leaf_node().leaf_count(), 1);
         let tree = SNode::Split {
             vertical: false,
             ratio: 0.5,
-            a: Box::new(leaf()),
+            a: Box::new(leaf_node()),
             b: Box::new(SNode::Split {
                 vertical: true,
                 ratio: 0.5,
-                a: Box::new(leaf()),
-                b: Box::new(leaf()),
+                a: Box::new(leaf_node()),
+                b: Box::new(leaf_node()),
             }),
         };
         assert_eq!(tree.leaf_count(), 3);
@@ -1905,20 +1985,15 @@ mod tests {
 
     #[test]
     fn saved_leaf_rects_match_mux_rounding_and_dfs_spawn_order() {
-        let leaf = || SNode::Leaf {
-            cwd: None,
-            cmd: Vec::new(),
-            group: None,
-        };
         let tree = SNode::Split {
             vertical: false,
             ratio: 0.5,
-            a: Box::new(leaf()),
+            a: Box::new(leaf_node()),
             b: Box::new(SNode::Split {
                 vertical: true,
                 ratio: 0.4,
-                a: Box::new(leaf()),
-                b: Box::new(leaf()),
+                a: Box::new(leaf_node()),
+                b: Box::new(leaf_node()),
             }),
         };
 
@@ -2213,6 +2288,9 @@ mod tests {
                     cwd: Some("/tmp".into()),
                     cmd: vec!["bash".into()],
                     group: None,
+                    manual_group: false,
+                    departed_window_group: None,
+                    window_group: None,
                 },
                 focus: 0,
                 title_override: None,
@@ -2254,19 +2332,8 @@ mod tests {
         let s1 = Session::default();
         save_to_path(&s1, &path).expect("first save");
         let s2 = Session {
-            tabs: vec![STab {
-                root: SNode::Leaf {
-                    cwd: None,
-                    cmd: vec![],
-                    group: None,
-                },
-                focus: 0,
-                title_override: None,
-                zoomed: false,
-            }],
-            active: 0,
-            theme: None,
-            windows: vec![],
+            tabs: vec![tab_with_leaves(1)],
+            ..Session::default()
         };
         save_to_path(&s2, &path).expect("second save");
         let loaded = load_from_path(&path).expect("load");
@@ -2478,11 +2545,17 @@ mod tests {
                         cwd: Some("/tmp".into()),
                         cmd: vec![],
                         group: None,
+                        manual_group: false,
+                        departed_window_group: None,
+                        window_group: None,
                     }),
                     b: Box::new(SNode::Leaf {
                         cwd: None,
                         cmd: vec!["ssh".into(), "-t".into(), "me@host".into()],
                         group: None,
+                        manual_group: false,
+                        departed_window_group: None,
+                        window_group: None,
                     }),
                 },
                 focus: 1, // second leaf focused — round-trip should keep it
@@ -2522,24 +2595,15 @@ mod tests {
     fn session_v2_windows_round_trip_with_geometry() {
         // Windows with geometry survive a JSON round-trip, and
         // windows_normalized returns them in order.
-        let leaf = || STab {
-            root: SNode::Leaf {
-                cwd: None,
-                cmd: vec![],
-                group: None,
-            },
-            focus: 0,
-            title_override: None,
-            zoomed: false,
-        };
         let s = Session {
             // Dual-write mirror of window 1 (what save_session produces).
-            tabs: vec![leaf()],
+            tabs: vec![tab_with_leaves(1)],
             active: 0,
             theme: None,
             windows: vec![
                 SWindow {
-                    tabs: vec![leaf()],
+                    tabs: vec![tab_with_leaves(1)],
+                    generated_window_group: None,
                     active: 0,
                     geometry: Some(SGeometry {
                         x: 100,
@@ -2549,7 +2613,8 @@ mod tests {
                     }),
                 },
                 SWindow {
-                    tabs: vec![leaf(), leaf()],
+                    tabs: vec![tab_with_leaves(1), tab_with_leaves(1)],
+                    generated_window_group: None,
                     active: 1,
                     geometry: None,
                 },
@@ -2571,6 +2636,39 @@ mod tests {
         assert_eq!(wins[1].tabs.len(), 2);
         assert_eq!(wins[1].active, 1);
         assert!(!back.is_empty());
+    }
+
+    #[test]
+    fn an_unmarked_group_cannot_claim_another_windows_owner() {
+        use serde_json::json;
+        let tab = json!({"root":{"Leaf":{"cwd":null,"group":"Window group 1"}}});
+        let owner = json!({"number":1,"owner":1});
+        let mut moved = tab.clone();
+        moved["root"]["Leaf"]["departed_window_group"] = owner.clone();
+        for other in [
+            json!({"tabs":[tab],"generated_window_group":owner}),
+            json!({"tabs":[moved]}),
+        ] {
+            let session: Session = serde_json::from_value(json!({
+                "tabs":[], "active":0, "windows":[{"tabs":[tab]},other]
+            }))
+            .unwrap();
+            let windows = session.validated_restore_windows().unwrap();
+            assert!(windows[0].generated_window_group.is_none());
+        }
+    }
+
+    #[test]
+    fn restored_numeric_groups_have_distinct_owners() {
+        let window = r#"{"tabs":[{"root":{"Leaf":{"cwd":null}}}],"generated_window_group":3}"#;
+        let json = format!(r#"{{"tabs":[],"active":0,"windows":[{window},{window}]}}"#);
+        let session: Session = serde_json::from_str(&json).unwrap();
+        let windows = session.validated_restore_windows().unwrap();
+        let first = windows[0].generated_window_group.unwrap();
+        let second = windows[1].generated_window_group.unwrap();
+        assert_eq!(first.name(), "Window group 3");
+        assert_eq!(first.name(), second.name());
+        assert!(first != second);
     }
 
     #[test]
@@ -2602,6 +2700,7 @@ mod tests {
             windows: (0..=MAX_RESTORE_WINDOWS)
                 .map(|_| SWindow {
                     tabs: vec![tab_with_leaves(1)],
+                    generated_window_group: None,
                     active: 0,
                     geometry: None,
                 })
@@ -2622,6 +2721,7 @@ mod tests {
             windows: (0..MAX_RESTORE_WINDOWS)
                 .map(|_| SWindow {
                     tabs: vec![tab_with_leaves(MAX_RESTORE_PANES / MAX_RESTORE_WINDOWS)],
+                    generated_window_group: None,
                     active: 0,
                     geometry: None,
                 })
@@ -2645,6 +2745,7 @@ mod tests {
             windows: (0..MAX_RESTORE_WINDOWS)
                 .map(|_| SWindow {
                     tabs: vec![tab_with_leaves(MAX_RESTORE_PANES / MAX_RESTORE_WINDOWS)],
+                    generated_window_group: None,
                     active: 0,
                     geometry: None,
                 })
@@ -2660,6 +2761,7 @@ mod tests {
             windows: (0..=MAX_RESTORE_WINDOWS)
                 .map(|_| SWindow {
                     tabs: vec![tab_with_leaves(1)],
+                    generated_window_group: None,
                     active: 0,
                     geometry: None,
                 })
@@ -2674,6 +2776,7 @@ mod tests {
         let too_many_panes = Session {
             windows: vec![SWindow {
                 tabs: vec![tab_with_leaves(MAX_RESTORE_PANES + 1)],
+                generated_window_group: None,
                 active: 0,
                 geometry: None,
             }],
@@ -2696,6 +2799,7 @@ mod tests {
     fn restore_surface_preflight_enforces_aggregate_gpu_budget() {
         let window = |geometry| SWindow {
             tabs: vec![tab_with_leaves(1)],
+            generated_window_group: None,
             active: 0,
             geometry: Some(geometry),
         };
@@ -2744,6 +2848,7 @@ mod tests {
         let windows = vec![
             RestoreWindowRef {
                 tabs: &[],
+                generated_window_group: None,
                 active: 0,
                 geometry: None,
             };
@@ -2869,16 +2974,8 @@ mod tests {
                 root: SNode::Split {
                     vertical: true,
                     ratio: 0.6,
-                    a: Box::new(SNode::Leaf {
-                        cwd: None,
-                        cmd: vec![],
-                        group: None,
-                    }),
-                    b: Box::new(SNode::Leaf {
-                        cwd: None,
-                        cmd: vec![],
-                        group: None,
-                    }),
+                    a: Box::new(leaf_node()),
+                    b: Box::new(leaf_node()),
                 },
                 focus: 1,
                 title_override: None,
@@ -2913,13 +3010,12 @@ mod tests {
                         cwd: Some("/home/me".into()),
                         cmd: vec![],
                         group: Some("fleet".into()),
+                        manual_group: false,
+                        departed_window_group: None,
+                        window_group: None,
                     }),
                     // Second leaf is ungrouped (None must round-trip too).
-                    b: Box::new(SNode::Leaf {
-                        cwd: None,
-                        cmd: vec![],
-                        group: None,
-                    }),
+                    b: Box::new(leaf_node()),
                 },
                 focus: 0,
                 title_override: Some("deploys".into()),

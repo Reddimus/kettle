@@ -302,7 +302,7 @@ fn docking_retargets_pane_owned_focus_state() {
     let before = dock
         .find("let pre_focus = self.focus_key(target);")
         .unwrap();
-    let attach = dock.find("target.mux.attach_tab(").unwrap();
+    let attach = dock.find("target.mux.dock_tab(").unwrap();
     let notify = dock
         .find("self.note_focus_change(target, pre_focus);")
         .unwrap();

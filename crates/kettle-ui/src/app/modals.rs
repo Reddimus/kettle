@@ -59,6 +59,11 @@ impl BackgroundEdit {
         true
     }
 
+    pub(super) fn image_saved(ws: &mut WindowState) {
+        ws.settings_text_edit
+            .take_if(|edit| edit.key == "background-image");
+    }
+
     pub(super) fn cancel_path_check(&mut self, ws: &WindowState) {
         if ws
             .settings_text_edit
@@ -125,13 +130,15 @@ pub(super) enum NumberEditCommit {
 pub(super) fn classify_number_edit(
     cfg: &kettle_config::Config,
     field: &crate::settings::Field,
-    raw: &str,
+    edit: &crate::settings::SettingsTextEdit,
 ) -> Option<NumberEditCommit> {
     if !crate::settings::is_number(field) {
         return None;
     }
-    let text = raw.trim();
-    if crate::settings::number_edit_initial(cfg, field).as_deref() == Some(text) {
+    let text = edit.buf.text().trim();
+    if edit.buf.untouched_setting
+        || crate::settings::number_edit_initial(cfg, field).as_deref() == Some(text)
+    {
         return Some(NumberEditCommit::Unchanged);
     }
     Some(match crate::settings::parse_number_input(field, text) {
@@ -151,6 +158,7 @@ pub(super) fn begin_settings_number_edit(
     };
     let mut edit = begin_settings_text_edit(field.key, &initial)?;
     if initial_digit.is_none() {
+        edit.buf.untouched_setting = true;
         edit.buf.select_all();
     }
     Some(edit)
@@ -3227,7 +3235,7 @@ impl App {
         if crate::settings::field_disabled(&self.cfg, field.key) {
             return Some(NumberEditCommit::Unchanged);
         }
-        classify_number_edit(&self.cfg, field, edit.buf.text())
+        classify_number_edit(&self.cfg, field, edit)
     }
 
     fn finish_settings_number_edit(&self, ws: &mut WindowState) {
@@ -3473,7 +3481,7 @@ impl App {
             );
             return;
         }
-        ws.settings_text_edit = None;
+        BackgroundEdit::image_saved(ws);
         self.reload_config_and_background(ws);
     }
 
@@ -5407,40 +5415,6 @@ pub(super) fn text_field_press_rect(field: &kettle_render::TextFieldOverlay, cw:
     }
 }
 
-#[cfg(test)]
-mod text_field_press_tests {
-    use super::text_field_press_rect;
-
-    /// A picker's whole header places the caret; title edit and a Settings
-    /// value take a press only between their prefix and hint.
-    #[test]
-    fn a_press_reaches_a_picker_header_whole_and_a_field_between_its_labels() {
-        let mut field = kettle_render::TextFieldOverlay {
-            picker_header: false,
-            placeholder: String::new(),
-            text: "query".into(),
-            cursor_byte: 0,
-            selection: None,
-            horizontal_scroll: 0,
-            rect: (100.0, 20.0, 400.0, 24.0),
-            prefix: "Tab: ".into(),
-            hint: "Esc".into(),
-            accent_palette: 3,
-        };
-        assert_eq!(
-            text_field_press_rect(&field, 10.0),
-            kettle_render::text_field_rects(&field, 10.0)[1]
-        );
-        // The hint keeps a two-column gap at the field's right edge.
-        assert_eq!(
-            text_field_press_rect(&field, 10.0),
-            (150.0, 20.0, 300.0, 24.0)
-        );
-        field.picker_header = true;
-        assert_eq!(text_field_press_rect(&field, 10.0), field.rect);
-    }
-}
-
 pub(super) fn modal_editor(ws: &WindowState) -> Option<&crate::text_editor::TextEditor> {
     if ws.confirm_dialog.is_some() || ws.context_menu.is_some() {
         return None;
@@ -6259,5 +6233,39 @@ pub(super) fn settings_field_pointer_dir(
         None if crate::settings::opens_theme_picker(field) => Some(0),
         None if crate::settings::is_number(field) => Some(if dir > 0 { 0 } else { -1 }),
         None => Some(dir),
+    }
+}
+
+#[cfg(test)]
+mod text_field_press_tests {
+    use super::text_field_press_rect;
+
+    /// A picker's whole header places the caret; title edit and a Settings
+    /// value take a press only between their prefix and hint.
+    #[test]
+    fn a_press_reaches_a_picker_header_whole_and_a_field_between_its_labels() {
+        let mut field = kettle_render::TextFieldOverlay {
+            picker_header: false,
+            placeholder: String::new(),
+            text: "query".into(),
+            cursor_byte: 0,
+            selection: None,
+            horizontal_scroll: 0,
+            rect: (100.0, 20.0, 400.0, 24.0),
+            prefix: "Tab: ".into(),
+            hint: "Esc".into(),
+            accent_palette: 3,
+        };
+        assert_eq!(
+            text_field_press_rect(&field, 10.0),
+            kettle_render::text_field_rects(&field, 10.0)[1]
+        );
+        // The hint keeps a two-column gap at the field's right edge.
+        assert_eq!(
+            text_field_press_rect(&field, 10.0),
+            (150.0, 20.0, 300.0, 24.0)
+        );
+        field.picker_header = true;
+        assert_eq!(text_field_press_rect(&field, 10.0), field.rect);
     }
 }

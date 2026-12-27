@@ -199,15 +199,15 @@ fn xparse_color(color: &[u8]) -> Option<Rgb> {
 
 /// Parse colors in `rgb:r(rrr)/g(ggg)/b(bbb)` format.
 fn parse_rgb_color(color: &[u8]) -> Option<Rgb> {
-    let colors = str::from_utf8(color).ok()?.split('/').collect::<Vec<_>>();
-
-    if colors.len() != 3 {
+    let mut parts = str::from_utf8(color).ok()?.split('/');
+    let (r, g, b) = (parts.next()?, parts.next()?, parts.next()?);
+    if parts.next().is_some() {
         return None;
     }
 
     // Scale values instead of filling with `0`s.
     let scale = |input: &str| {
-        if input.len() > 4 {
+        if input.is_empty() || input.len() > 4 {
             None
         } else {
             let max = u32::pow(16, input.len() as u32) - 1;
@@ -216,11 +216,15 @@ fn parse_rgb_color(color: &[u8]) -> Option<Rgb> {
         }
     };
 
-    Some(Rgb { r: scale(colors[0])?, g: scale(colors[1])?, b: scale(colors[2])? })
+    Some(Rgb { r: scale(r)?, g: scale(g)?, b: scale(b)? })
 }
 
 /// Parse colors in `#r(rrr)g(ggg)b(bbb)` format.
 fn parse_legacy_color(color: &[u8]) -> Option<Rgb> {
+    if !matches!(color.len(), 3 | 6 | 9 | 12) {
+        return None;
+    }
+
     let item_len = color.len() / 3;
 
     // Truncate/Fill to two byte precision.
@@ -2993,14 +2997,23 @@ mod tests {
 
     #[test]
     fn parse_invalid_rgb_colors() {
+        assert_eq!(xparse_color(b"rgb://"), None);
         assert_eq!(xparse_color(b"rgb:0//"), None);
         assert_eq!(xparse_color(b"rgb://///"), None);
+        assert_eq!(xparse_color(b"rgb:12345/0/0"), None);
     }
 
     #[test]
     fn parse_invalid_legacy_rgb_colors() {
         assert_eq!(xparse_color(b"#"), None);
         assert_eq!(xparse_color(b"#f"), None);
+        assert_eq!(xparse_color(b"#1234"), None);
+        for len in [49, 51] {
+            let mut long = Vec::with_capacity(1 + len);
+            long.push(b'#');
+            long.resize(1 + len, b'0');
+            assert_eq!(xparse_color(&long), None, "len {len}");
+        }
     }
 
     #[test]

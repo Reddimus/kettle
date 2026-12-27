@@ -5,13 +5,13 @@ here only when a released dependency has a correctness defect on Kettle's
 supported path and no fixed upstream release is available.
 
 The patched packages remain outside the product workspace, but
-`vendor/Cargo.toml` groups them, except `cosmic-text` and `wgpu-hal` (see their sections),
+`vendor/Cargo.toml` groups them, except `cosmic-text`, `wgpu-hal` and `zbus`,
 into a validation-only workspace.
 `vendor/Cargo.lock` is committed so direct package tests never resolve a fresh
 dependency graph; package-local `Cargo.lock` files and `target/` directories
 remain generated noise and must not be committed. Run `just vendor-check`.
-CI tests parser patches on Linux, clipboard patches on Linux and macOS, and
-the PTY patch on Linux, macOS and Windows. The upstream desktop clipboard test
+CI tests parser patches on Linux and the clipboard and PTY patches on Linux,
+macOS and Windows. The upstream desktop clipboard test
 requires a clipboard manager to retain data after its owner exits; bare Xvfb
 does not supply one. Dependabot
 excludes this validation workspace and reads patched
@@ -847,7 +847,12 @@ replacement for Kettle's `set_ltr_override` and `fallback_coverage` changes.
   an ignored C0 byte in its parameters, and joins `;`-separated address chunks
   as bytes so any non-UTF-8 address takes the same refused-cell path instead of
   collapsing an invalid chunk to an empty string (`11cd928f9`). Other OSC
-  commands still receive the filtered bytes.
+  commands still receive the filtered bytes. `parse_legacy_color` rejects `#`
+  color strings whose hex digit count is not 3, 6, 9, or 12 before slicing and
+  shifting (preventing shift-overflow panics in debug/fuzz builds and
+  wrapped-shift misparses in release builds on long inputs), and
+  `parse_rgb_color` parses `split('/')` without collecting a `Vec` while
+  rejecting empty or over-4-digit components directly.
 - Upstream status, checked 2026-09-30: crates.io's newest `vte` is still
   0.15.0, published 2025-02-02. alacritty/vte's `master`, at `abeae765` from
   2026-02-28, has none of the changes above, the OSC log fix included.
@@ -985,6 +990,17 @@ the `Restore` and `Disable` variants, so it does not build against an upstream
   checked upstream): the waiter keeps completion and the registered waker
   under one lock, so a waker registered after completion is woken at once
   instead of never.
+  Windows `NonblockingPipeWriter::write` caps each `PIPE_NOWAIT` attempt at
+  4 KiB and halves the write length down to 1 byte on zero progress before
+  returning `WouldBlock`, so writes larger than the pipe buffer or remaining
+  partial quota still make progress. Unix `pre_exec` includes `SIGPIPE` in its
+  `SIG_DFL` reset list so child shells always inherit default `SIGPIPE` even
+  when the host ignores it.
+  On macOS, concurrent `openpty` calls can fail with either sign of
+  `ENXIO`. Retry only allocation before spawning a child. Normal builds
+  wait up to 15 ms across four retries. Mac test fixtures use eight retries
+  over 5.1 seconds to tolerate longer contention on shared runners.
+  Both 0.9.0 and upstream `5bd1a6af` (2026-12-23) return the first error.
 - Upstream status, checked 2026-09-30: crates.io's newest `portable-pty` is
   still 0.9.0, published 2025-02-11. WezTerm develops it in the `pty/`
   directory of wezterm/wezterm, whose `main` is at `cab25161` from 2026-09-29.
@@ -1043,8 +1059,8 @@ them.
   malformed or over the 1 MiB, 32-path, or 16 KiB-per-URI limit. CRLF line
   endings are removed before decoding, and encoded `%0D` stays in the name.
   The classifier uses the same `url` crate as the product.
-- Patch: the Linux and macOS image readers use the current `image::ImageReader`
-  name for the same type, avoiding deprecated aliases in warnings-denied builds.
+- Patch: the macOS image reader uses the current `image::ImageReader` name
+  for the same type, avoiding a deprecated alias in warnings-denied builds.
   macOS uses the current typed Core Graphics constructors and removes only
   redundant unsafe blocks; pixel layout and ownership remain unchanged.
 - Patch: read X11 INCR segments as any type, so each one is deleted and the
@@ -1071,11 +1087,19 @@ them.
 - Patch: rewrite the `wrap_html` header-length expression as the five field
   lengths plus four ten-digit offsets (the same value) so every `rustfmt`
   version agrees on its layout.
-- Patch: a pasted PNG is decoded under Kettle's pasted-image limits instead of
-  the `image` crate's defaults: 16,384 pixels a side and `max_alloc` of 256 MiB,
-  set before the decoder reads the header and charged for the decoded buffer
-  before it is allocated, with the RGBA8 copy held to the same 256 MiB. These
-  are Kettle's policy for an untrusted clipboard image, not an upstream defect.
+- Patch: Linux and Windows share a bounded PNG decoder. It sets limits before
+  reading the header. Windows DIBV5 uses the same checks before allocating
+  pixels. Images over 16,384 pixels a side or over 256 MiB in either the
+  decoded format or RGBA8 return `Error::LimitExceeded`.
+- Patch: for Windows DIBV5 bitfields, `image` 0.25.10 expects the extra 12 bytes
+  of RGB masks written by Snipping Tool. When the pixels follow the header
+  directly, present a V3 header with the same inline masks to avoid skipping
+  the first 12 pixel bytes.
+- Patch: on Windows, `add_cf_dibv5`, `add_png_file`, and `Set::file_list`
+  guard `GlobalAlloc` handles with an RAII `GlobalFree` guard disarmed only
+  after `SetClipboardData` succeeds, avoiding `HGLOBAL` leaks on `GlobalLock`
+  failure and replacing the erroneous `DeleteObject` calls on
+  `SetClipboardData` failure.
 - Patch (2026-11-20): `Clipboard::with_macos_pasteboard_name` opens a named
   macOS pasteboard instead of the general one. It is hidden from the docs and
   used only by tests: Kettle's native test of a late pasteboard owner, and the
@@ -1092,6 +1116,7 @@ them.
 - Validation: `just vendor-clipboard-check` formats and lints on the current OS.
   macOS round-trips native image pixels and text on a private named pasteboard
   without touching the clipboard.
+  Windows tests PNG and DIBV5 decoding and image limits in memory.
   Linux runs display-free URI and PNG limit tests, plus X11 local-file and
   INCR regressions against xclip under `xvfb-run`. PR CI installs both tools.
   Nautilus copy/paste remains a separate native GNOME check.
@@ -1118,3 +1143,21 @@ The examples, their manifest entries and the package lockfile are omitted.
 null before dereferencing it.
 The product workspace exercises the patch in
 `kettle-render`'s `gl_capture_renders_grid_and_tab_text` test.
+
+## `zbus` 5.19.0
+
+Linux accessibility requires zbus 5. As of 2026-12-27 only zbus 6.9.0
+has the [upstream fix](https://github.com/z-galaxy/zbus/pull/2251)
+for RUSTSEC-2026-0724. The backport in `message/field_code.rs` and
+`message/fields.rs` skips unknown header fields and still rejects code zero.
+In `message/header.rs`, zbus 5 drops unknown flag bits while preserving known
+ones. The Linux `dbus_bound` tests check both rules through the public API.
+`connection/socket/unix.rs` checks that the user lookup succeeded before
+reading the name from the caller's `passwd` record.
+
+The crates.io archive `zbus-5.19.0.crate` has SHA-256
+`5db4be7c075cb421e4b7ee645541604239bd243ba7c357511f4ff3a74b555907`.
+It supplies the library, MIT license, README, manifests and revision.
+Examples, integration tests, benches, their manifest entries and the package
+lockfile are omitted. Remove the patch when a compatible fixed release ships
+or [the accessibility stack upgrades](../docs/AUDIT-DEFERRED.md#security-and-boundaries).

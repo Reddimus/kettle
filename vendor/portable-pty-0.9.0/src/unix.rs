@@ -19,6 +19,24 @@ pub use std::os::unix::io::RawFd;
 #[derive(Default)]
 pub struct UnixPtySystem {}
 
+// macOS can report either sign of ENXIO when PTYs open concurrently.
+fn retry_macos_openpty(
+    mut open: impl FnMut() -> io::Result<()>,
+    fixture: bool,
+    mut wait: impl FnMut(std::time::Duration),
+) -> io::Result<()> {
+    let (initial_ms, retries) = if fixture { (20, 8) } else { (1, 4) };
+    for attempt in 0..retries {
+        let Err(error) = open() else { return Ok(()) };
+        let code = error.raw_os_error();
+        if code != Some(libc::ENXIO) && code != Some(-libc::ENXIO) {
+            return Err(error);
+        }
+        wait(std::time::Duration::from_millis(initial_ms << attempt));
+    }
+    open()
+}
+
 fn openpty(size: PtySize) -> anyhow::Result<(UnixMasterPty, UnixSlavePty)> {
     let mut master: RawFd = -1;
     let mut slave: RawFd = -1;
@@ -30,20 +48,31 @@ fn openpty(size: PtySize) -> anyhow::Result<(UnixMasterPty, UnixSlavePty)> {
         ws_ypixel: size.pixel_height,
     };
 
-    let result = unsafe {
-        // BSDish systems may require mut pointers to some args
-        #[allow(clippy::unnecessary_mut_passed)]
-        libc::openpty(
-            &mut master,
-            &mut slave,
-            ptr::null_mut(),
-            ptr::null_mut(),
-            &mut size,
-        )
+    let mut open = || {
+        let result = unsafe {
+            // BSDish systems may require mut pointers to some args
+            #[allow(clippy::unnecessary_mut_passed)]
+            libc::openpty(
+                &mut master,
+                &mut slave,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                &mut size,
+            )
+        };
+        if result == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
     };
-
-    if result != 0 {
-        bail!("failed to openpty: {:?}", io::Error::last_os_error());
+    let result = if cfg!(target_os = "macos") {
+        retry_macos_openpty(open, cfg!(feature = "fixture-backoff"), std::thread::sleep)
+    } else {
+        open()
+    };
+    if let Err(error) = result {
+        bail!("failed to openpty: {:?}", error);
     }
 
     let tty_name = tty_name(slave);
@@ -602,6 +631,7 @@ impl PtyFd {
                         libc::SIGQUIT,
                         libc::SIGTERM,
                         libc::SIGALRM,
+                        libc::SIGPIPE,
                     ] {
                         libc::signal(*signo, libc::SIG_DFL);
                     }
@@ -768,6 +798,45 @@ mod tests {
     use std::fs::{File, OpenOptions};
     use std::os::unix::fs::PermissionsExt;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn macos_retries_only_transient_pty_open_failures() {
+        for (fixture, errors, waits, last) in [
+            (false, &[-libc::ENXIO, libc::ENXIO][..], &[1, 2][..], None),
+            (false, &[libc::EACCES], &[], Some(libc::EACCES)),
+            (
+                true,
+                &[libc::ENXIO, libc::EACCES],
+                &[20],
+                Some(libc::EACCES),
+            ),
+            (false, &[-libc::ENXIO; 5], &[1, 2, 4, 8], Some(-libc::ENXIO)),
+            (true, &[libc::ENXIO; 5], &[20, 40, 80, 160, 320], None),
+            (
+                true,
+                &[-libc::ENXIO; 9],
+                &[20, 40, 80, 160, 320, 640, 1280, 2560],
+                Some(-libc::ENXIO),
+            ),
+        ] {
+            let mut calls = 0;
+            let mut delays = Vec::new();
+            let result = retry_macos_openpty(
+                || {
+                    calls += 1;
+                    match errors.get(calls - 1) {
+                        Some(&code) => Err(io::Error::from_raw_os_error(code)),
+                        None => Ok(()),
+                    }
+                },
+                fixture,
+                |delay| delays.push(delay.as_millis()),
+            );
+            assert_eq!(calls, waits.len() + 1);
+            assert_eq!(delays, waits);
+            assert_eq!(result.err().and_then(|e| e.raw_os_error()), last);
+        }
+    }
 
     const INHERITED_FD_ENV: &str = "PORTABLE_PTY_TEST_INHERITED_FD";
 
@@ -1262,6 +1331,10 @@ mod tests {
             assert!(!hook.contains(forbidden), "pre_exec uses {}", forbidden);
             assert!(!sweep.contains(forbidden), "fd sweep uses {}", forbidden);
         }
+        assert!(
+            hook.contains("libc::SIGPIPE"),
+            "pre_exec must reset SIGPIPE to SIG_DFL"
+        );
     }
 
     fn read_until(

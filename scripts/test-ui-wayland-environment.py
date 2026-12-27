@@ -214,7 +214,7 @@ class SessionTests(unittest.TestCase):
 
             def __enter__(self):
                 events.append(('enter', self.cfg.read_text()))
-                self.log.write_text(live_log)
+                self.log.write_bytes(live_log.encode())
                 if live_error == 'startup':
                     events.append(('cleanup-startup', None))
                     if hasattr(native, 'fixture_exited'):
@@ -333,7 +333,7 @@ class SessionTests(unittest.TestCase):
                 self.assertEqual((diagnostics / 'weston.log').read_text(), log)
 
     def test_wrong_live_renderer_or_presenter_blocks_screenshot_and_retains_log(self):
-        for log in ('renderer: GPU\n', 'renderer: CPU, presenting with softbuffer (Wayland)\n',
+        for log in ('renderer: GPU\r\n', 'renderer: CPU, presenting with softbuffer (Wayland)\n',
                     'no renderer reported\n'):
             with self.subTest(log=log):
                 _, events, manifest, error, diagnostics = self.session(live_log=log)
@@ -341,7 +341,7 @@ class SessionTests(unittest.TestCase):
                 self.assertEqual(manifest['status'], 'failed')
                 self.assertFalse(any(event == 'screenshot' for event, _ in events))
                 self.assertTrue(any(event == 'cleanup' for event, _ in events))
-                self.assertEqual(log, (diagnostics / 'fixture-000.log').read_text())
+                self.assertEqual(log.encode(), (diagnostics / 'fixture-000.log').read_bytes())
 
     def test_renderer_change_during_screenshot_fails_and_retains_diagnostics(self):
         _, events, manifest, error, diagnostics = self.session(live_error='during-screenshot')

@@ -1032,7 +1032,7 @@ fn unnegotiated_modified_enter(mode: ModifyOtherKeysMode) -> bool {
 use crate::pane_partition::{
     LaneRequest, LaneSide, LayoutStyle, PanePartition, fraction_at_edge, partition_leaf,
 };
-use crate::session::{MAX_RESTORE_PANES, SNode, STab, Session};
+use crate::session::{MAX_RESTORE_PANES, SNode, STab, Session, WindowGroup};
 
 /// Pixel rectangle: `(x, y, w, h)`.
 pub type Rect = (f32, f32, f32, f32);
@@ -1134,6 +1134,7 @@ pub struct Pane {
     /// span tabs and be enabled selectively. Per-tab broadcast remains the
     /// quick-toggle path.
     pub group_name: Option<String>,
+    pub(crate) group_origin: GroupOrigin,
     /// Terminator parity (`icon_bell`): this pane rang its bell and the user
     /// has not looked at it since.
     ///
@@ -1208,6 +1209,15 @@ pub struct Pane {
 }
 
 impl Pane {
+    pub(crate) fn group_membership(&self) -> Option<(&str, GroupOrigin)> {
+        Some((self.group_name.as_deref()?, self.group_origin))
+    }
+
+    pub(crate) fn set_group(&mut self, name: Option<String>) {
+        self.group_name = name;
+        self.group_origin = GroupOrigin::Manual;
+    }
+
     /// Everything now in the primary grid may be a remote session's output:
     /// keep it out of the saved output (see [`Pane::remote_output_end`]).
     pub(crate) fn note_remote_output_ended(&mut self) {
@@ -2309,6 +2319,15 @@ impl ClosedTab {
 /// standard is 8-10; we keep 10 to amortize accidental close-bursts.
 const CLOSED_TAB_RING_CAP: usize = 10;
 
+// Generated tab names are process-unique. Window names can be reused on restore.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub(crate) enum GroupOrigin {
+    #[default]
+    Manual,
+    Tab,
+    Window(WindowGroup),
+}
+
 /// Broadcast input scope: focused pane, active tab, window, or named group.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum BroadcastScope {
@@ -2394,6 +2413,8 @@ pub struct Mux {
     /// (window-wide), or `Group(name)` (a cross-tab named group). Callers
     /// that just want a yes/no should use `Mux::is_broadcast_on()`.
     pub broadcast: BroadcastScope,
+    pub(crate) broadcast_origin: GroupOrigin,
+    pub(crate) generated_window_group: Option<WindowGroup>,
     /// Set when a LuaEngine or the recorder needs PTY output.
     /// Controls whether spawn_pane attaches the output sidechannel
     /// to new PTYs (zero-cost when false: no per-PTY-read alloc).
@@ -2609,6 +2630,8 @@ impl Mux {
             panes: HashMap::new(),
             active: 0,
             broadcast: BroadcastScope::Off,
+            broadcast_origin: GroupOrigin::Manual,
+            generated_window_group: None,
             lua_output_subscribed: false,
             record_lossless: false,
             osc52_copy_allowed: true,
@@ -2948,6 +2971,7 @@ impl Mux {
                 title_origin,
                 title_before_remote: None,
                 group_name: None,
+                group_origin: GroupOrigin::Manual,
                 closed: false,
                 held: false,
                 osc52_notice: Osc52NoticeState::default(),
@@ -2977,24 +3001,30 @@ impl Mux {
 
     fn snap(&self, n: &Node) -> SNode {
         match n {
-            Node::Leaf(id) => SNode::Leaf {
-                cwd: self
-                    .panes
-                    .get(id)
-                    .and_then(|p| p.term.current_dir_or_native()),
-                cmd: self
-                    .panes
-                    .get(id)
-                    // A session cannot reproduce private connection settings.
-                    // Empty cmd restores the configured shell, including when
-                    // an older Kettle reads this snapshot.
-                    .filter(|p| p.reconnect_launch.is_none())
-                    .map(|p| p.term.argv.clone())
-                    .unwrap_or_default(),
-                // Persist broadcast-group membership so a restored pane rejoins
-                // its group instead of silently losing it.
-                group: self.panes.get(id).and_then(|p| p.group_name.clone()),
-            },
+            Node::Leaf(id) => {
+                let pane = self.panes.get(id);
+                SNode::Leaf {
+                    cwd: pane.and_then(|p| p.term.current_dir_or_native()),
+                    // Private connection settings cannot be saved. An empty
+                    // command restores the configured shell on older readers too.
+                    cmd: pane
+                        .filter(|p| p.reconnect_launch.is_none())
+                        .map(|p| p.term.argv.clone())
+                        .unwrap_or_default(),
+                    group: pane.and_then(|p| p.group_name.clone()),
+                    manual_group: pane.is_some_and(|p| {
+                        p.group_name
+                            .as_ref()
+                            .is_some_and(|name| name.starts_with("Window group "))
+                            && !matches!(p.group_origin, GroupOrigin::Window(_))
+                    }),
+                    departed_window_group: None,
+                    window_group: pane.and_then(|p| match p.group_origin {
+                        GroupOrigin::Window(group) => Some(group),
+                        _ => None,
+                    }),
+                }
+            }
             Node::Split { dir, ratio, a, b } => SNode::Split {
                 vertical: *dir == Dir::Vertical,
                 ratio: *ratio,
@@ -3064,7 +3094,14 @@ impl Mux {
         spawned: &mut Vec<u64>,
     ) -> Result<Node> {
         match n {
-            SNode::Leaf { cwd, cmd, group } => {
+            SNode::Leaf {
+                cwd,
+                cmd,
+                group,
+                departed_window_group,
+                window_group,
+                manual_group,
+            } => {
                 let argv = if cmd.is_empty() {
                     shell_argv(cfg)
                 } else {
@@ -3093,9 +3130,16 @@ impl Mux {
                 });
                 let id = self.spawn_pane(cfg, geometry, mk(), cwd.as_deref(), &argv)?;
                 spawned.push(id);
-                // Rejoin the saved broadcast group.
                 if let Some(p) = self.panes.get_mut(&id) {
                     p.group_name = group.clone();
+                    if !manual_group && let Some(name) = group {
+                        p.group_origin = match (*window_group, *departed_window_group) {
+                            (Some(owner), None) | (None, Some(owner)) if *name == owner.name() => {
+                                GroupOrigin::Window(owner)
+                            }
+                            _ => GroupOrigin::Manual,
+                        };
+                    }
                     // Output saved as remote is remote output in this pane
                     // too, though the pane itself starts local.
                     if replayed_remote {
@@ -3262,6 +3306,21 @@ impl Mux {
                     if i < s.active {
                         skipped_before_active += 1;
                     }
+                }
+            }
+        }
+        // Before each pane stored its owner, only docked tabs carried one.
+        // Their original owner survives even if its name matches this window.
+        if spawned == self.panes.len()
+            && let Some(group) = self.generated_window_group
+            && crate::session::has_only_legacy_groups(&s.tabs, true)
+        {
+            let name = group.name();
+            for pane in self.panes.values_mut() {
+                if pane.group_origin == GroupOrigin::Manual
+                    && pane.group_name.as_ref() == Some(&name)
+                {
+                    pane.group_origin = GroupOrigin::Window(group);
                 }
             }
         }
@@ -3562,11 +3621,12 @@ impl Mux {
         let group = self
             .active_focus()
             .and_then(|id| self.panes.get(&id))
-            .and_then(|pane| pane.group_name.clone());
-        if let Some(group) = group
+            .map(|pane| (pane.group_name.clone(), pane.group_origin));
+        if let Some((Some(group), origin)) = group
             && let Some(pane) = self.panes.get_mut(&new_id)
         {
             pane.group_name = Some(group);
+            pane.group_origin = origin;
         }
     }
 
@@ -4536,12 +4596,28 @@ impl Mux {
         collect_ids(&tab.root, &mut ids);
         let panes = ids
             .into_iter()
-            .filter_map(|id| self.panes.remove(&id).map(|p| (id, p)))
+            .filter_map(|id| self.panes.remove(&id).map(|pane| (id, pane)))
             .collect();
         // The user lands on whichever tab slid into focus; mark it seen so
         // its activity dot clears (same as every other tab-switch path).
         self.touch_active_tab_seen();
         Some(DetachedTab { tab, panes })
+    }
+
+    pub(crate) fn group_claims(&self) -> impl Iterator<Item = (&str, GroupOrigin)> {
+        let broadcast = match &self.broadcast {
+            BroadcastScope::Group(name) => Some((name.as_str(), self.broadcast_origin)),
+            _ => None,
+        };
+        broadcast
+            .into_iter()
+            .chain(self.panes.values().filter_map(Pane::group_membership))
+    }
+
+    pub(crate) fn dock_tab(&mut self, mut dt: DetachedTab, at: usize) -> usize {
+        // Font zoom belongs to the destination window.
+        dt.tab.scaled_zoom_owner = false;
+        self.attach_tab(dt, Some(at))
     }
 
     /// Attach a detached tab (panes and all) to this Mux
@@ -4835,6 +4911,7 @@ impl Mux {
         let argv = pane.argv.clone();
         let launch = pane.reconnect_launch.clone();
         let group = pane.group_name.clone();
+        let origin = pane.group_origin;
         let read_only = pane.read_only;
         let completion_overlay = pane.completion_overlay;
         self.spawn_pane_replaying(
@@ -4848,6 +4925,7 @@ impl Mux {
         )?;
         if let Some(pane) = self.panes.get_mut(&id) {
             pane.group_name = group;
+            pane.group_origin = origin;
             pane.read_only = read_only;
             // Replayed startup handlers still own the original completion capability.
             pane.completion_overlay = completion_overlay;
@@ -6398,6 +6476,9 @@ mod node_tests {
             cwd: Some("/home/me/project".into()),
             cmd: vec![launcher.clone(), "-d".into(), "Ubuntu".into()],
             group: None,
+            manual_group: false,
+            departed_window_group: None,
+            window_group: None,
         };
         let mut mux = Mux::new();
         let mut geometries = std::iter::once(PtyGeometry::from_cell_size(80, 24, 8, 16));
@@ -11953,6 +12034,7 @@ mod node_tests {
             theme: None,
             windows: vec![crate::session::SWindow {
                 tabs: vec![saved],
+                generated_window_group: None,
                 active: 0,
                 geometry: None,
             }],
@@ -12623,6 +12705,9 @@ mod restore_content_tests {
                         cwd: None,
                         cmd: vec!["/bin/sh".into(), "-c".into(), "read wait".into()],
                         group: None,
+                        manual_group: false,
+                        departed_window_group: None,
+                        window_group: None,
                     },
                     focus: 0,
                     title_override: None,
@@ -12707,6 +12792,9 @@ mod restore_content_tests {
                     cwd: None,
                     cmd: vec!["/bin/sh".into(), "-c".into(), script.into()],
                     group: None,
+                    manual_group: false,
+                    departed_window_group: None,
+                    window_group: None,
                 },
                 focus: 0,
                 title_override: None,

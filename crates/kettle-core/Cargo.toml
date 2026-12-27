@@ -13,6 +13,8 @@ description = "kettle: PTY + alacritty_terminal VT glue, scrollback search, hype
 workspace = true
 
 [features]
+# Give downstream macOS tests the same PTY allocation budget as this crate's fixtures.
+fixture-pty = ["portable-pty/fixture-backoff"]
 # The asciicast v2 session recorder (`record.rs`). OFF by default at the
 # kettle-core level; enabled unconditionally by both kettle-ui (GUI `--record`
 # / `record = on`, a runtime toggle in every build) and the bin crate
@@ -61,8 +63,9 @@ libc = "0.2"
 # in the graph through kettle-vt.
 flate2 = "1.1.9"
 # Dropdown parity: Git-for-Windows discovery via the registry
-# (HKLM/HKCU `SOFTWARE\GitForWindows\InstallPath`). Zero new lockfile
-# entries — winreg 0.10 is already in the graph as portable-pty's own dep.
+# (HKLM/HKCU `SOFTWARE\GitForWindows\InstallPath`). Uses the maintained
+# windows-sys-backed winreg 0.56 line rather than portable-pty's legacy
+# winapi-based winreg 0.10.
 winreg = "0.56"
 windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
@@ -70,6 +73,9 @@ windows-sys = { version = "0.101", features = [
     "Win32_System_Threading",
     "Win32_System_Pipes",
 ] }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+portable-pty = { version = "0.9.0", features = ["fixture-backoff"] }
 
 [dev-dependencies]
 # `record.rs` is compiled under `cfg(test)` (feature off) so its unit

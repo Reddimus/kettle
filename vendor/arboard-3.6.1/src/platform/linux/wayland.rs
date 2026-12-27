@@ -7,7 +7,7 @@ use wl_clipboard_rs::{
 };
 
 #[cfg(feature = "image-data")]
-use super::encode_as_png;
+use super::{decode_pasted_png, encode_as_png};
 use super::{
 	into_unknown, paths_to_uri_list, LinuxClipboardKind, WaitConfig, KDE_EXCLUSION_HINT,
 	KDE_EXCLUSION_MIME,
@@ -213,21 +213,8 @@ impl Clipboard {
 		&mut self,
 		selection: LinuxClipboardKind,
 	) -> Result<ImageData<'static>, Error> {
-		use std::io::Cursor;
-
 		handle_clipboard_read(selection, paste::MimeType::Specific(MIME_PNG), |buffer| {
-			let image = image::ImageReader::new(Cursor::new(buffer))
-				.with_guessed_format()
-				.map_err(|_| Error::ConversionFailure)?
-				.decode()
-				.map_err(|_| Error::ConversionFailure)?;
-			let image = image.into_rgba8();
-
-			Ok(ImageData {
-				width: image.width() as usize,
-				height: image.height() as usize,
-				bytes: image.into_raw().into(),
-			})
+			decode_pasted_png(&buffer)
 		})
 	}
 

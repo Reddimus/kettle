@@ -1021,7 +1021,7 @@ fn every_tab_transfer_moves_its_paste_state() {
     // The receiving side adopts it, and a late video preview follows it.
     for needle in [
         "ws.mux.attach_tab(dt, None);\n                ws.adopt_moved_paste_state(*paste);",
-        "let landed = target.mux.attach_tab(dt, Some(idx));\n        target.adopt_moved_paste_state(paste);",
+        "let landed = target.mux.dock_tab(dt, idx);\n        target.adopt_moved_paste_state(paste);",
         "video_preview_target_window(&self.windows, window_seq, pane_id, generation)",
     ] {
         assert!(source.contains(needle), "missing: {needle}");

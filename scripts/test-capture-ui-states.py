@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Headless behavioral coverage for the UI regression gate (stdlib only)."""
+"""Headless behavioral coverage for the UI regression gate."""
 
 import contextlib
 import copy
@@ -130,9 +130,11 @@ class PathSafetyTests(unittest.TestCase):
                     baseline.mkdir(parents=True, exist_ok=True)
                     self.symlink(alias, baseline)
                     baseline = alias
-                with contextlib.chdir(root):
+                with contextlib.ExitStack() as cleanup:
                     # The default output is absolute; the baseline spelling is relative.
                     if kind == "default-relative":
+                        cleanup.callback(os.chdir, Path.cwd())
+                        os.chdir(root)
                         baseline = Path("target/ui-states")
                     self.exercise(out, baseline, root, default_out=kind == "default-relative")
 
@@ -234,7 +236,7 @@ class PathSafetyTests(unittest.TestCase):
             self.assertFalse((out / "stale").exists())
             self.assertEqual(saved.read_bytes(), b"saved")
             compare.assert_called_once_with(out / saved.name, saved, (1280, 820), 24, 0.5)
-            self.assertEqual(json.loads((out / "ui-states.json").read_text())[0]["result"],
+            self.assertEqual(json.loads((out / "ui-states.json").read_bytes())[0]["result"],
                              "no baseline")
 
     def test_existing_case_aliases_on_case_insensitive_filesystems(self):
@@ -319,7 +321,10 @@ def geometry_fixture(name, scale=1, narrow=False, height=820):
                                                     rect(width - 57, 161, 24, 24)],
                                         reset_rect=None, reset_enabled=None)])
     if modal == "search":
-        g["search"] = dict(rect=rect(0, height - 30, width, 30), has_match=name == "search-matches",
+        matched = name == "search-matches"
+        g["search"] = dict(rect=rect(0, height - 30, width, 30), has_match=matched,
+                           status="Match" if matched else "No matches",
+                           count="1/40" if matched else "No matches",
                            controls=[dict(name=key, rect=rect(i * 40, height - 30, 40, 30))
                                      for i, key in enumerate(("editor", "previous", "next", "wrap",
                                                               "case", "regex", "invert", "close"))])
@@ -334,6 +339,11 @@ class GeometryTests(unittest.TestCase):
         directory = Path(raw)
         out = directory / "output"
         events = []
+        replies = [geometry]
+        if name.startswith("search-"):
+            pending = {"count": "Counting\u2026"} if name == "search-matches" else {"status": "Searching\u2026"}
+            replies.append(dict(geometry, search=dict(geometry["search"], **pending)))
+
         class Live:
             def __enter__(self):
                 return self
@@ -341,7 +351,7 @@ class GeometryTests(unittest.TestCase):
                 pass
             def json_ctl(self, method, params=None):
                 events.append((method, params))
-                return copy.deepcopy(geometry) if method == "ui_geometry" else {}
+                return copy.deepcopy(replies.pop()) if method == "ui_geometry" else {}
             def screenshot(self, _target):
                 raise AssertionError("geometry-only must not capture PNGs")
         smoke = SimpleNamespace(LiveKettle=lambda *_args, **_kwargs: Live(),
@@ -351,19 +361,22 @@ class GeometryTests(unittest.TestCase):
                                 "--states", name, "--geometry-only", "--sizes", size,
                                 *(["--geometry-height", str(height)] if height else [])]), \
                 patch.object(capture, "load_live_smoke", return_value=smoke), \
-                patch.object(capture.time, "sleep"), \
+                patch.object(capture, "time") as clock, \
                 patch.object(capture.tempfile, "TemporaryDirectory",
                              side_effect=lambda **kwargs: temporary_directory(dir=directory, **kwargs)), \
                 contextlib.redirect_stdout(io.StringIO()), \
                 contextlib.redirect_stderr(io.StringIO()):
+            clock.monotonic.side_effect = [0, 0.1, 10]
             status = capture.main()
         evidence = out / f"{name}.en.dark.{size}.geometry.json"
         self.assertIn(("resize_window", {"width": capture.SIZES[size][0],
                                          "height": height or 820}), events)
-        self.assertEqual(json.loads(evidence.read_text()), geometry)
+        self.assertEqual(json.loads(evidence.read_bytes()), geometry)
         self.assertEqual(list(out.glob("*.png")), [])
-        self.assertEqual(sum(method == "ui_geometry" for method, _ in events), 1)
-        return status, json.loads((out / "ui-states.json").read_text())
+        self.assertFalse(replies)
+        waits = name.startswith("search-") or name in ("tabs", "splits")
+        self.assertEqual(clock.sleep.call_count, int(waits))
+        return status, json.loads((out / "ui-states.json").read_bytes())
 
     def test_all_states_at_both_scales_and_widths(self):
         for name in capture.STATES:
@@ -430,6 +443,13 @@ class GeometryTests(unittest.TestCase):
             ("settings", move_reset_to_another_row),
             ("search-matches", lambda g: g["search"].update(has_match=False)),
             ("search-nomatch", lambda g: g["search"].update(has_match=True)),
+            ("search-nomatch", lambda g: g["search"].update(status="Searching\u2026")),
+            ("search-nomatch", lambda g: g["search"].update(status="Invalid pattern")),
+            ("search-matches", lambda g: g["search"].update(status="No matches")),
+            ("search-matches", lambda g: g["search"].update(count="Counting\u2026")),
+            ("search-matches", lambda g: g["search"].update(count="0/40")),
+            ("search-matches", lambda g: g["search"].update(count="1/39")),
+            ("search-nomatch", lambda g: g["search"].update(count="1/40")),
             ("search-matches", lambda g: g["search"]["controls"].pop()),
             ("search-matches", lambda g: g["panes"][0]["rect"].update(height=792)),
             ("theme-picker", lambda g: g["picker"]["rows"][0]["rect"].update(width=2000)),
@@ -468,6 +488,27 @@ class GeometryTests(unittest.TestCase):
 
 
 class ScreenshotTests(unittest.TestCase):
+    def test_standalone_captures_pin_the_baseline_accents(self):
+        with tempfile.TemporaryDirectory() as raw:
+            cfg = Path(raw) / "kettle.cfg"
+            for theme, accent in (("dark", "#7dcfff"), ("light", "#016b90")):
+                capture.write_config(cfg, "en", theme, Path("sh"))
+                self.assertIn(f"accent-color = {accent}", cfg.read_text(encoding="utf-8").splitlines())
+
+    @unittest.skipUnless(importlib.util.find_spec("PIL"), "PNG comparison requires Pillow")
+    def test_comparison_counts_each_pixel_once_across_all_channels(self):
+        from PIL import Image
+
+        with tempfile.TemporaryDirectory() as raw:
+            base, shot = Path(raw) / "base.png", Path(raw) / "shot.png"
+            image = Image.new("RGBA", (5, 1))
+            image.save(base)
+            image.putdata([(25, 0, 0, 0), (0, 25, 0, 0), (0, 0, 25, 0), (0, 0, 0, 25), (24, 24, 24, 24)])
+            image.save(shot)
+            self.assertEqual(capture.compare(shot, base, image.size, 24, 80), "ok")
+            self.assertEqual(capture.compare(shot, base, image.size, 24, 0), "80.00% of pixels changed")
+            self.assertEqual(capture.compare(shot, base, image.size, 23, 0), "100.00% of pixels changed")
+
     def test_png_verdicts_through_the_capture_command(self):
         smoke = capture.load_live_smoke()
         with tempfile.TemporaryDirectory() as raw:
@@ -503,14 +544,14 @@ class ScreenshotTests(unittest.TestCase):
                         patch.object(smoke, "live_shell_command"), \
                         contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                     self.assertEqual(capture.main(smoke_loader=lambda: smoke), int(verdict != "captured"))
-                    row, = json.loads((out / "ui-states.json").read_text())
+                    row, = json.loads((out / "ui-states.json").read_bytes())
                     self.assertIn(verdict, row["result"])
                     self.assertEqual(row["file"], ref.name)
             self.assertFalse((root / "absent").exists())
 
     @unittest.skipIf(os.name == "nt", "CI capture steps run on Unix")
     def test_linux_step_requests_comparison_with_or_without_baselines(self):
-        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         step = workflow.split("      - name: UI states (Linux)\n")[1].split("      - name:")[0]
         self.assertIn("if: runner.os == 'Linux'", step)
         shell = step.split("        run: |\n")[1]
@@ -520,19 +561,19 @@ class ScreenshotTests(unittest.TestCase):
                 if present:
                     baseline.mkdir(parents=True)
                 result = subprocess.run(["bash", "-ec", 'python3() { printf "%s\\n" "$@"; }\n' + shell],
-                                        cwd=raw, capture_output=True, text=True, check=True)
+                                        cwd=raw, capture_output=True, encoding="utf-8", check=True)
                 args = result.stdout.splitlines()
                 self.assertIn("scripts/run-ui-states-wayland.py", args)
                 self.assertEqual(args[args.index("--compare") + 1], "tests/ui-states/linux")
 
     @unittest.skipIf(os.name == "nt", "CI geometry step runs on macOS")
     def test_macos_step_requests_native_geometry(self):
-        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         step = workflow.split("      - name: UI state geometry (macOS)\n")[1].split("      - name:")[0]
         self.assertIn("if: runner.os == 'macOS'", step)
         shell = step.split("        run: |\n")[1]
         result = subprocess.run(["bash", "-ec", 'launchctl() { printf "%s\\n" "$@"; }\n' + shell],
-                                capture_output=True, text=True, check=True)
+                                capture_output=True, encoding="utf-8", check=True)
         args = result.stdout.splitlines()
         self.assertIn("scripts/capture-ui-states.py", args)
         self.assertIn("--geometry-only", args)

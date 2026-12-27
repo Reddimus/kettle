@@ -408,12 +408,31 @@ mod tests {
                     cwd: None,
                     cmd: vec![],
                     group: None,
+                    manual_group: false,
+                    departed_window_group: None,
+                    window_group: None,
                 },
                 focus: 0,
                 title_override: None,
                 zoomed: false,
             }],
             ..Session::default()
+        }
+    }
+
+    #[test]
+    fn saved_group_keys_preserve_the_content_binding() {
+        for key in ["departed_window_group", "window_group"] {
+            let saved = concat!(
+                r#"{"tabs":[{"root":{"Leaf":{"cwd":null,"cmd":[],"group":"Window group 3","#,
+                r#""KEY":{"number":3,"owner":1}}},"focus":0,"title_override":null,"zoomed":false}],"#,
+                r#""active":0,"theme":null,"windows":[]}"#
+            ).replace("KEY", key);
+            let session = serde_json::from_str(&saved).unwrap();
+            assert_eq!(
+                session_hash(&session),
+                <[u8; 32]>::from(Sha256::digest(saved))
+            );
         }
     }
 

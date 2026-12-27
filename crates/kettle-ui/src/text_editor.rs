@@ -105,6 +105,7 @@ const UNDO_LIMIT: usize = 100;
 /// The query and caret as they were before an edit.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 struct EditorSnapshot {
+    untouched_setting: bool,
     text: String,
     cursor: usize,
     anchor: Option<usize>,
@@ -112,6 +113,7 @@ struct EditorSnapshot {
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct TextEditor {
+    pub(crate) untouched_setting: bool,
     text: String,
     cursor: usize,
     anchor: Option<usize>,
@@ -168,23 +170,25 @@ impl TextEditor {
 
     fn snapshot(&self) -> EditorSnapshot {
         EditorSnapshot {
+            untouched_setting: self.untouched_setting,
             text: self.text.clone(),
             cursor: self.cursor,
             anchor: self.anchor,
         }
     }
 
-    /// Record `before` as an undo step when an edit changed the query's text.
-    /// An edit that continues the last one's `run` joins its step. Returns
-    /// whether the text changed.
+    /// Consecutive edits in one run undo together. Only a numeric setting
+    /// distinguishes an explicit replacement from its untouched initial value.
     fn edited(&mut self, before: EditorSnapshot, run: Option<EditRun>) -> bool {
         let boundary = grapheme_boundary_at_or_before(&self.text, self.cursor);
         if boundary != self.cursor {
             self.cursor = next_grapheme_boundary(&self.text, boundary);
         }
-        if before.text == self.text {
+        let changed = before.text != self.text;
+        if !changed && before.untouched_setting == self.untouched_setting {
             return false;
         }
+        self.untouched_setting = false;
         if run.is_none() || run != self.run {
             self.undo.push(before);
             if self.undo.len() > UNDO_LIMIT {
@@ -193,13 +197,14 @@ impl TextEditor {
         }
         self.redo.clear();
         self.run = run;
-        true
+        changed
     }
 
     /// Put back `snapshot`. Returns whether the text changed, which is when
     /// the search has to run again.
     fn restore(&mut self, snapshot: EditorSnapshot) -> bool {
         let changed = snapshot.text != self.text;
+        self.untouched_setting = snapshot.untouched_setting;
         self.text = snapshot.text;
         self.cursor = snapshot.cursor;
         self.anchor = snapshot.anchor;
@@ -260,6 +265,7 @@ impl TextEditor {
         }
         outcome.changed = replacement.text != self.text;
         let before = self.snapshot();
+        self.untouched_setting = false;
         self.text = replacement.text;
         self.cursor = replacement.cursor;
         self.anchor = None;
@@ -326,6 +332,7 @@ impl TextEditor {
         }
 
         let range = selected.unwrap_or(self.cursor..self.cursor);
+        self.untouched_setting = false;
         self.text.replace_range(range.clone(), accepted);
         self.cursor = range.start + accepted.len();
         self.anchor = None;

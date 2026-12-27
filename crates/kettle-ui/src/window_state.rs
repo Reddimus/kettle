@@ -1923,10 +1923,8 @@ pub(crate) struct WindowState {
     /// geometry may already reflect the desired layout, while CSI 14t continues
     /// to expose the last geometry actually accepted by the PTY.
     pub(crate) pty_resize_retry: PtyResizeRetryState,
-    /// Live CPU-owned renderer state retained while a process-wide GPU-device
-    /// recovery rebuilds every surface. This outlives failed adapter attempts,
-    /// so runtime font zoom, cell scaling, per-window accent, and a queued
-    /// screenshot completion cannot be reset or lost between retries.
+    /// Runtime zoom, cell scale and any queued screenshot survive failed
+    /// device rebuilds and DX12 surface replacements without a live renderer.
     pub(crate) renderer_recovery: Option<kettle_render::RendererRecoveryState>,
     /// A configured size accepted while no renderer could receive the reload.
     pub(crate) renderer_recovery_font_size: Option<f32>,
@@ -1981,6 +1979,8 @@ pub(crate) struct WindowState {
     /// Whether the window was fullscreen or maximized at its last committed
     /// resize: leaving either state shows no size chip either.
     pub(crate) resize_snapped: bool,
+    // The fullscreen request can change before the compositor restores the panes.
+    pub(crate) resize_fullscreen: bool,
     /// The physical size of the last committed resize; a commit at the same
     /// size leaves the size chip as it is.
     pub(crate) resized_to: Option<(u32, u32)>,
@@ -2475,6 +2475,7 @@ impl WindowState {
             picker_view: PickerView::default(),
             seen_first_resize: false,
             resize_snapped: false,
+            resize_fullscreen: false,
             resized_to: None,
             spawned_at: std::time::Instant::now(),
             pane_snapshots: Vec::new(),

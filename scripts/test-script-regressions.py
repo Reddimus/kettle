@@ -310,6 +310,13 @@ class ScriptRegressionTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(check.at_bare_prompt({'text': text + '\n\n'}), expected)
 
+    def test_prompt_after_timeout_requires_output_beyond_the_command_echo(self):
+        check = load('check-command-correlation')
+        echo = "PROBE> printf 'LATE_DONE\\n'\n"
+        for output, ready in [("", False), ("LATE_DONE\n", True)]:
+            screen = {'text': echo + output + "PROBE> "}
+            self.assertEqual(check.at_bare_prompt(screen, "LATE_DONE"), ready)
+
     def test_fish_vi_check_types_escape_only_at_the_prompt(self):
         tree = ast.parse((SCRIPTS / 'check-command-correlation.py').read_text())
         block = next(n for n in ast.walk(tree) if isinstance(n, ast.If)
@@ -478,12 +485,14 @@ items.addObject(item);
         with patch.object(mermaid.subprocess, 'run', side_effect=listing):
             self.assertEqual(mermaid.tracked_markdown(), list(map(Path, names)))
 
-    def test_mermaid_keeps_failure_before_launch_skip(self):
+    diagram = '```mermaid\ngraph LR\nA-->B\n```\n'
+
+    def check_mermaid(self, documents, render):
         mermaid = load('check-mermaid')
         with tempfile.TemporaryDirectory() as raw:
-            sources = [Path(raw) / name for name in ('broken.md', 'later.md')]
-            for source in sources:
-                source.write_text('```mermaid\ninvalid\n```\n')
+            sources = [Path(raw) / f'{i}.md' for i in range(len(documents))]
+            for source, text in zip(sources, documents):
+                source.write_text(text, encoding='utf-8')
             output = io.StringIO()
             with patch.object(sys, 'argv', ['check-mermaid.py']), \
                  patch.dict(os.environ, {'KETTLE_MERMAID_REQUIRED': '0'}), \
@@ -491,28 +500,59 @@ items.addObject(item);
                  patch.object(mermaid.shutil, 'which', return_value='npx'), \
                  patch.object(mermaid, 'find_chrome', return_value='chrome'), \
                  patch.object(mermaid.time, 'sleep'), \
-                 patch.object(mermaid.subprocess, 'run', side_effect=[
-                     subprocess.CompletedProcess([], 1, '', 'diagram parser error'),
-                     *[subprocess.CompletedProcess([], 1, '', 'Failed to launch ChromeLauncher')] * 3]), \
-                 contextlib.redirect_stderr(output), contextlib.redirect_stdout(io.StringIO()):
-                code = mermaid.main()
-            self.assertEqual(code, 1, 'known diagram failure was skipped')
-            self.assertIn('diagram parser error', output.getvalue())
+                 patch.object(mermaid.subprocess, 'run', side_effect=render) as run, \
+                 contextlib.redirect_stderr(output), contextlib.redirect_stdout(output):
+                return mermaid.main(), run.call_count, output.getvalue()
+
+    def test_mermaid_renders_all_documents_in_one_launch(self):
+        def render(argv, *, cwd, **kwargs):
+            text = (Path(cwd) / argv[argv.index('-i') + 1]).read_text(encoding='utf-8')
+            self.assertEqual(re.findall(r'\w-->\w', text), ['A-->B', 'A-->B', 'C-->D'])
+            target = Path(cwd) / argv[argv.index('-o') + 1]
+            for i in range(1, 4):
+                target.with_name(f'{target.stem}-{i}.svg').write_bytes(b'<svg/>')
+            return subprocess.CompletedProcess(argv, 0, '', '')
+
+        docs = [self.diagram * 2, self.diagram.replace('A-->B', 'C-->D')]
+        code, calls, output = self.check_mermaid(docs, render)
+        self.assertEqual((code, calls), (0, 1), output)
+
+    def test_mermaid_rejects_a_silently_missing_diagram(self):
+        def incomplete(argv, *, cwd, **kwargs):
+            target = Path(cwd) / argv[argv.index('-o') + 1]
+            target.with_name(f'{target.stem}-1.svg').write_bytes(b'<svg/>')
+            return subprocess.CompletedProcess(argv, 0, '', '')
+
+        code, _, output = self.check_mermaid([self.diagram * 2], incomplete)
+        self.assertEqual(code, 1, output)
+        self.assertIn('0.md', output)
+
+    def test_mermaid_cannot_close_a_fence_in_another_document(self):
+        docs = [self.diagram.removesuffix('```\n'), '```\n' + self.diagram]
+        code, _, output = self.check_mermaid(docs, AssertionError('unclosed block reached the renderer'))
+        self.assertEqual(code, 1, output)
+        self.assertIn('0.md', output)
+
+    def test_mermaid_does_not_skip_parser_errors_that_quote_launch_messages(self):
+        message = 'UnknownDiagramError: ChromeLauncher\nError: Failed to launch the browser process'
+        failure = subprocess.CompletedProcess([], 1, '', message)
+        code, calls, output = self.check_mermaid([self.diagram], [failure] * 3)
+        self.assertEqual((code, calls), (1, 1), output)
+
+    def test_mermaid_keeps_failure_before_launch_skip(self):
+        results = [subprocess.CompletedProcess([], 1, '', 'diagram parser error'),
+                   *[subprocess.CompletedProcess([], 1, '', 'Error: Failed to launch the browser process')] * 3]
+        code, _, output = self.check_mermaid([self.diagram] * 2, results)
+        self.assertEqual(code, 1, 'known diagram failure was skipped')
+        self.assertIn('diagram parser error', output)
 
     def test_fish_pty_does_not_inherit_multiplexer(self):
         shell = load('check-shell-integration')
-        tree = ast.parse((SCRIPTS / 'check-shell-integration.py').read_text())
-        function = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'check_fish')
-        start = next(i for i, n in enumerate(function.body) if isinstance(n, ast.Assign)
-                     and any(isinstance(t, ast.Name) and t.id == 'env' for t in n.targets))
-        end = next(i for i in range(start, len(function.body)) if isinstance(function.body[i], ast.Assign)
-                   and any(isinstance(t, ast.Name) and t.id == 'process' for t in function.body[i].targets))
-        namespace = vars(shell).copy()
         with patch.dict(os.environ, {'TMUX': 'outer', 'STY': 'outer'}, clear=True):
-            exec(compile(ast.Module(function.body[start:end], type_ignores=[]), '<fixture>', 'exec'), namespace)
-            self.assertNotIn('TMUX', namespace['env'])
-            self.assertNotIn('STY', namespace['env'])
-            self.assertEqual(os.environ['TMUX'], 'outer')
+            env = shell.fish_pty_environment()
+            for name in ('TMUX', 'STY'):
+                self.assertNotIn(name, env)
+                self.assertEqual(os.environ[name], 'outer')
 
     def test_username_completion_prefix_is_native_singleton(self):
         shell = load('check-shell-integration')

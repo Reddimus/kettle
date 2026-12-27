@@ -117,101 +117,6 @@ pub(crate) fn backend_for(
     BackendChoice { backend, note }
 }
 
-#[cfg(test)]
-mod choice_tests {
-    use super::*;
-    use kettle_config::RendererPreference as Pref;
-
-    #[test]
-    fn linux_draws_on_the_cpu_unless_the_gpu_is_asked_for() {
-        assert_eq!(
-            backend_for(Pref::Auto, false, true).backend,
-            RendererBackend::Cpu
-        );
-        assert_eq!(
-            backend_for(Pref::Cpu, false, true).backend,
-            RendererBackend::Cpu
-        );
-        assert_eq!(
-            backend_for(Pref::Gpu, false, true).backend,
-            RendererBackend::Gpu
-        );
-        assert_eq!(backend_for(Pref::Auto, false, true).note, None);
-    }
-
-    #[test]
-    fn force_software_means_the_cpu_renderer_on_linux() {
-        let choice = backend_for(Pref::Gpu, true, true);
-        assert_eq!(choice.backend, RendererBackend::Cpu);
-        assert!(choice.note.is_some());
-        assert_eq!(
-            backend_for(Pref::Auto, true, true).backend,
-            RendererBackend::Cpu
-        );
-        // Elsewhere it keeps its meaning: wgpu's fallback adapter.
-        assert_eq!(
-            backend_for(Pref::Auto, true, false).backend,
-            RendererBackend::Gpu
-        );
-    }
-
-    #[test]
-    fn gpu_info_labels_the_preference_and_reports_a_software_adapter_fallback() {
-        let cfg = kettle_config::Config::default();
-        let missing = || Err(anyhow::anyhow!("no adapter"));
-        let cpu =
-            crate::gpu::renderer_info_text(&cfg, backend_for(Pref::Auto, false, true), missing())
-                .expect("the CPU renderer needs no adapter");
-        assert!(
-            cpu.starts_with("Renderer preference: auto\nPreferred window renderer: CPU"),
-            "{cpu}"
-        );
-        assert!(
-            cpu.contains("GPU adapter:    none usable (no adapter)"),
-            "{cpu}"
-        );
-        let with_adapter = crate::gpu::renderer_info_text(
-            &cfg,
-            backend_for(Pref::Auto, false, true),
-            Ok(("Backend:        Vulkan".into(), true)),
-        )
-        .expect("text");
-        assert!(with_adapter.contains("Window fallback: wgpu if CPU presentation"));
-        assert!(with_adapter.contains("Software adapter fallback: yes"));
-        assert!(with_adapter.ends_with("Backend:        Vulkan"));
-        let gpu = kettle_config::Config {
-            renderer: Pref::Gpu,
-            ..cfg.clone()
-        };
-        assert!(
-            crate::gpu::renderer_info_text(&gpu, backend_for(Pref::Gpu, false, true), missing())
-                .is_err(),
-            "the GPU renderer still fails without an adapter"
-        );
-        let mac = crate::gpu::renderer_info_text(
-            &cfg,
-            backend_for(Pref::Cpu, false, false),
-            Ok((String::new(), false)),
-        )
-        .expect("text");
-        assert!(mac.contains("Renderer note:  renderer = cpu is available on Linux only"));
-    }
-
-    #[test]
-    fn other_platforms_draw_on_the_gpu_and_note_a_cpu_request() {
-        assert_eq!(
-            backend_for(Pref::Auto, false, false),
-            BackendChoice {
-                backend: RendererBackend::Gpu,
-                note: None,
-            }
-        );
-        let cpu = backend_for(Pref::Cpu, false, false);
-        assert_eq!(cpu.backend, RendererBackend::Gpu);
-        assert!(cpu.note.is_some_and(|note| note.contains("Linux only")));
-    }
-}
-
 /// The largest texture side a CPU-backend pipeline accepts: the 2D limit of
 /// common Vulkan adapters, lavapipe's included, so a CPU renderer sizes its
 /// surface, atlases and image textures as such a GPU renderer would.
@@ -312,5 +217,100 @@ impl ScenePass<'_, '_> {
             Self::Gpu(pass) => pass.set_viewport(x, y, width, height, 0.0, 1.0),
             Self::Cpu(pass) => pass.set_viewport(x, y, width, height),
         }
+    }
+}
+
+#[cfg(test)]
+mod choice_tests {
+    use super::*;
+    use kettle_config::RendererPreference as Pref;
+
+    #[test]
+    fn linux_draws_on_the_cpu_unless_the_gpu_is_asked_for() {
+        assert_eq!(
+            backend_for(Pref::Auto, false, true).backend,
+            RendererBackend::Cpu
+        );
+        assert_eq!(
+            backend_for(Pref::Cpu, false, true).backend,
+            RendererBackend::Cpu
+        );
+        assert_eq!(
+            backend_for(Pref::Gpu, false, true).backend,
+            RendererBackend::Gpu
+        );
+        assert_eq!(backend_for(Pref::Auto, false, true).note, None);
+    }
+
+    #[test]
+    fn force_software_means_the_cpu_renderer_on_linux() {
+        let choice = backend_for(Pref::Gpu, true, true);
+        assert_eq!(choice.backend, RendererBackend::Cpu);
+        assert!(choice.note.is_some());
+        assert_eq!(
+            backend_for(Pref::Auto, true, true).backend,
+            RendererBackend::Cpu
+        );
+        // Elsewhere it keeps its meaning: wgpu's fallback adapter.
+        assert_eq!(
+            backend_for(Pref::Auto, true, false).backend,
+            RendererBackend::Gpu
+        );
+    }
+
+    #[test]
+    fn gpu_info_labels_the_preference_and_reports_a_software_adapter_fallback() {
+        let cfg = kettle_config::Config::default();
+        let missing = || Err(anyhow::anyhow!("no adapter"));
+        let cpu =
+            crate::gpu::renderer_info_text(&cfg, backend_for(Pref::Auto, false, true), missing())
+                .expect("the CPU renderer needs no adapter");
+        assert!(
+            cpu.starts_with("Renderer preference: auto\nPreferred window renderer: CPU"),
+            "{cpu}"
+        );
+        assert!(
+            cpu.contains("GPU adapter:    none usable (no adapter)"),
+            "{cpu}"
+        );
+        let with_adapter = crate::gpu::renderer_info_text(
+            &cfg,
+            backend_for(Pref::Auto, false, true),
+            Ok(("Backend:        Vulkan".into(), true)),
+        )
+        .expect("text");
+        assert!(with_adapter.contains("Window fallback: wgpu if CPU presentation"));
+        assert!(with_adapter.contains("Software adapter fallback: yes"));
+        assert!(with_adapter.ends_with("Backend:        Vulkan"));
+        let gpu = kettle_config::Config {
+            renderer: Pref::Gpu,
+            ..cfg.clone()
+        };
+        assert!(
+            crate::gpu::renderer_info_text(&gpu, backend_for(Pref::Gpu, false, true), missing())
+                .is_err(),
+            "the GPU renderer still fails without an adapter"
+        );
+        let mac = crate::gpu::renderer_info_text(
+            &cfg,
+            backend_for(Pref::Cpu, false, false),
+            Ok((String::new(), false)),
+        )
+        .expect("text");
+        assert!(mac.contains("Renderer note:  renderer = cpu is available on Linux only"));
+    }
+
+    #[test]
+    fn other_platforms_draw_on_the_gpu_and_note_a_cpu_request() {
+        assert_eq!(
+            backend_for(Pref::Auto, false, false),
+            BackendChoice {
+                backend: RendererBackend::Gpu,
+                note: None,
+            }
+        );
+        let cpu = backend_for(Pref::Cpu, false, false);
+        assert_eq!(cpu.backend, RendererBackend::Gpu);
+        assert!(cpu.note.is_some_and(|note| note.contains("Linux only")));
     }
 }

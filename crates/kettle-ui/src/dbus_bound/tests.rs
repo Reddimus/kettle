@@ -109,6 +109,40 @@ fn member(message: &zbus::Message) -> String {
     message.header().member().unwrap().to_string()
 }
 
+#[test]
+fn dbus_skips_extension_fields_but_rejects_field_zero() {
+    use zbus::message::{Header, PrimaryHeader, Type};
+    use zbus::zvariant::{LE, Value, serialized::Context, to_bytes};
+
+    for code in [42, 0] {
+        let primary = PrimaryHeader::new(Type::MethodReturn, 0);
+        let fields = vec![(code, Value::from("extension")), (5u8, Value::from(7u32))];
+        let data = to_bytes(Context::new_dbus(LE, 0), &(primary, fields)).unwrap();
+        let decoded = data.deserialize::<Header<'_>>();
+        if code == 0 {
+            assert!(decoded.is_err());
+        } else {
+            let (header, _) = decoded.unwrap();
+            assert_eq!(header.reply_serial().unwrap().get(), 7);
+        }
+    }
+}
+
+#[test]
+fn dbus_ignores_unknown_flags_but_keeps_known_ones() {
+    use zbus::message::{Flags, PrimaryHeader};
+    use zbus::zvariant::{
+        LE,
+        serialized::{Context, Data},
+    };
+
+    let known = Flags::NoReplyExpected as u8;
+    let bytes = [b'l', 1, known | 0x08, 1, 0, 0, 0, 0, 1, 0, 0, 0];
+    let data = Data::new(&bytes[..], Context::new_dbus(LE, 0));
+    let (header, _) = data.deserialize::<PrimaryHeader>().unwrap();
+    assert_eq!(header.flags().bits(), known);
+}
+
 const LONG: u32 = 8 * 1024 * 1024;
 
 #[test]

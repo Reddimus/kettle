@@ -57,16 +57,16 @@ use super::{
     GroupBulkScope, MAX_REMOTE_COMMANDS_PER_BATCH, Osc52ClipboardChannel, PaneDrag,
     ParsedRemoteCommandBatch, PendingLuaCommand, PendingLuaCommands, PendingRemoteCommand,
     RemoteBatchClaim, SplitDrag, TitleEditScope, accessibility_completion_row_id,
-    apply_bs_del_binding, apply_mux_title_edit, apply_output_generation_outcome,
-    apply_remote_title_transition, argv_is_nonlocal_client, assign_mnemonics,
-    background_is_dark_enough_to_reveal_early, begin_title_edit, broadcast_scope_for_default,
-    cached_pane_cursor_blinking, claim_remote_command_file, clear_stale_title_edit,
-    command_picker_list, context_menu_item_columns, context_menu_max_scroll_offset,
-    context_menu_scroll_for_highlight, context_menu_snapshot_reuse_safe,
-    context_menu_surface_can_fit_row, count_rows_fitting, ctl_input_error, filter_disabled,
-    find_menu_row_y, fit_context_menu_row, group_scope_is_globally_stale, input_rejection_message,
-    key_is_modified_enter, layout_picker_list, local_paste_within_limit, macos_effective_modifiers,
-    macos_pty_modifiers, modal_swallows_pointer, option_is_meta_for, osc52_clipboard_channel,
+    apply_bs_del_binding, apply_output_generation_outcome, apply_remote_title_transition,
+    argv_is_nonlocal_client, assign_mnemonics, background_is_dark_enough_to_reveal_early,
+    begin_title_edit, broadcast_scope_for_default, cached_pane_cursor_blinking,
+    claim_remote_command_file, clear_stale_title_edit, command_picker_list,
+    context_menu_item_columns, context_menu_max_scroll_offset, context_menu_scroll_for_highlight,
+    context_menu_snapshot_reuse_safe, context_menu_surface_can_fit_row, count_rows_fitting,
+    ctl_input_error, filter_disabled, find_menu_row_y, fit_context_menu_row,
+    group_scope_is_globally_stale, input_rejection_message, key_is_modified_enter,
+    layout_picker_list, local_paste_within_limit, macos_effective_modifiers, macos_pty_modifiers,
+    modal_swallows_pointer, option_is_meta_for, osc52_clipboard_channel,
     output_generation_advanced, output_wakeup_needs_paint, pane_cursor_blinking_with,
     pane_snapshot_keys_match, parse_remote_command_batch, picker_context_menu,
     picker_scroll_offset, production_source, rank_layouts, rank_ssh_hosts,
@@ -84,7 +84,6 @@ use kettle_render::{ContextMenuRow, FrameOutcome, PaneSnapshot};
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::time::Duration;
 
 pub(super) fn title_test_config() -> kettle_config::Config {
     kettle_config::Config {
@@ -106,89 +105,18 @@ pub(super) fn title_test_argv() -> Vec<String> {
     }
 }
 
-fn retry_fixture_pty_open(
-    mut open: impl FnMut() -> anyhow::Result<()>,
-    delays: impl IntoIterator<Item = Duration>,
-) -> anyhow::Result<()> {
-    for delay in delays {
-        let Err(error) = open() else { return Ok(()) };
-        // portable-pty embeds the Debug form of the OS error in its openpty error.
-        let enxio = std::io::Error::from_raw_os_error(6); // Darwin ENXIO
-        if error.root_cause().to_string() != format!("failed to openpty: {enxio:?}") {
-            return Err(error);
-        }
-        eprintln!("retrying fixture pane open after {delay:?}: {error:#}");
-        std::thread::sleep(delay);
-    }
-    open()
-}
-
 /// Open a fixture tab, or split the focused pane in the given direction.
 #[track_caller]
 pub(super) fn spawn_test_pane(mux: &mut Mux, split: Option<Dir>) -> u64 {
     let cfg = title_test_config();
     let argv = title_test_argv();
     let waker: kettle_core::Waker = Arc::new(|| {});
-    let retries = if cfg!(target_os = "macos") { 8 } else { 0 };
-    let delays = (0..retries).map(|i| Duration::from_millis(20 << i));
-    retry_fixture_pty_open(
-        || match split {
-            Some(dir) => {
-                mux.split_with(dir, &cfg, 80, 24, 8, 16, waker.clone(), argv.clone(), None)
-            }
-            None => mux.new_tab_with(&cfg, 80, 24, 8, 16, waker.clone(), &argv, None),
-        },
-        delays,
-    )
+    match split {
+        Some(dir) => mux.split_with(dir, &cfg, 80, 24, 8, 16, waker, argv, None),
+        None => mux.new_tab_with(&cfg, 80, 24, 8, 16, waker, &argv, None),
+    }
     .expect("spawn fixture pane");
     mux.active_focus().expect("new fixture pane id")
-}
-
-#[test]
-fn fixture_pty_open_recovers_from_enxio_and_propagates_other_failures() {
-    fn failure(operation: &str, errno: i32) -> anyhow::Error {
-        anyhow::anyhow!(
-            "{operation}: {:?}",
-            std::io::Error::from_raw_os_error(errno)
-        )
-    }
-    let delays = [Duration::ZERO; 2];
-    let mut attempts = 0;
-    retry_fixture_pty_open(
-        || {
-            attempts += 1;
-            if attempts <= 2 {
-                Err(failure("failed to openpty", 6))
-            } else {
-                Ok(())
-            }
-        },
-        delays,
-    )
-    .unwrap();
-    assert_eq!(attempts, 3);
-
-    for (operation, errno, expected_attempts) in [
-        ("failed to openpty", 6, 3),
-        ("failed to openpty", 13, 1),
-        ("failed to spawn child", 6, 1),
-    ] {
-        let mut attempts = 0;
-        let error = retry_fixture_pty_open(
-            || {
-                attempts += 1;
-                Err(failure(operation, errno).context(format!("attempt {attempts}")))
-            },
-            delays,
-        )
-        .unwrap_err();
-        assert_eq!(attempts, expected_attempts);
-        assert_eq!(error.to_string(), format!("attempt {expected_attempts}"));
-        assert_eq!(
-            error.root_cause().to_string(),
-            failure(operation, errno).to_string()
-        );
-    }
 }
 
 pub(super) fn title_test_split_mux() -> (Mux, u64, u64) {
@@ -197,6 +125,10 @@ pub(super) fn title_test_split_mux() -> (Mux, u64, u64) {
     let sibling = spawn_test_pane(&mut mux, Some(Dir::Horizontal));
     assert!(mux.focus_pane(target));
     (mux, target, sibling)
+}
+
+fn apply_mux_title_edit(mux: &mut Mux, state: &super::TitleEditState) -> bool {
+    super::apply_mux_title_edit(mux, state, &mut Default::default())
 }
 
 pub(super) fn title_test_tab_mux(count: usize) -> (Mux, Vec<u64>) {

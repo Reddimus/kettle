@@ -8,14 +8,13 @@ deferred, and what closes it.
 - **D-Bus maintenance notices.** The product graph accepts the informational
   unmaintained notices RUSTSEC-2026-0370/0371/0372 for `zvariant`,
   `zvariant_derive` and `zbus_names`, which zbus 5 pulls in.
-  `scripts/check-dbus-scope.py` guards their exact reverse graph and registry
-  sources; `cargo audit --deny warnings` stays enforced for every other notice,
-  and the vendor-validation and fuzz graphs have no waiver. zbus 6 drops the
-  three crates, but `accesskit_unix` and `atspi` still require zbus 5, so moving
-  Kettle's own zbus alone would ship both majors and keep the crates. Close
+  `scripts/check-dbus-scope.py` guards their exact reverse graph, registry
+  sources and the [patched zbus 5](../vendor/README.md#zbus-5190) used by
+  Kettle, `accesskit_unix` and `atspi`. The vendor-validation and fuzz graphs
+  have no waiver. Moving Kettle alone would leave all three crates. Close
   when an `accesskit_unix` release builds on zbus 6: move it and Kettle's zbus
-  together (porting `dbus_bound` to zbus 6's transport), then remove the three
-  audit ignores and `scripts/check-dbus-scope.py`.
+  together (porting `dbus_bound` to zbus 6's transport), then remove the
+  backport, the three audit ignores and `scripts/check-dbus-scope.py`.
 - **Upstream `lru` advisory.** `Cargo.lock` pins `lru 0.16.4` through
   `glyphon 0.12.0`, and `audit.yml` and `just audit` ignore RUSTSEC-2026-0253.
   The glyphon path does not call the affected `pop()`, and a fork would add
@@ -29,9 +28,11 @@ deferred, and what closes it.
   double merman-render. 0.9.4's resource policy already refuses deep nesting
   with `RenderResource`, behind the worker's deadline, watchdog and CPU and
   address-space limits. Close by moving the family to a reviewed 0.12 or later
-  release, with its license notices and `dependency_contract.rs`.
+  release, with its license notices and
+  `crates/kettle-media-render/tests/dependency_contract.rs`.
 - **`skrifa` held at 0.49 with resvg/usvg 0.50 and hayro 0.9.** Kettle pins
-  `skrifa` to the version usvg builds (`dependency_contract.rs`), and
+  `skrifa` to the version usvg builds
+  (`crates/kettle-media-render/tests/dependency_contract.rs`), and
   `hayro-font` uses the same one. `skrifa` 0.50 needs resvg/usvg 0.51 and
   hayro 0.10 together. resvg 0.51 renders filters with a new crate, replaces
   fontdb lookup with a `FontResolver` trait and bounds unfiltered layers to
@@ -107,7 +108,7 @@ deferred, and what closes it.
   private file and replacing the original through a held handle, with a
   Windows test that keeps a `WRITE_DAC`-only handle open across the call.
 - **`scripts/install.ps1` deduplication and shipped test/fault-injection seams.**
-  The 6,160-line Windows installer duplicates C# and PowerShell helpers and
+  The Windows installer duplicates C# and PowerShell helpers and
   ships `$IntegrationTestRoot` and `KETTLE_INSTALLER_*` hooks. Deferred because
   a full rewrite should land in its own Windows-tested change. Close by merging
   the duplicated C#/PowerShell helpers and removing or stripping those hooks

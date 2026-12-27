@@ -4,7 +4,8 @@
 use super::gpu::{
     BackendPlatform, EarlyGpuInstance, EarlyValue, OwnedGpuDisplayHandle,
     early_vulkan_instance_applies_for, finish_glyph_pipeline, gpu_instance_for_backends,
-    instance_descriptor, instance_for_attempt, pipelines_compile_on_threads, start_glyph_build,
+    instance_descriptor, instance_for_attempt, pipelines_compile_on_threads, run_in_error_scopes,
+    start_glyph_build,
 };
 use super::gpu_tests::{gpu_test_config, gpu_test_guard};
 use super::{Config, Renderer};
@@ -508,4 +509,38 @@ fn only_a_renderer_with_its_own_device_compiles_on_worker_threads() {
         4
     );
     assert!(with_gpu.contains("let glyph_build = start_glyph_build(on_threads, &device, format);"));
+}
+
+/// Initial surface configuration runs inside error scopes so a failing
+/// configure returns `Err` instead of leaving an unconfigured surface behind.
+#[test]
+fn initial_surface_configure_captures_device_errors() {
+    let src = super::production_source();
+    let with_gpu = src
+        .split_once("fn with_gpu(")
+        .expect("with_gpu")
+        .1
+        .split_once("\n    }\n")
+        .expect("end of with_gpu")
+        .0;
+    assert!(
+        with_gpu.contains("run_in_error_scopes(&device, || surface.configure(&device, &config))")
+    );
+
+    let _serialized = gpu_test_guard();
+    let cfg = gpu_test_config();
+    let Some(renderer) = Renderer::headless_for_tests(&cfg, 64, 64).expect("renderer") else {
+        eprintln!("no GPU adapter on this host; skipped");
+        return;
+    };
+    let device = renderer.gpu().device.clone();
+    assert!(run_in_error_scopes(&device, || {}).is_ok());
+    let err = run_in_error_scopes(&device, || {
+        drop(super::GlyphPipeline::compile(
+            &device,
+            wgpu::TextureFormat::Rgba8Uint,
+        ));
+    })
+    .expect_err("validation error must be captured");
+    assert!(matches!(err, wgpu::Error::Validation { .. }), "{err:?}");
 }

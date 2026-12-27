@@ -311,6 +311,29 @@ fn mcp_stdio_discovery_without_metadata_preserves_legacy_lifecycle() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn mcp_self_test_requires_a_successful_command() {
+    for (missing, code) in [(true, 125), (false, 7)] {
+        let root = kettle_test_support::private_tempdir("kettle-self-test-");
+        if !missing {
+            kettle_test_support::write_executable_fixture(
+                &root.path().join("echo"),
+                "#!/bin/sh\necho \"$@\"\nexit 7\n",
+            )
+            .unwrap();
+        }
+        let output = kettle(root.path())
+            .args(["mcp", "--self-test"])
+            .env("PATH", root.path())
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{stderr}");
+        assert!(stderr.contains(&format!("exit code: {code}")), "{stderr}");
+    }
+}
+
 #[test]
 fn mcp_stdio_initialize_list_and_kettle_run() {
     #[cfg(windows)]
@@ -380,10 +403,6 @@ fn mcp_stdio_initialize_list_and_kettle_run() {
     let text = call["result"]["content"][0]["text"]
         .as_str()
         .expect("tool text");
-    if text.contains("cannot start PTY") || text.contains("PTY") {
-        eprintln!("skipping kettle_run assertion: no PTY available");
-        return;
-    }
     assert_eq!(
         call["result"].get("isError").and_then(Value::as_bool),
         Some(false),
@@ -993,4 +1012,60 @@ fn kettle_show_completes_in_both_modes_and_eras() {
             }
         }
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn closed_stderr_preserves_mcp_child_cleanup() {
+    let registry = kettle_test_support::private_tempdir("kettle-mcp-stderr-");
+    let pid_file = registry.path().join("pid");
+    let argv = [
+        "sh",
+        "-c",
+        r#"echo $$ > "$1"; exec sleep 30"#,
+        "sh",
+        pid_file.to_str().unwrap(),
+    ];
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let mut child = kettle(registry.path())
+        .arg("mcp")
+        .env("RUST_LOG", "debug")
+        .env_remove("KETTLE_PID")
+        .env_remove("KETTLE_PANE_ID")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(writer)
+        .spawn()
+        .unwrap();
+    {
+        let mut stdin = child.stdin.take().unwrap();
+        let request = json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                "io.modelcontextprotocol/clientCapabilities": {}},
+                "name": "kettle_run", "arguments": {"command": argv, "timeout_s": 1}}
+        });
+        writeln!(stdin, "{request}").unwrap();
+    }
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(0), "mcp: {}", output.status);
+    let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        reply["result"]["structuredContent"]["exit_code"], 124,
+        "{reply}"
+    );
+    let pid: libc::pid_t = std::fs::read_to_string(&pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(pid > 1);
+    // SAFETY: signal zero only probes the fixture's positive PID.
+    let result = unsafe { libc::kill(pid, 0) };
+    assert_eq!(result, -1, "child {pid} is still running");
+    assert_eq!(
+        std::io::Error::last_os_error().raw_os_error(),
+        Some(libc::ESRCH)
+    );
 }

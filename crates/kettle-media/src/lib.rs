@@ -262,104 +262,6 @@ fn validate_windows_path(bytes: &[u8]) -> Result<(), ValidationError> {
     Ok(())
 }
 
-#[cfg(test)]
-mod native_path_tests {
-    use super::*;
-    fn wide(s: &str) -> Vec<u8> {
-        s.encode_utf16().flat_map(u16::to_le_bytes).collect()
-    }
-    #[test]
-    fn display_basename_preserves_unicode_and_never_exposes_parent_directories() {
-        let base = if cfg!(windows) { "C:\\media" } else { "/media" };
-        let path =
-            NativePath::from_path(&std::path::Path::new(base).join("caf\u{e9}.svg")).unwrap();
-        assert_eq!(path.file_name_lossy().as_deref(), Some("caf\u{e9}.svg"));
-        let root = if cfg!(windows) { "C:\\" } else { "/" };
-        assert_eq!(
-            NativePath::from_path(std::path::Path::new(root))
-                .unwrap()
-                .file_name_lossy(),
-            None
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn display_basename_does_not_modify_non_utf8_native_bytes() {
-        let bytes = b"/media/diagram-\xff.svg".to_vec();
-        let path = NativePath::new(bytes.clone()).unwrap();
-        assert_eq!(
-            path.file_name_lossy().as_deref(),
-            Some("diagram-\u{fffd}.svg")
-        );
-        assert_eq!(path.as_bytes(), bytes);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn display_basename_does_not_modify_unpaired_native_surrogates() {
-        let mut bytes = wide("C:\\media\\diagram-");
-        bytes.extend(0xd800u16.to_le_bytes());
-        bytes.extend(wide(".svg"));
-        let path = NativePath::new(bytes.clone()).unwrap();
-        assert_eq!(
-            path.file_name_lossy().as_deref(),
-            Some("diagram-\u{fffd}.svg")
-        );
-        assert_eq!(path.as_bytes(), bytes);
-    }
-
-    #[test]
-    fn from_path_is_the_native_encoding() {
-        let path = if cfg!(windows) {
-            "C:\\media\\caf\u{e9}.svg"
-        } else {
-            "/media/caf\u{e9}.svg"
-        };
-        let native = if cfg!(windows) {
-            wide(path)
-        } else {
-            path.as_bytes().to_vec()
-        };
-        assert_eq!(
-            NativePath::from_path(std::path::Path::new(path))
-                .unwrap()
-                .as_bytes(),
-            native
-        );
-    }
-
-    #[test]
-    fn windows_absolute_syntax_without_lossy_conversion() {
-        for s in [
-            "C:\\media",
-            "C:/media",
-            "\\\\server\\share\\file",
-            "//server/share",
-            "\\\\?\\C:\\media",
-        ] {
-            assert!(validate_windows_path(&wide(s)).is_ok(), "{s}");
-        }
-        for s in [
-            "media",
-            "C:media",
-            "\\media",
-            "\\\\server",
-            "\\\\server\\",
-            "\\\\server\\\\share",
-            "C:\\bad\0path",
-        ] {
-            assert!(validate_windows_path(&wide(s)).is_err(), "{s}");
-        }
-        assert!(validate_windows_path(&[1]).is_err());
-        assert!(validate_windows_path(&vec![1; MAX_PATH_BYTES + 2]).is_err());
-        // Native Windows paths can contain unpaired surrogates; preserve them.
-        let mut path = wide("C:\\");
-        path.extend(0xd800u16.to_le_bytes());
-        assert!(validate_windows_path(&path).is_ok());
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ExternalAttested {
     pub dev: u64,
@@ -1796,4 +1698,102 @@ pub(crate) fn validate_fences(
         return Err(ValidationError::IndexOutOfRange);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod native_path_tests {
+    use super::*;
+    fn wide(s: &str) -> Vec<u8> {
+        s.encode_utf16().flat_map(u16::to_le_bytes).collect()
+    }
+    #[test]
+    fn display_basename_preserves_unicode_and_never_exposes_parent_directories() {
+        let base = if cfg!(windows) { "C:\\media" } else { "/media" };
+        let path =
+            NativePath::from_path(&std::path::Path::new(base).join("caf\u{e9}.svg")).unwrap();
+        assert_eq!(path.file_name_lossy().as_deref(), Some("caf\u{e9}.svg"));
+        let root = if cfg!(windows) { "C:\\" } else { "/" };
+        assert_eq!(
+            NativePath::from_path(std::path::Path::new(root))
+                .unwrap()
+                .file_name_lossy(),
+            None
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn display_basename_does_not_modify_non_utf8_native_bytes() {
+        let bytes = b"/media/diagram-\xff.svg".to_vec();
+        let path = NativePath::new(bytes.clone()).unwrap();
+        assert_eq!(
+            path.file_name_lossy().as_deref(),
+            Some("diagram-\u{fffd}.svg")
+        );
+        assert_eq!(path.as_bytes(), bytes);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn display_basename_does_not_modify_unpaired_native_surrogates() {
+        let mut bytes = wide("C:\\media\\diagram-");
+        bytes.extend(0xd800u16.to_le_bytes());
+        bytes.extend(wide(".svg"));
+        let path = NativePath::new(bytes.clone()).unwrap();
+        assert_eq!(
+            path.file_name_lossy().as_deref(),
+            Some("diagram-\u{fffd}.svg")
+        );
+        assert_eq!(path.as_bytes(), bytes);
+    }
+
+    #[test]
+    fn from_path_is_the_native_encoding() {
+        let path = if cfg!(windows) {
+            "C:\\media\\caf\u{e9}.svg"
+        } else {
+            "/media/caf\u{e9}.svg"
+        };
+        let native = if cfg!(windows) {
+            wide(path)
+        } else {
+            path.as_bytes().to_vec()
+        };
+        assert_eq!(
+            NativePath::from_path(std::path::Path::new(path))
+                .unwrap()
+                .as_bytes(),
+            native
+        );
+    }
+
+    #[test]
+    fn windows_absolute_syntax_without_lossy_conversion() {
+        for s in [
+            "C:\\media",
+            "C:/media",
+            "\\\\server\\share\\file",
+            "//server/share",
+            "\\\\?\\C:\\media",
+        ] {
+            assert!(validate_windows_path(&wide(s)).is_ok(), "{s}");
+        }
+        for s in [
+            "media",
+            "C:media",
+            "\\media",
+            "\\\\server",
+            "\\\\server\\",
+            "\\\\server\\\\share",
+            "C:\\bad\0path",
+        ] {
+            assert!(validate_windows_path(&wide(s)).is_err(), "{s}");
+        }
+        assert!(validate_windows_path(&[1]).is_err());
+        assert!(validate_windows_path(&vec![1; MAX_PATH_BYTES + 2]).is_err());
+        // Native Windows paths can contain unpaired surrogates; preserve them.
+        let mut path = wide("C:\\");
+        path.extend(0xd800u16.to_le_bytes());
+        assert!(validate_windows_path(&path).is_ok());
+    }
 }

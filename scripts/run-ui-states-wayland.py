@@ -30,12 +30,6 @@ LIMIT = 16 * 1024 * 1024
 ADOPTED_BATCH = 32
 ADOPTED_BATCHES = 32
 ADOPTED_INVENTORY_BYTES = 64 * 1024
-# CI's launch cwd (/home/runner/work/kettle/kettle) picks slot 4 in both
-# themes' deduped Peacock pools. Keep those baseline colors in any checkout.
-BASELINE_ACCENTS = {
-    'theme = TokyoNight Night': '#7dcfff',
-    'theme = Kettle Day': '#016b90',
-}
 SOURCES = [
     'https://wayland.pages.freedesktop.org/weston/toc/running-weston.html',
     'https://gitlab.freedesktop.org/wayland/weston/-/raw/13.0/man/weston.man',
@@ -526,12 +520,8 @@ def guarded_smoke(smoke, directory, native):
     """Keep the original helper's PTY ownership and cleanup; retain every log."""
     class Guarded(smoke.LiveKettle):
         def __enter__(self):
-            accent = next((BASELINE_ACCENTS[line] for line in read_text(self.cfg).splitlines()
-                           if line in BASELINE_ACCENTS), None)
-            if accent is None:
-                raise RuntimeError('capture config is missing a supported fixture theme')
             with self.cfg.open('a', encoding='utf-8') as config:
-                config.write(f'\nrenderer = auto\naccent-color = {accent}\n')
+                config.write('\nrenderer = auto\n')
             try:
                 live = super().__enter__()
             except BaseException:
@@ -573,7 +563,7 @@ def guarded_smoke(smoke, directory, native):
             target = directory / f'fixture-{index:03d}.log'
             if self.log.exists():
                 # As read: no newline translation (Windows would double a CRLF).
-                target.write_text(read_text(self.log), encoding='utf-8', newline='')
+                target.write_bytes(read_text(self.log).encode('utf-8'))
             with (directory / 'fixtures.jsonl').open('a', encoding='utf-8') as output:
                 output.write(json.dumps({'log': target.name, 'pid': self.proc.pid if self.proc else None,
                                          'cleanup': getattr(self, '_termination_receipt', None)}) + '\n')

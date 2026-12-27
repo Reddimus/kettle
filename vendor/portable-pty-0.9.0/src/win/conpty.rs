@@ -119,11 +119,13 @@ fn configure_pipe_nowait(writer: &FileDescriptor) -> anyhow::Result<()> {
 
 /// A `PIPE_NOWAIT` byte-pipe writer with a conforming [`Write`] contract.
 ///
-/// Windows reports a temporarily full nonblocking byte pipe as a successful
-/// zero-byte write. Rust reserves `Ok(0)` on nonempty input for a writer that
-/// can no longer accept bytes, so [`Write::write_all`] turns it into
-/// `WriteZero`. Normalize that transient state to `WouldBlock`; callers can
-/// then retry without mistaking backpressure for a permanent failure.
+/// Windows reports a nonblocking byte-pipe write whose length exceeds the
+/// remaining pipe quota as a successful zero-byte write (including writes
+/// larger than an empty pipe's buffer). Rust reserves `Ok(0)` on nonempty
+/// input for a writer that can no longer accept bytes, so [`Write::write_all`]
+/// turns it into `WriteZero`. Cap each attempt at 4 KiB and halve on zero
+/// progress down to 1 byte so partial quota remains usable, normalizing a full
+/// pipe to `WouldBlock`.
 struct NonblockingPipeWriter {
     inner: FileDescriptor,
 }
@@ -137,12 +139,22 @@ impl NonblockingPipeWriter {
 
 impl Write for NonblockingPipeWriter {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        match self.inner.write(buf) {
-            Ok(0) if !buf.is_empty() => Err(io::Error::new(
-                io::ErrorKind::WouldBlock,
-                "ConPTY input pipe is temporarily full",
-            )),
-            result => result,
+        if buf.is_empty() {
+            return self.inner.write(buf);
+        }
+
+        let mut len = buf.len().min(4096);
+        loop {
+            match self.inner.write(&buf[..len]) {
+                Ok(0) if len > 1 => len /= 2,
+                Ok(0) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::WouldBlock,
+                        "ConPTY input pipe is temporarily full",
+                    ));
+                }
+                result => return result,
+            }
         }
     }
 
@@ -236,6 +248,25 @@ mod tests {
             fill_started.elapsed()
         );
 
+        let mut drained_256 = [0u8; 256];
+        std::io::Read::read_exact(&mut reader, &mut drained_256).expect("read 256 pipe bytes");
+        assert!(drained_256.iter().all(|&b| b == b'x'));
+        let partial_256 = writer
+            .write(&[b'y'; 1024])
+            .expect("partial-quota write must succeed after draining 256 bytes");
+        assert!(
+            (1..=256).contains(&partial_256),
+            "expected 1..=256 bytes written into 256-byte quota, got {}",
+            partial_256
+        );
+        loop {
+            match writer.write(b"x") {
+                Ok(written) => assert_eq!(written, 1),
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
+                Err(error) => panic!("unexpected nonblocking pipe error: {}", error),
+            }
+        }
+
         let (byte_tx, byte_rx) = std::sync::mpsc::sync_channel(1);
         let (release_tx, release_rx) = std::sync::mpsc::sync_channel(0);
         let reader_thread = std::thread::spawn(move || {
@@ -246,7 +277,7 @@ mod tests {
         });
         let started = Instant::now();
         let written = loop {
-            match writer.write(b"y") {
+            match writer.write(&[b'y'; 1024]) {
                 Ok(written) => break written,
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
                 Err(error) => panic!("unexpected nonblocking pipe error: {}", error),
@@ -261,5 +292,22 @@ mod tests {
         assert_eq!(byte_rx.recv().expect("receive read byte"), [b'x']);
         release_tx.send(()).expect("release read handle");
         reader_thread.join().expect("join pipe reader");
+
+        let large_pipe = Pipe::new().expect("create second anonymous byte pipe");
+        let mut large_reader = large_pipe.read;
+        let mut large_writer = NonblockingPipeWriter::new(large_pipe.write)
+            .expect("enable conforming PIPE_NOWAIT writer");
+        let large_written = large_writer
+            .write(&[b'z'; 8192])
+            .expect("large write on empty pipe must make progress");
+        assert!(
+            large_written > 0 && large_written <= 4096,
+            "expected 1..=4096 bytes written to empty pipe, got {}",
+            large_written
+        );
+        let mut large_read = vec![0u8; large_written];
+        std::io::Read::read_exact(&mut large_reader, &mut large_read)
+            .expect("read large write bytes");
+        assert!(large_read.iter().all(|&b| b == b'z'));
     }
 }

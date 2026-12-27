@@ -1,7 +1,7 @@
 use super::*;
 
 pub(super) fn lane_is_uncovered(overlay: Option<crate::media::Overlay>, pane: u64) -> bool {
-    overlay.is_none_or(|open| !(open.theater || open.fullscreen) || open.pane == pane)
+    overlay.is_none_or(|open| !open.covers_window() || open.pane == pane)
 }
 
 /// A sender line naming `program` and its `signer`, with where each sits in
@@ -240,16 +240,25 @@ pub(super) fn open_preview_lane(
     ws.mux.open_lane(pane, side, fraction)
 }
 
+pub(super) fn current_lane_preview(
+    ws: &WindowState,
+    pane: u64,
+) -> Option<&crate::media::LanePreview> {
+    let preview = ws.lane_previews.get(&pane)?;
+    let item = preview_item(ws, pane)?;
+    preview.serves(item.id, item.generation).then_some(preview)
+}
+
+pub(super) fn active_lane_preview(ws: &WindowState, pane: u64) -> bool {
+    current_lane_preview(ws, pane).is_some_and(crate::media::LanePreview::active)
+}
+
 pub(super) fn current_lane_playback(
     ws: &WindowState,
     pane: u64,
 ) -> Option<&crate::media::LanePlayback> {
     let item = preview_item(ws, pane)?;
-    if ws
-        .lane_previews
-        .get(&pane)
-        .is_some_and(|preview| preview.serves(item.id, item.generation) && preview.active())
-    {
+    if active_lane_preview(ws, pane) {
         return None;
     }
     ws.lane_playbacks
@@ -262,14 +271,9 @@ pub(super) fn preview_pending(
     render: &crate::media::LaneRender,
     ticket: u64,
 ) -> bool {
-    preview_item(window, render.pane)
-        .is_some_and(|item| (item.id, item.generation) == (render.item, render.generation))
-        && window
-            .lane_previews
-            .get(&render.pane)
-            .is_some_and(|preview| {
-                preview.waits_on() == Some(ticket) && preview.serves(render.item, render.generation)
-            })
+    current_lane_preview(window, render.pane).is_some_and(|preview| {
+        preview.waits_on() == Some(ticket) && preview.serves(render.item, render.generation)
+    })
 }
 
 /// What a lane's render of its item is worth when it comes back.

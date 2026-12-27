@@ -2068,78 +2068,6 @@ pub(super) fn release_tab_close(
     )
 }
 
-#[cfg(test)]
-mod strip_button_tests {
-    use super::{NewTabHoverTarget, press_strip_button, release_strip_button};
-
-    fn strip() -> kettle_render::TabBar {
-        let mut bar = kettle_render::TabBar::hidden();
-        bar.height = 28.0;
-        bar.band = (0.0, 0.0, 800.0, 28.0);
-        bar.search = (8.0, 0.0, 28.0, 28.0);
-        bar.new_tab = (40.0, 0.0, 28.0, 28.0);
-        bar.new_tab_menu = (68.0, 0.0, 20.0, 28.0);
-        bar
-    }
-
-    fn at(ws: &mut crate::window_state::WindowState, (x, y): (f32, f32)) {
-        ws.cursor = winit::dpi::PhysicalPosition::new(f64::from(x), f64::from(y));
-    }
-
-    /// `+` and Find act on a release back over themselves and nowhere else:
-    /// pressing does nothing yet, dragging off and releasing cancels, and
-    /// releasing over the other button does not run it. The `▾` is not
-    /// theirs, and a release with nothing armed goes on to the window.
-    #[test]
-    fn plus_and_find_act_on_a_release_over_themselves() {
-        let bar = strip();
-        let mut ws = crate::window_state::WindowState::new(0, crate::mux::Mux::new());
-        assert_eq!(release_strip_button(&mut ws, |_| strip()), None);
-        assert!(
-            !press_strip_button(&mut ws, &bar, (78.0, 14.0)),
-            "the menu button"
-        );
-        assert!(
-            !press_strip_button(&mut ws, &bar, (400.0, 14.0)),
-            "empty strip"
-        );
-        for (button, target, other) in [
-            ((54.0, 14.0), NewTabHoverTarget::Plus, (22.0, 14.0)),
-            ((22.0, 14.0), NewTabHoverTarget::Search, (54.0, 14.0)),
-        ] {
-            ws.held_buttons.pressed(0, None, (0, 0));
-            assert!(press_strip_button(&mut ws, &bar, button));
-            assert!(
-                ws.pressed_new_tab || ws.pressed_search,
-                "{target:?} shows pressed"
-            );
-            at(&mut ws, button);
-            assert_eq!(
-                release_strip_button(&mut ws, |_| strip()),
-                Some(Some(target))
-            );
-            assert!(!ws.pressed_new_tab && !ws.pressed_search);
-            assert_eq!(ws.held_buttons.dragging(), None, "the press is over");
-            assert_eq!(release_strip_button(&mut ws, |_| strip()), None, "once");
-            // Press, drag off and release: cancelled.
-            for off in [(400.0, 14.0), (54.0, 200.0), other] {
-                assert!(press_strip_button(&mut ws, &bar, button));
-                at(&mut ws, off);
-                assert_eq!(
-                    release_strip_button(&mut ws, |_| strip()),
-                    Some(None),
-                    "{target:?} released at {off:?}"
-                );
-            }
-        }
-        // A modal that opened while the button was held keeps the release.
-        assert!(press_strip_button(&mut ws, &bar, (54.0, 14.0)));
-        at(&mut ws, (54.0, 14.0));
-        ws.palette_input = Some((crate::text_editor::TextEditor::default(), 0));
-        assert_eq!(release_strip_button(&mut ws, |_| strip()), Some(None));
-    }
-}
-
 /// What in the tab bar is under the pointer. A change between two pointer
 /// moves calls for a redraw.
 pub(super) type TabBarHover = (
@@ -3139,5 +3067,77 @@ impl App {
                 })
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod strip_button_tests {
+    use super::{NewTabHoverTarget, press_strip_button, release_strip_button};
+
+    fn strip() -> kettle_render::TabBar {
+        let mut bar = kettle_render::TabBar::hidden();
+        bar.height = 28.0;
+        bar.band = (0.0, 0.0, 800.0, 28.0);
+        bar.search = (8.0, 0.0, 28.0, 28.0);
+        bar.new_tab = (40.0, 0.0, 28.0, 28.0);
+        bar.new_tab_menu = (68.0, 0.0, 20.0, 28.0);
+        bar
+    }
+
+    fn at(ws: &mut crate::window_state::WindowState, (x, y): (f32, f32)) {
+        ws.cursor = winit::dpi::PhysicalPosition::new(f64::from(x), f64::from(y));
+    }
+
+    /// `+` and Find act on a release back over themselves and nowhere else:
+    /// pressing does nothing yet, dragging off and releasing cancels, and
+    /// releasing over the other button does not run it. The `▾` is not
+    /// theirs, and a release with nothing armed goes on to the window.
+    #[test]
+    fn plus_and_find_act_on_a_release_over_themselves() {
+        let bar = strip();
+        let mut ws = crate::window_state::WindowState::new(0, crate::mux::Mux::new());
+        assert_eq!(release_strip_button(&mut ws, |_| strip()), None);
+        assert!(
+            !press_strip_button(&mut ws, &bar, (78.0, 14.0)),
+            "the menu button"
+        );
+        assert!(
+            !press_strip_button(&mut ws, &bar, (400.0, 14.0)),
+            "empty strip"
+        );
+        for (button, target, other) in [
+            ((54.0, 14.0), NewTabHoverTarget::Plus, (22.0, 14.0)),
+            ((22.0, 14.0), NewTabHoverTarget::Search, (54.0, 14.0)),
+        ] {
+            ws.held_buttons.pressed(0, None, (0, 0));
+            assert!(press_strip_button(&mut ws, &bar, button));
+            assert!(
+                ws.pressed_new_tab || ws.pressed_search,
+                "{target:?} shows pressed"
+            );
+            at(&mut ws, button);
+            assert_eq!(
+                release_strip_button(&mut ws, |_| strip()),
+                Some(Some(target))
+            );
+            assert!(!ws.pressed_new_tab && !ws.pressed_search);
+            assert_eq!(ws.held_buttons.dragging(), None, "the press is over");
+            assert_eq!(release_strip_button(&mut ws, |_| strip()), None, "once");
+            // Press, drag off and release: cancelled.
+            for off in [(400.0, 14.0), (54.0, 200.0), other] {
+                assert!(press_strip_button(&mut ws, &bar, button));
+                at(&mut ws, off);
+                assert_eq!(
+                    release_strip_button(&mut ws, |_| strip()),
+                    Some(None),
+                    "{target:?} released at {off:?}"
+                );
+            }
+        }
+        // A modal that opened while the button was held keeps the release.
+        assert!(press_strip_button(&mut ws, &bar, (54.0, 14.0)));
+        at(&mut ws, (54.0, 14.0));
+        ws.palette_input = Some((crate::text_editor::TextEditor::default(), 0));
+        assert_eq!(release_strip_button(&mut ws, |_| strip()), Some(None));
     }
 }

@@ -27,6 +27,104 @@ pub(super) fn generated_tab_group_name(
         .clone()
 }
 
+pub(super) fn toggle_group(
+    ws: &mut WindowState,
+    windows: &std::collections::BTreeMap<u64, WindowState>,
+    tab_scope: bool,
+) {
+    use crate::mux::GroupOrigin;
+
+    let (pane_ids, cached) = if tab_scope {
+        let Some(tab) = ws.mux.tabs.get(ws.mux.active) else {
+            return;
+        };
+        (
+            tab.root.leaf_ids(),
+            tab.generated_group_name
+                .clone()
+                .map(|name| (name, GroupOrigin::Tab)),
+        )
+    } else {
+        (
+            ws.mux.panes.keys().copied().collect(),
+            ws.mux
+                .generated_window_group
+                .map(|group| (group.name(), GroupOrigin::Window(group))),
+        )
+    };
+    // A local pane can keep the broadcast name manually while its generated
+    // members are away. Another window's manual claims still reserve the name.
+    let rejoining = cached.as_ref().and_then(|(name, origin)| {
+        (!tab_scope
+            && ws.mux.broadcast_origin == *origin
+            && matches!(&ws.mux.broadcast, BroadcastScope::Group(target) if target == name)
+            && windows
+                .values()
+                .flat_map(|w| w.mux.panes.values())
+                .any(|p| p.group_membership() == Some((name, *origin))))
+        .then_some(name.as_str())
+    });
+    let reserved: HashSet<_> = windows
+        .values()
+        .flat_map(|window| window.mux.group_claims())
+        .chain(
+            ws.mux
+                .group_claims()
+                .filter(|(name, _)| Some(*name) != rejoining),
+        )
+        .filter(|(name, origin)| {
+            cached
+                .as_ref()
+                .is_none_or(|(saved, owner)| saved != *name || owner != origin)
+        })
+        .map(|(name, _)| name.to_owned())
+        .collect();
+    let (name, origin) = if let Some((name, origin)) = cached
+        && (!reserved.contains(&name)
+            || pane_ids.iter().any(|id| {
+                ws.mux.panes.get(id).and_then(Pane::group_membership) == Some((&name, origin))
+            })) {
+        (name, origin)
+    } else if tab_scope {
+        let tab = &mut ws.mux.tabs[ws.mux.active];
+        tab.generated_group_name = None;
+        (generated_tab_group_name(tab, &reserved), GroupOrigin::Tab)
+    } else {
+        let mut number = ws.seq;
+        loop {
+            let group = crate::session::WindowGroup::Owned {
+                number,
+                owner: ws.seq,
+            };
+            let name = group.name();
+            // Restore can give a different window the original owner's sequence.
+            if !reserved.contains(&name)
+                && !windows
+                    .values()
+                    .any(|w| w.mux.generated_window_group == Some(group))
+            {
+                ws.mux.generated_window_group = Some(group);
+                break (name, GroupOrigin::Window(group));
+            }
+            number = number.wrapping_add(1);
+        }
+    };
+    let grouped = ws
+        .mux
+        .focused()
+        .is_some_and(|p| p.group_name.as_ref() == Some(&name));
+    for id in pane_ids {
+        if let Some(p) = ws.mux.panes.get_mut(&id) {
+            if grouped {
+                p.set_group(None);
+            } else {
+                p.group_name = Some(name.clone());
+                p.group_origin = origin;
+            }
+        }
+    }
+}
+
 pub(super) fn group_scope_is_globally_stale(
     autoclean: bool,
     scope: &BroadcastScope,
@@ -1575,7 +1673,7 @@ impl App {
                     let pane_ids: Vec<u64> = target.mux.panes.keys().copied().collect();
                     for id in pane_ids {
                         if let Some(p) = target.mux.panes.get_mut(&id) {
-                            p.group_name = group.clone();
+                            p.set_group(group.clone());
                         }
                     }
                     if let Some(w) = &target.window {
@@ -1584,47 +1682,7 @@ impl App {
                 }
             }
             Action::ToggleGroupTab | Action::ToggleGroupWindow => {
-                // Terminator parity (window.py:959, :987). It tests the
-                // INVOKING terminal's group and generates the name rather than
-                // asking for one — `Tab N` / `Window group N` — which is what
-                // makes these a toggle at all, where kettle's `GroupTab` and
-                // `GroupWindow` open the name prompt.
-                let tab_scope = matches!(action, Action::ToggleGroupTab);
-                let name = if tab_scope {
-                    let populated = self
-                        .windows
-                        .values()
-                        .chain(std::iter::once(&*ws))
-                        .flat_map(|window| window.mux.panes.values())
-                        .filter_map(|pane| pane.group_name.clone())
-                        .collect();
-                    let index = ws.mux.active;
-                    let Some(tab) = ws.mux.tabs.get_mut(index) else {
-                        return;
-                    };
-                    generated_tab_group_name(tab, &populated)
-                } else {
-                    format!("Window group {}", ws.seq)
-                };
-                let grouped = ws
-                    .mux
-                    .focused()
-                    .and_then(|p| p.group_name.as_deref())
-                    .is_some_and(|g| g == name);
-                let pane_ids: Vec<u64> = if tab_scope {
-                    ws.mux
-                        .tabs
-                        .get(ws.mux.active)
-                        .map(|t| t.root.leaf_ids())
-                        .unwrap_or_default()
-                } else {
-                    ws.mux.panes.keys().copied().collect()
-                };
-                for id in pane_ids {
-                    if let Some(p) = ws.mux.panes.get_mut(&id) {
-                        p.group_name = (!grouped).then(|| name.clone());
-                    }
-                }
+                toggle_group(ws, &self.windows, matches!(action, Action::ToggleGroupTab));
                 if let Some(w) = &ws.window {
                     w.request_redraw();
                 }
@@ -1645,7 +1703,7 @@ impl App {
                 };
                 for id in pane_ids {
                     if let Some(p) = ws.mux.panes.get_mut(&id) {
-                        p.group_name = None;
+                        p.set_group(None);
                     }
                 }
                 if let Some(w) = &ws.window {

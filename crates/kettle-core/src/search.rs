@@ -321,8 +321,8 @@ pub fn term_history_state<T>(term: &Term<T>) -> (bool, u64, u64) {
 
 /// Shift `prev_span` by the non-reflow scrollback growth since `prev_history`
 /// and verify the compiled query still produces that exact match on `term`.
-/// Rejects screen-row shifts if a partial scroll region moved since `prev_history`
-/// because fixed header/footer rows outside the region do not move with history.
+/// Rejects screen-row anchors if a partial scroll occurred since `prev_history`
+/// because rows inside or outside the region do not move uniformly with history.
 pub fn anchor_span_after_output<T>(
     compiled: &mut CompiledSearch,
     term: &Term<T>,
@@ -346,7 +346,7 @@ pub fn anchor_span_with_budget<T>(
         return None;
     }
     let delta_u64 = current_history.1 - prev_history.1;
-    if delta_u64 > 0 && prev_span.end.line >= 0 && prev_history.2 != current_history.2 {
+    if prev_span.end.line >= 0 && prev_history.2 != current_history.2 {
         return None;
     }
     let delta = i32::try_from(delta_u64).ok()?;
@@ -3120,6 +3120,23 @@ mod tests {
             anchor_span_after_output(&mut compiled, &term, scrollback_hit, prev_history)
                 .expect("scrollback match still shifts uniformly");
         assert!(shifted_hist.start.line < scrollback_hit.start.line);
+    }
+
+    #[test]
+    fn anchor_span_rejects_screen_row_on_zero_history_partial_scroll() {
+        let mut term = empty_term(24, 4);
+        feed(&mut term, "header\r\nneedle A\r\nneedle B");
+        let mut compiled = CompiledSearch::compile("needle", CaseSensitivity::Always)
+            .unwrap()
+            .unwrap();
+        let needle_a = search_with(&term, "needle", CaseSensitivity::Always)[0];
+        assert_eq!(needle_a.start.line, 1);
+        let prev_history = term_history_state(&term);
+        // Delete row 2 (1-based) so `needle B` shifts into row 2 without adding scrollback.
+        feed(&mut term, "\x1b[2;1H\x1b[M");
+        assert_eq!(term_history_state(&term).1, prev_history.1);
+        assert_ne!(term_history_state(&term).2, prev_history.2);
+        assert!(anchor_span_with_budget(&mut compiled, &term, needle_a, prev_history, 1).is_none());
     }
 
     #[test]

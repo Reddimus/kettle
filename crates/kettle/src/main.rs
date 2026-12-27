@@ -120,22 +120,23 @@ const EXIT_PENDING_UPDATE_TEMPORARY_FAILURE: i32 = 75;
 mod cli;
 use cli::*;
 
-/// Restore SIGPIPE to its default behavior on Unix. Rust's runtime sets
-/// SIGPIPE to SIG_IGN at startup, which turns `println!` into a panic when
-/// the reader of a pipeline (e.g. `kettle --list-themes | head`) closes
-/// its end early. SIG_DFL makes the process exit silently on EPIPE —
-/// which is what every other CLI tool does, and what shells expect when
-/// chaining commands.
-#[cfg(unix)]
+// Listing commands should exit quietly when a pipeline reader closes early.
 fn reset_sigpipe() {
-    // SAFETY: `signal` is async-signal-safe and we're calling it before
-    // any threads spawn (very top of `main`), so there's no race window.
+    #[cfg(unix)]
+    // SAFETY: SIG_DFL restores the default disposition without a handler.
     unsafe {
         libc::signal(libc::SIGPIPE, libc::SIG_DFL);
     }
 }
-#[cfg(not(unix))]
-fn reset_sigpipe() {}
+
+// A closed diagnostic pipe must not bypass child cleanup or stop the GUI.
+fn ignore_sigpipe() {
+    #[cfg(unix)]
+    // SAFETY: SIG_IGN installs no handler or associated state.
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_IGN);
+    }
+}
 
 /// Install one subscriber for both `log` and `tracing` events. Winit reports a
 /// Wayland dispatch failure through `tracing`, so a log-only initializer loses
@@ -161,6 +162,9 @@ fn init_logging() {
         return;
     }
     tracing_subscriber::fmt()
+        // The fallback retries failed log writes with std::eprintln!, which
+        // panics when stderr itself is a closed pipe.
+        .log_internal_errors(false)
         .with_env_filter(filter)
         .with_target(true)
         // Diagnostics belong on stderr. `tracing_subscriber`'s default writer
@@ -586,7 +590,6 @@ fn main() -> anyhow::Result<()> {
     // Capture panics (message + backtrace) to stderr AND a crash
     // log under the state dir — early so even an early panic lands.
     install_panic_hook();
-    reset_sigpipe();
     init_logging();
     if kettle_update::is_pending_update_helper_invocation() {
         std::process::exit(match kettle_update::run_pending_update_helper() {
@@ -614,12 +617,15 @@ fn main() -> anyhow::Result<()> {
                 install,
             } => (guard, warning, install),
             kettle_update::ProcessStart::PendingUpdate { guard } => {
-                eprintln!(
+                use std::io::Write as _;
+                let _ = writeln!(
+                    std::io::stderr(),
                     "A verified Kettle update is waiting for running windows to close; exiting this old build."
                 );
                 let code = pending_update_exit_code(bare_gui_launch);
                 if code != 0 {
-                    eprintln!(
+                    let _ = writeln!(
+                        std::io::stderr(),
                         "No requested command ran; retry after the other Kettle windows close \
                          (temporary failure, exit {code})."
                     );
@@ -632,13 +638,15 @@ fn main() -> anyhow::Result<()> {
             }
         };
     if let Some(warning) = startup_update_warning.as_deref() {
-        eprintln!("kettle update recovery: {warning}");
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr(), "kettle update recovery: {warning}");
     }
     // Log the build identity once at startup so pasted stderr for a bug
     // report shows which kettle build emitted a warning. `info` is below the
     // default `warn` filter, so the line appears only when the user raises
     // logging (`RUST_LOG=info kettle ...`).
     log::info!("kettle {KETTLE_VERSION} starting");
+    reset_sigpipe();
     let mut cli = Cli::parse();
 
     // Agent-first: subcommands are self-contained non-GUI entry
@@ -661,6 +669,7 @@ fn main() -> anyhow::Result<()> {
                 std::process::exit(2);
             }
             Cmd::Exec(args) => {
+                ignore_sigpipe();
                 let mode = if args.json {
                     exec::OutputMode::Json
                 } else if args.strip_ansi {
@@ -731,6 +740,7 @@ fn main() -> anyhow::Result<()> {
                 std::process::exit(agent_setup::run(args));
             }
             Cmd::Mcp(args) => {
+                ignore_sigpipe();
                 std::process::exit(if args.self_test {
                     mcp::self_test()
                 } else if args.display {
@@ -1288,6 +1298,7 @@ fn main() -> anyhow::Result<()> {
         return Ok(());
     }
 
+    ignore_sigpipe();
     // Resolve --profile if --config didn't override it. --config wins
     // when both are given so a user can quickly debug a profile
     // against an explicit config file.

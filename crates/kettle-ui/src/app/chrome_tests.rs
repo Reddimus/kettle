@@ -2148,13 +2148,7 @@ fn a_modal_taking_the_pointer_cancels_a_held_strip_button() {
         bar
     };
     let bar = strip();
-    let viewer = crate::media::Overlay {
-        pane: 1,
-        origin: None,
-        control: None,
-        theater: false,
-        fullscreen: false,
-    };
+    let viewer = crate::media::Overlay::new(1, None);
     for (button, target) in [
         (centre_of(bar.new_tab), NewTabHoverTarget::Plus),
         (centre_of(bar.search), NewTabHoverTarget::Search),

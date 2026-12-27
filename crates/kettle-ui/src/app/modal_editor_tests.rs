@@ -103,6 +103,46 @@ fn modal_backspace_and_paste_edit_the_active_field() {
 }
 
 #[test]
+fn an_accepted_paste_over_the_same_setting_is_an_edit() {
+    let (key, mods) = paste_chords()[0].clone();
+    let opacity = crate::settings::categories(&[], &[])
+        .into_iter()
+        .flat_map(|c| c.fields)
+        .find(|f| f.key == "background-opacity")
+        .unwrap();
+    let mut cfg = Config {
+        background_opacity: 0.86,
+        ..Default::default()
+    };
+    let original = modals::begin_settings_number_edit(&cfg, &opacity, None).unwrap();
+    cfg.background_opacity = 0.65;
+    let commit = |ws: &WindowState| {
+        modals::classify_number_edit(&cfg, &opacity, ws.settings_text_edit.as_ref().unwrap())
+            .unwrap()
+    };
+    let save = modals::NumberEditCommit::Save(opacity.key, "0.86".into());
+    let text = original.buf.text();
+    for delayed in [false, true] {
+        let mut ws = WindowState::new(0, Mux::new());
+        ws.settings_nav = Some(Default::default());
+        ws.settings_text_edit = Some(original.clone());
+        ws.mods = mods;
+        modals::edit_modal_text(&mut ws, &key, || None, |_| false);
+        assert_eq!(commit(&ws), modals::NumberEditCommit::Unchanged);
+        if delayed {
+            modals::paste_into_modal_field(&mut ws, Ok(text.into())).unwrap();
+        } else {
+            modals::edit_modal_text(&mut ws, &key, || Some(text.into()), |_| false);
+        }
+        assert_eq!(commit(&ws), save);
+        modal_editor_mut(&mut ws).unwrap().undo();
+        assert_eq!(commit(&ws), modals::NumberEditCommit::Unchanged);
+        modal_editor_mut(&mut ws).unwrap().redo();
+        assert_eq!(commit(&ws), save);
+    }
+}
+
+#[test]
 fn review_settings_rejects_oversized_initial_paths() {
     let cap = crate::modal_input::MAX_MODAL_INPUT_BYTES;
     for path in ["x".repeat(cap + 1), "\u{e9}".repeat(cap / 2 + 1)] {

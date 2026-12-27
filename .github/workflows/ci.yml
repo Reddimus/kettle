@@ -39,6 +39,7 @@ jobs:
       - name: Run native shell integration fixtures
         run: |
           python3 scripts/check-shell-integration.py
+          python3 scripts/test-shell-integration-paths.py
           python3 scripts/perf/macos-compare-score-self-test.py ApplePayloadTests AppleWindowCleanupTests
       - name: Run Fish 4 compatibility fixtures
         run: |
@@ -52,8 +53,8 @@ jobs:
             mkdir ".fish-${version}"
             tar -xJf "$archive" -C ".fish-${version}"
             PATH="$PWD/.fish-${version}:$PATH" fish --version | grep -F "fish, version ${version}"
-            PATH="$PWD/.fish-${version}:$PATH" python3 scripts/check-shell-integration.py
-            PATH="$PWD/.fish-${version}:$PATH" python3 scripts/test-shell-integration-paths.py
+            PATH="$PWD/.fish-${version}:$PATH" python3 scripts/check-shell-integration.py --fish-only
+            PATH="$PWD/.fish-${version}:$PATH" python3 scripts/test-shell-integration-paths.py FishIntegrationPathTests
           }
 
           # 4.2 has two names for the Vi insert-mode Tab byte; 4.3 fixed that
@@ -179,7 +180,10 @@ jobs:
           cargo clippy --locked --manifest-path vendor/Cargo.toml --target-dir target/vendor-check -p vte --all-targets --features ansi -- -D warnings
           cargo test --locked --manifest-path vendor/Cargo.toml --target-dir target/vendor-check -p alacritty_terminal
           cargo clippy --locked --manifest-path vendor/Cargo.toml --target-dir target/vendor-check -p alacritty_terminal --all-targets -- -D warnings
-      - name: Vendored clipboard patches
+      - name: Vendored clipboard patches (Windows)
+        if: runner.os == 'Windows'
+        run: python scripts/check-arboard-uri-list.py
+      - name: Vendored clipboard patches (Unix)
         if: runner.os != 'Windows'
         run: python3 scripts/check-arboard-uri-list.py
       - name: Vendored portable-pty patch — native unit and doctest

@@ -766,13 +766,12 @@ fn window_resizes_pass_the_snapped_state_to_the_size_chip() {
         .nth(1)
         .and_then(|s| s.split("\n    }\n").next())
         .expect("apply_window_resize body");
-    assert!(apply.contains("ws.window.as_deref().is_some_and(window_snapped)"));
+    assert!(
+        apply.contains("ws.resize_fullscreen = window.is_some_and(|w| w.fullscreen().is_some())")
+    );
+    assert!(
+        apply.contains("!cfg!(target_os = \"macos\") && window.is_some_and(|w| w.is_maximized())")
+    );
     assert!(apply.contains("window_resize_chip("));
     assert!(!apply.contains("ws.resize_overlay ="));
-    let snapped = src
-        .split("pub(super) fn window_snapped(")
-        .nth(1)
-        .and_then(|s| s.split("\n}\n").next())
-        .expect("window_snapped body");
-    assert!(snapped.contains("!cfg!(target_os = \"macos\") && window.is_maximized()"));
 }

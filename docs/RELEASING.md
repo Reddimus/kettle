@@ -273,8 +273,9 @@ scripts/release.sh X.Y.Z
 The script requires a clean topic branch, the dated changelog heading, and no
 local or remote `vX.Y.Z` tag. It updates the workspace and inter-crate versions,
 `Cargo.lock`, `fuzz/Cargo.lock` (re-resolved offline, so only the workspace
-crates it fuzzes move), the release version in `flake.nix`, and the maintained
-version references in `docs/INSTALL.md` and `docs/VERSION-HISTORY.md`.
+crates it fuzzes move), the version in `flake.nix` and `scripts/install-online.sh`,
+and the maintained version references in `docs/INSTALL.md` and
+`docs/VERSION-HISTORY.md`.
 `README.md` is intentionally excluded so historical release references remain
 immutable. It runs `cargo build --workspace --quiet`, stages its files, and
 unconditionally creates the release commit with `git commit -S`. A missing or
@@ -282,8 +283,22 @@ unusable signing identity therefore aborts the script; release commits cannot be
 unsigned when created by this path.
 
 The script neither pushes the branch nor creates a tag. Review the signed
-commit, push the topic branch, and merge its pull request only after required CI
-passes.
+commit, push the topic branch and wait for required CI.
+
+If the previous release's signed date could be over 90 days old at publication,
+check the [Linux installer window](INSTALL.md#linux) on the cut branch just
+before merging. Review time counts against the 24 hours.
+
+```bash
+cut=$(sed -nE 's/^PREVIOUS_RELEASE="v[0-9.]+@([0-9]+)"$/\1/p' scripts/install-online.sh)
+echo "$((cut + 86400 - $(date -u +%s))) seconds left for publication"
+```
+
+Leave enough time to tag, build and promote the release. If time is short,
+replace only the timestamp after `@` in `PREVIOUS_RELEASE` with the output of
+`date -u +%s`. Sign and push that change, wait for CI and check again before
+merging. If the window expires, users must pin the old version explicitly
+until the new release becomes `latest`.
 
 ## 3. Create the signed release tag
 

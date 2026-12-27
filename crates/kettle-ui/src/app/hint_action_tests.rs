@@ -752,7 +752,7 @@ fn terminal_links_open_through_their_pane() {
     );
     // A lane is measured in its pane's own tab, which need not be showing.
     let show = kettle_test_support::method_body(&src, "show_media_item");
-    assert!(show.contains(".partition_of(pane, self.area(ws), self.layout_style(ws))"));
+    assert!(show.contains("try_lane_panel("));
     assert!(!show.contains("self.pane_partition("));
 }
 

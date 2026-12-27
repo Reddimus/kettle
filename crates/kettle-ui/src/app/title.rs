@@ -695,7 +695,11 @@ pub(super) fn clear_stale_title_edit(mux: &Mux, editing: &mut Option<TitleEditSt
     }
 }
 
-pub(super) fn apply_mux_title_edit(mux: &mut Mux, state: &TitleEditState) -> bool {
+pub(super) fn apply_mux_title_edit(
+    mux: &mut Mux,
+    state: &TitleEditState,
+    windows: &mut std::collections::BTreeMap<u64, WindowState>,
+) -> bool {
     let value = state.input.text();
     match (state.scope, state.bulk, &state.target) {
         (
@@ -733,44 +737,47 @@ pub(super) fn apply_mux_title_edit(mux: &mut Mux, state: &TitleEditState) -> boo
             true
         }
         (TitleEditScope::Group, bulk, target) => {
-            let next = if value.is_empty() {
-                None
-            } else {
-                Some(value.to_string())
-            };
-            match (bulk, target) {
-                (GroupBulkScope::Single, TitleEditTarget::Pane(id)) => {
-                    let Some(pane) = mux.panes.get_mut(id) else {
-                        return false;
-                    };
-                    pane.group_name = next;
-                    true
+            let ids = match (bulk, target) {
+                (GroupBulkScope::Single, TitleEditTarget::Pane(id))
+                    if mux.panes.contains_key(id) =>
+                {
+                    vec![*id]
                 }
                 (GroupBulkScope::Tab, TitleEditTarget::Tab(panes)) => {
                     let Some(idx) = mux.tab_index_of_any_pane(panes) else {
                         return false;
                     };
-                    let ids = mux
-                        .tabs
-                        .get(idx)
-                        .map(|tab| tab.root.leaf_ids())
-                        .unwrap_or_default();
-                    let applied = !ids.is_empty();
-                    for id in ids {
-                        if let Some(pane) = mux.panes.get_mut(&id) {
-                            pane.group_name = next.clone();
-                        }
-                    }
-                    applied
+                    mux.tabs[idx].root.leaf_ids()
                 }
                 (GroupBulkScope::Window, TitleEditTarget::Window) => {
-                    for pane in mux.panes.values_mut() {
-                        pane.group_name = next.clone();
-                    }
-                    true
+                    mux.panes.keys().copied().collect()
                 }
-                _ => false,
+                _ => return false,
+            };
+            for id in ids {
+                if let Some(pane) = mux.panes.get_mut(&id) {
+                    pane.set_group((!value.is_empty()).then(|| value.to_string()));
+                }
             }
+            if !value.is_empty() {
+                // Docking only moves members. A manual assignment can replace
+                // the last generated member of a broadcast in another window.
+                let owners: HashSet<_> = std::iter::once(&*mux)
+                    .chain(windows.values().map(|ws| &ws.mux))
+                    .flat_map(|m| m.panes.values())
+                    .filter(|p| p.group_name.as_deref() == Some(value))
+                    .map(|p| p.group_origin)
+                    .collect();
+                for target in std::iter::once(mux).chain(windows.values_mut().map(|ws| &mut ws.mux))
+                {
+                    if matches!(&target.broadcast, BroadcastScope::Group(name) if name == value)
+                        && !owners.contains(&target.broadcast_origin)
+                    {
+                        target.broadcast_origin = crate::mux::GroupOrigin::Manual;
+                    }
+                }
+            }
+            true
         }
         _ => false,
     }
@@ -877,7 +884,7 @@ impl App {
                 }
                 TitleEditScope::SaveSshHost => self.apply_ssh_host_name(ws, state),
                 TitleEditScope::Tab | TitleEditScope::Pane | TitleEditScope::Group => {
-                    apply_mux_title_edit(&mut ws.mux, &state);
+                    apply_mux_title_edit(&mut ws.mux, &state, &mut self.windows);
                 }
             }
         }

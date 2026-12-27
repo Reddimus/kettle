@@ -458,3 +458,42 @@ fn window_paths_check_their_own_backend_for_gpu_loss() {
         "only App::gpu_lost and the GPU branch of try_recover_window_renderer read the device"
     );
 }
+
+#[test]
+fn dx12_rebuild_retains_window_state_until_a_retry_succeeds() {
+    let mut ws = cpu_window_for_gpu_recovery_test(1);
+    let old = ws.renderer.as_mut().unwrap();
+    old.set_font_size(23.0);
+    let (completion, reply) = std::sync::mpsc::channel();
+    old.set_pending_screenshot(kettle_render::ScreenshotRequest {
+        out_path: "queued.png".into(),
+        output_policy: kettle_render::ScreenshotOutputPolicy::UserSelected,
+        crop: None,
+        completion: Some(completion),
+        cancellation: None,
+        recovery_wake: None,
+    })
+    .unwrap();
+    let cfg = kettle_config::Config::default();
+    let failed = super::rebuild_window_gpu_renderer(&mut ws, &cfg, true, || {
+        anyhow::bail!("configuration failed")
+    });
+    assert!(failed.is_err());
+    assert!(ws.renderer.is_none() && ws.renderer_recovery.is_some());
+    let mut replacement = super::rebuild_window_gpu_renderer(&mut ws, &cfg, true, || {
+        kettle_render::Renderer::new_cpu_offscreen(64, 32, 1.0, &cfg, None)
+    })
+    .unwrap();
+    assert_eq!(replacement.font_size(), 23.0);
+    let queued = replacement.take_pending_screenshot().unwrap();
+    queued
+        .completion
+        .unwrap()
+        .send(Ok(queued.out_path))
+        .unwrap();
+    assert_eq!(
+        reply.try_recv().unwrap().unwrap(),
+        std::path::Path::new("queued.png")
+    );
+    assert!(ws.renderer_recovery.is_none());
+}

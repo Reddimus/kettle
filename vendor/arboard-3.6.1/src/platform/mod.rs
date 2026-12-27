@@ -21,3 +21,6 @@ pub use osx::*;
 	all(unix, not(any(target_os = "macos", target_os = "android", target_os = "emscripten")))
 ))]
 mod x11_incr;
+
+#[cfg(all(feature = "image-data", not(target_os = "macos")))]
+mod pasted_image;

@@ -18,6 +18,9 @@
 
 use crate::process::ProcessIdentity;
 
+#[cfg(target_os = "macos")]
+pub use imp::{AuditToken, audit_token};
+
 /// A code requirement in Apple's requirement language. Only Kettle's own
 /// constants make one: a requirement that fails to parse makes the Security
 /// framework throw past its C interface, so text from outside never reaches
@@ -222,7 +225,7 @@ mod imp {
     /// sixth word and its pid version, which an exec changes, in the eighth.
     #[repr(C)]
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub(super) struct AuditToken {
+    pub struct AuditToken {
         val: [u32; 8],
     }
 
@@ -490,7 +493,7 @@ mod imp {
     }
 
     /// The audit token of the process with `pid` now.
-    pub(super) fn audit_token(pid: u32) -> Result<AuditToken, SignatureError> {
+    pub fn audit_token(pid: u32) -> Result<AuditToken, SignatureError> {
         let os_pid = libc::c_int::try_from(pid).map_err(|_| SignatureError::Gone)?;
         // SAFETY: reads this task's own port name, set before main and never
         // changed, which needs no release.

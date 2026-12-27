@@ -3,20 +3,48 @@
 use crate::mux::Rect;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StillReturn {
+    None,
+    Pending,
+    Pane,
+    Window,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Overlay {
     pub pane: u64,
     pub origin: Option<u64>,
     pub control: Option<u64>,
     pub theater: bool,
+    pub still_return: StillReturn,
     /// Only fullscreen entered by this viewer is restored when it closes.
     pub fullscreen: bool,
 }
 
 impl Overlay {
+    pub fn new(pane: u64, origin: Option<u64>) -> Self {
+        Self {
+            pane,
+            origin,
+            control: None,
+            theater: false,
+            still_return: StillReturn::None,
+            fullscreen: false,
+        }
+    }
+
+    pub fn covers_window(self) -> bool {
+        self.fullscreen
+            || self.still_return == StillReturn::Window
+            || (self.theater && self.still_return != StillReturn::Pane)
+    }
+
     pub fn toggle_fullscreen(&mut self, current: bool) -> bool {
-        let next = !current;
-        self.fullscreen = next;
-        next
+        self.fullscreen = !current;
+        if current {
+            self.still_return = StillReturn::Pending;
+        }
+        self.fullscreen
     }
 
     pub fn step_control(&mut self, shown: &[u64], forward: bool) {
@@ -68,11 +96,8 @@ mod tests {
     #[test]
     fn viewer_owns_only_fullscreen_it_entered() {
         let mut overlay = Overlay {
-            pane: 1,
-            origin: None,
-            control: None,
             theater: true,
-            fullscreen: false,
+            ..Overlay::new(1, None)
         };
         assert!(overlay.toggle_fullscreen(false));
         assert!(overlay.fullscreen);
@@ -89,13 +114,7 @@ mod tests {
 
     #[test]
     fn keyboard_focus_wraps_only_through_shown_controls() {
-        let mut overlay = Overlay {
-            theater: false,
-            fullscreen: false,
-            pane: 9,
-            origin: Some(3),
-            control: None,
-        };
+        let mut overlay = Overlay::new(9, Some(3));
         for expected in [3, 4, 5, 3] {
             overlay.step_control(&[3, 4, 5], true);
             assert_eq!(overlay.control, Some(expected));
@@ -110,11 +129,8 @@ mod tests {
     #[test]
     fn disappearing_controls_do_not_keep_keyboard_focus() {
         let mut overlay = Overlay {
-            theater: false,
-            fullscreen: false,
-            pane: 9,
-            origin: None,
             control: Some(4),
+            ..Overlay::new(9, None)
         };
         overlay.step_control(&[3, 5], true);
         assert_eq!(overlay.control, Some(3));

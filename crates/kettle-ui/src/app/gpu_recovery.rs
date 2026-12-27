@@ -178,20 +178,22 @@ impl App {
         let Some(window) = ws.window.clone() else {
             return Err("window is unavailable".to_string());
         };
-        let Some(old_renderer) = ws.renderer.as_ref() else {
-            return Err("window renderer is unavailable".to_string());
-        };
-        let recovery_state = old_renderer.recovery_state();
         let size = window.inner_size();
         let scale = window.scale_factor() as f32;
-        let mut replacement = if old_renderer.backend() == kettle_render::RendererBackend::Cpu {
+        let replacement = if let Some(old) = ws
+            .renderer
+            .as_ref()
+            .filter(|renderer| renderer.backend() == kettle_render::RendererBackend::Cpu)
+        {
             let cfg = self.cfg.clone();
-            cpu_window::recover_cpu_window(
+            let mut replacement = cpu_window::recover_cpu_window(
                 ws.frame_recovery.first_renderer_rebuild(),
                 || cpu_window::cpu_window_renderer(&window, window.clone(), &cfg, None),
                 || self.gpu_window_after_cpu_failure(window.clone()),
             )
-            .map_err(|error| error.to_string())?
+            .map_err(|error| error.to_string())?;
+            replacement.restore_recovery_state(&old.recovery_state());
+            replacement
         } else {
             let Some(gpu) = self.gpu.as_ref() else {
                 return Err("shared GPU context is unavailable".to_string());
@@ -199,26 +201,24 @@ impl App {
             if gpu.is_lost() {
                 return Err("shared GPU device is lost".to_string());
             }
-            Renderer::new_with_gpu(
-                gpu,
-                window,
-                size.width.max(1),
-                size.height.max(1),
-                scale,
+            rebuild_window_gpu_renderer(
+                ws,
                 &self.cfg,
-                None,
-            )
-            .map_err(|error| error.to_string())?
+                gpu.adapter_info().backend == "DX12",
+                || {
+                    Renderer::new_with_gpu(
+                        gpu,
+                        window,
+                        size.width.max(1),
+                        size.height.max(1),
+                        scale,
+                        &self.cfg,
+                        None,
+                    )
+                },
+            )?
         };
 
-        // These values can diverge from Config at runtime (font zoom, cell
-        // scaling, and the resolved per-window accent). A queued screenshot
-        // also owns a ctl completion sender that must survive the rebuild.
-        replacement.restore_recovery_state(&recovery_state);
-
-        // Commit only after the replacement is fully initialized. A failed
-        // candidate leaves the old renderer in place while the state machine
-        // backs off and tries again.
         Self::retire_cursor_layer(ws);
         ws.renderer = Some(replacement);
         crate::window_accent::apply_accent(ws);
@@ -390,6 +390,33 @@ impl App {
             secondary_window_failures: 0,
         })
     }
+}
+
+pub(super) fn rebuild_window_gpu_renderer(
+    ws: &mut WindowState,
+    cfg: &Config,
+    dx12: bool,
+    build: impl FnOnce() -> anyhow::Result<Renderer>,
+) -> Result<Renderer, String> {
+    if ws.renderer.is_none() && ws.renderer_recovery.is_none() {
+        return Err("window renderer is unavailable".to_string());
+    }
+    // DXGI permits only one flip-model swapchain per HWND.
+    if dx12 {
+        App::stash_renderer_for_gpu_recovery(ws);
+    }
+    let mut replacement = build().map_err(|error| error.to_string())?;
+    if let Some(old) = &ws.renderer {
+        replacement.restore_recovery_state(&old.recovery_state());
+    } else {
+        restore_gpu_renderer_state(
+            &mut replacement,
+            ws.renderer_recovery.take().as_ref(),
+            cfg,
+            ws.renderer_recovery_font_size.take(),
+        );
+    }
+    Ok(replacement)
 }
 
 fn restore_gpu_renderer_state(

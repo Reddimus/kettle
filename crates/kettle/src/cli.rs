@@ -232,7 +232,7 @@ pub(crate) struct Cli {
     pub(crate) restore: bool,
 
     /// Enable kettle's agent control server for this launch, overriding the
-    /// `agent-server` config. `off` (no server), `read-only` (read the screen /
+    /// `agent-server` config. `off` (no control), `read-only` (read the screen /
     /// list panes / subscribe), or `full` (also send text + run commands). The
     /// server is a local-IPC surface `kettle ctl` / `kettle mcp` / an AI agent
     /// can drive — OFF by default. See docs/AGENT.md.
@@ -465,9 +465,9 @@ pub(crate) enum Cmd {
     /// error or unverified teardown. On Unix, SIGTERM/SIGINT cancel the run
     /// with bounded tree teardown and exit 130 (125 if unverified).
     Exec(ExecArgs),
-    /// Drive a running kettle's agent control server: call a method (e.g.
-    /// `list_panes`, `read_screen`, `screenshot`, `send_text`, `run_command`) or stream
-    /// events. The target kettle must run with `agent-server` enabled.
+    /// Call a method or stream events from a running Kettle. `show` needs
+    /// full control or `agent-display`. Other remote methods need
+    /// `agent-server` enabled. `schema` runs locally.
     Ctl(CtlArgs),
     /// Run a Model Context Protocol server over stdio, exposing kettle as native
     /// agent tools. Register with Claude Code: `claude mcp add kettle -- kettle mcp`.

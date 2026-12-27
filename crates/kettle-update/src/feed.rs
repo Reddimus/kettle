@@ -161,12 +161,17 @@ impl FeedClient {
             SIGNATURE_URL.to_string(),
             RELEASE_DOWNLOAD_PREFIX.to_string(),
             UPDATE_PUBLIC_KEY,
-            Self::agent_config(TOTAL_TIMEOUT, ureq::Proxy::try_from_env()).into(),
+            Self::agent_config(TOTAL_TIMEOUT, ureq::Proxy::try_from_env(), true).into(),
         )
     }
 
-    fn agent_config(feed_deadline: Duration, proxy: Option<ureq::Proxy>) -> ureq::config::Config {
+    fn agent_config(
+        feed_deadline: Duration,
+        proxy: Option<ureq::Proxy>,
+        https_only: bool,
+    ) -> ureq::config::Config {
         ureq::Agent::config_builder()
+            .https_only(https_only)
             .timeout_connect(Some(CONNECT_TIMEOUT))
             .timeout_send_request(Some(IO_TIMEOUT))
             .timeout_recv_response(Some(IO_TIMEOUT))
@@ -349,7 +354,7 @@ impl FeedClient {
             format!("{base}/signature"),
             format!("{base}/download"),
             public_key,
-            Self::agent_config(feed_deadline, None).into(),
+            Self::agent_config(feed_deadline, None, false).into(),
         )
     }
 }
@@ -1094,6 +1099,15 @@ mod tests {
         );
     }
 
+    #[test]
+    fn production_feed_client_requires_https() {
+        let client = FeedClient::new();
+        assert!(matches!(
+            client.agent.get("http://127.0.0.1:1/manifest").call(),
+            Err(ureq::Error::RequireHttpsOnly(_))
+        ));
+    }
+
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     #[test]
     fn artifact_request_overrides_only_the_global_timeout() {
@@ -1123,7 +1137,7 @@ mod tests {
         let base = "http://localhost";
         let mut client = FeedClient::for_test(base, [0; 32], TOTAL_TIMEOUT);
         client.agent = ureq::Agent::with_parts(
-            FeedClient::agent_config(TOTAL_TIMEOUT, None),
+            FeedClient::agent_config(TOTAL_TIMEOUT, None, false),
             DefaultConnector::default(),
             CheckTimeouts,
         );

@@ -222,7 +222,7 @@ vendor-pty-check:
     cargo test --locked --manifest-path vendor/Cargo.toml --target-dir target/vendor-check -p portable-pty --features serde_support
     cargo clippy --locked --manifest-path vendor/Cargo.toml --target-dir target/vendor-check -p portable-pty --all-targets --features serde_support -- -D warnings
 
-# The clipboard backport has display-free Linux tests; other hosts check format.
+# Test and lint the clipboard patches on the current platform.
 vendor-clipboard-check:
     {{scope_python}} scripts/check-arboard-uri-list.py
 
@@ -414,24 +414,27 @@ vm-launcher-test:
 macos-standing-self-test:
     python3 scripts/perf/macos-standing-self-test.py
 
+[private]
+[unix]
+perf-build-self-test:
+    python3 scripts/perf/perf-build-self-test.py
+
 # GUI-free checks for macos-avsync.py's capture analysis (pairing, the
 # latency band, recovery, refusals) and avsync-probe's pure helpers.
 [macos]
-macos-avsync-self-test:
-    python3 scripts/perf/perf-build-self-test.py
+macos-avsync-self-test: perf-build-self-test
     python3 scripts/perf/macos-avsync.py --self-test
     tmp=$(mktemp -d) && swiftc -O -swift-version 5 -o "$tmp/avsync-probe" scripts/perf/macos-avsync/avsync-probe.swift && "$tmp/avsync-probe" --self-test; status=$?; rm -rf "$tmp"; exit $status
 
 # GUI-free checks for the live-probe timing rules and menu-screenshot's
 # window ownership, with fake tools standing in for the desktop.
 [unix]
-script-fixture-self-test: quick-terminal-portal-self-test vm-launcher-test
+script-fixture-self-test: quick-terminal-portal-self-test vm-launcher-test perf-build-self-test
     python3 scripts/test-pre-commit.py
     python3 scripts/test-just-recipes.py
     python3 scripts/test-ci-linux-deps.py
     python3 scripts/test-ci-workflows.py
     python3 scripts/perf/kettle-live-probes-self-test.py
-    python3 scripts/perf/perf-build-self-test.py
     python3 scripts/perf/gate-self-test.py
     python3 scripts/test-pageup-stress.py
     python3 scripts/test-menu-screenshot.py

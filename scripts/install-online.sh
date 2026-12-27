@@ -57,6 +57,8 @@ CDPATH=
 export LC_ALL LANG CDPATH
 
 REPO="Reddimus/kettle"
+INSTALLER_VERSION="v6.2.1"
+PREVIOUS_RELEASE="v6.2.0@1797983746"
 VERSION="${KETTLE_VERSION:-latest}"
 # Whether the caller named the version, or the release channel did. It decides
 # whether the pre-manifest trust path may be taken at all; see the floor below.
@@ -538,21 +540,15 @@ PACKAGE_MANIFEST_REQUIRED=$(awk -v value="$VERSION_NUMBER" '
   }
 ')
 
-# A compromised release channel must not choose the weaker trust policy by
-# choosing the *version*. With KETTLE_VERSION unset, VERSION comes from the
-# unauthenticated `releases/latest` redirect, and MANIFEST_REQUIRED is
-# computed from it. Without this floor, a redirect naming v0.0.0 would skip
-# the Ed25519 path, fall back to the same-origin `.sha256` sidecar that the
-# same party serves, and run `install.sh` from an unauthenticated tarball.
-#
-# The legacy path exists for releases that genuinely predate signed manifests,
-# so it stays open when a human names one. A version the channel picked has to
-# meet the floor. The check runs before the archive is fetched, so a tag the
-# channel invented is never downloaded.
-if [ "$VERSION_PINNED" -eq 0 ] && [ "$MANIFEST_REQUIRED" -eq 0 ]; then
-  echo "kettle install-online.sh: the release channel resolved 'latest' to ${VERSION}, which predates signed manifests (${MANIFEST_MIN_VERSION})." >&2
-  echo "A current channel does not answer 'latest' with a release that old, so this is a stale mirror or a downgrade attempt." >&2
-  echo "Refusing to install it without Ed25519 verification." >&2
+# Only an explicit pin may select a release predating either manifest.
+# The unauthenticated latest redirect must never choose a weaker policy.
+if [ "$VERSION_PINNED" -eq 0 ] && [ "$PACKAGE_MANIFEST_REQUIRED" -ne 1 ]; then
+  if [ "$MANIFEST_REQUIRED" -eq 0 ]; then
+    echo "kettle install-online.sh: 'latest' resolved to ${VERSION}, which predates signed manifests (${MANIFEST_MIN_VERSION})." >&2
+    echo "Refusing to install it without Ed25519 verification." >&2
+  else
+    echo "kettle install-online.sh: 'latest' resolved to ${VERSION}, which predates package manifests (v2.36.0)." >&2
+  fi
   echo "If you genuinely want that release, ask for it by name: KETTLE_VERSION=${VERSION} sh install-online.sh" >&2
   exit 1
 fi
@@ -728,22 +724,51 @@ if [ "$OPENSSL_ED25519" -eq 1 ] \
       if (substr(size_tail, comma_at) != expected_tail) {
         exit 1
       }
-      print hash " " size
+      print hash, size, published_at
     }
   ' "$MANIFEST_FILE"); then
     echo "kettle install-online.sh: signed manifest is non-canonical or does not bind ${VERSION}/${EXPECTED_TARGET}/${ASSET} exactly." >&2
     exit 1
   fi
-  # MANIFEST_FIELDS contains only a validated lowercase hex digest and decimal
-  # size, so normal POSIX field splitting is safe and deterministic.
+  # All three fields exclude whitespace and glob characters.
   # shellcheck disable=SC2086
   set -- $MANIFEST_FIELDS
-  if [ "$#" -ne 2 ]; then
+  if [ "$#" -ne 3 ]; then
     echo "kettle install-online.sh: signed manifest field extraction was ambiguous." >&2
     exit 1
   fi
   MANIFEST_SHA=$1
   MANIFEST_SIZE=$2
+  if [ "$VERSION_PINNED" -eq 0 ] && ! python3 - "$3" "$VERSION" "$INSTALLER_VERSION" "$PREVIOUS_RELEASE" <<'PYTHON'
+from datetime import datetime, timedelta, timezone
+import re
+import sys
+
+stamp = re.fullmatch(
+    r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.\d{1,9})?(Z|[+-]\d\d:[0-5]\d)",
+    sys.argv[1],
+)
+if not stamp:
+    sys.exit(1)
+try:
+    published = datetime.fromisoformat(stamp[1] + stamp[2].replace("Z", "+00:00"))
+except ValueError:
+    sys.exit(1)
+now = datetime.now(timezone.utc).replace(microsecond=0)
+if published > now + timedelta(hours=24):
+    sys.exit(1)
+# The release shipped with this installer can remain current for months.
+if published < now - timedelta(days=90) and sys.argv[2] != sys.argv[3]:
+    # main gets the new installer before the release replaces latest.
+    previous, cut = sys.argv[4].split("@")
+    if sys.argv[2] != previous or not 0 <= now.timestamp() - int(cut) <= 86400:
+        sys.exit(1)
+PYTHON
+  then
+    echo "kettle install-online.sh: refusing 'latest' (${VERSION}): signed manifest published_at '$3' is invalid, more than 24 hours ahead, or older than 90 days outside the allowed releases." >&2
+    echo "Check the system clock and release tag. To request this version explicitly, set KETTLE_VERSION=${VERSION}." >&2
+    exit 1
+  fi
   if [ "$MANIFEST_SIZE" -le 0 ] || [ "$MANIFEST_SIZE" -gt "$MAX_ARCHIVE_BYTES" ]; then
     echo "kettle install-online.sh: signed archive size ${MANIFEST_SIZE} is outside the accepted range." >&2
     exit 1

@@ -254,67 +254,6 @@ fn sets_no_rcs(line: &[u8]) -> bool {
     })
 }
 
-#[cfg(test)]
-mod option_tests {
-    use super::keeps_kettle_out;
-
-    #[test]
-    fn continued_startup_identifiers_keep_kettle_out() {
-        for code in [
-            "unsetopt R\\\nCS",
-            "setopt no_r\\\n_cs",
-            "export ZDOT\\\nDIR=/tmp/zsh",
-        ] {
-            assert!(keeps_kettle_out(code.as_bytes()), "{code}");
-        }
-    }
-
-    #[test]
-    fn short_startup_options_belong_to_option_commands() {
-        for code in [
-            "set -f",
-            "set -xf>/dev/null",
-            "true; set -f",
-            "if true; then builtin set -f; fi",
-            "'builtin' 'set' '-f'",
-            "FOO=bar set -f",
-            "set +x -f",
-            "set -o xtrace -f",
-            ">/dev/null set -f",
-            "set >/dev/null -f",
-            "set 2>/dev/null -xf",
-            "set -x > /dev/null -f",
-            "set 2>&1 -f",
-            "set >'/tmp/shell output' -f",
-            "setopt -f",
-            "setopt promptsubst -f",
-            "unsetopt -f",
-            "unsetopt +f",
-            "set \\\n-f",
-            "# comment \\\nset -f",
-            ": \\ #; unsetopt rcs",
-            "echo ${#var}; unsetopt rcs",
-        ] {
-            assert!(keeps_kettle_out(code.as_bytes()), "{code}");
-        }
-        for code in [
-            "[ -f /etc/site.zsh ] && source /etc/site.zsh",
-            "[[ -f /etc/site.zsh ]]",
-            "grep -f /etc/patterns /etc/site.zsh",
-            "set -- -f",
-            "set positional -f",
-            "set +f",
-            "setopt +f",
-            "export SRCS=/opt/srcs",
-            "source /etc/profile.d/zshrcs.sh",
-            "export PATH=/usr/bin # rcs and ZDOTDIR comment",
-            "true;# ZDOTDIR",
-        ] {
-            assert!(!keeps_kettle_out(code.as_bytes()), "{code}");
-        }
-    }
-}
-
 /// Open `path` to read without waiting for a writer, as opening a FIFO
 /// otherwise would.
 #[cfg(unix)]
@@ -1504,6 +1443,67 @@ mod automatic_tests {
                 cmd.get_env("XDG_DATA_DIRS"),
                 before.get_env("XDG_DATA_DIRS")
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod option_tests {
+    use super::keeps_kettle_out;
+
+    #[test]
+    fn continued_startup_identifiers_keep_kettle_out() {
+        for code in [
+            "unsetopt R\\\nCS",
+            "setopt no_r\\\n_cs",
+            "export ZDOT\\\nDIR=/tmp/zsh",
+        ] {
+            assert!(keeps_kettle_out(code.as_bytes()), "{code}");
+        }
+    }
+
+    #[test]
+    fn short_startup_options_belong_to_option_commands() {
+        for code in [
+            "set -f",
+            "set -xf>/dev/null",
+            "true; set -f",
+            "if true; then builtin set -f; fi",
+            "'builtin' 'set' '-f'",
+            "FOO=bar set -f",
+            "set +x -f",
+            "set -o xtrace -f",
+            ">/dev/null set -f",
+            "set >/dev/null -f",
+            "set 2>/dev/null -xf",
+            "set -x > /dev/null -f",
+            "set 2>&1 -f",
+            "set >'/tmp/shell output' -f",
+            "setopt -f",
+            "setopt promptsubst -f",
+            "unsetopt -f",
+            "unsetopt +f",
+            "set \\\n-f",
+            "# comment \\\nset -f",
+            ": \\ #; unsetopt rcs",
+            "echo ${#var}; unsetopt rcs",
+        ] {
+            assert!(keeps_kettle_out(code.as_bytes()), "{code}");
+        }
+        for code in [
+            "[ -f /etc/site.zsh ] && source /etc/site.zsh",
+            "[[ -f /etc/site.zsh ]]",
+            "grep -f /etc/patterns /etc/site.zsh",
+            "set -- -f",
+            "set positional -f",
+            "set +f",
+            "setopt +f",
+            "export SRCS=/opt/srcs",
+            "source /etc/profile.d/zshrcs.sh",
+            "export PATH=/usr/bin # rcs and ZDOTDIR comment",
+            "true;# ZDOTDIR",
+        ] {
+            assert!(!keeps_kettle_out(code.as_bytes()), "{code}");
         }
     }
 }

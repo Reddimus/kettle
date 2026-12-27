@@ -592,19 +592,27 @@ for commands that wait for EOF.
 Drive a running kettle's agent control server.
 .I METHOD
 is one of
-.BR get_state ", " list_tabs ", " list_panes ", " read_screen ", " read_cells ", " ui_geometry ", " screenshot ", " send_text ", " send_keys ", " dispatch_keybind ", " dispatch_ui_key ", " send_mouse ", " resize_window ", " perform_action ", " wait_for ", " run_command ,
+.BR get_state ", " list_tabs ", " list_panes ", " read_screen ", " read_cells ", " ui_geometry ", " screenshot ", " send_text ", " send_keys ", " dispatch_keybind ", " dispatch_ui_key ", " send_mouse ", " resize_window ", " perform_action ", " wait_for ", " run_command ", " show ,
 or
 .B events
 to stream the event feed, or
 .B schema
-to print the protocol's JSON Schema, which connects to no kettle. The target kettle must run with
-.B agent\-server
-enabled (see
-.BR \-\-agent\-server ).
-A kettle running for agent previews only refuses every method here with
+to print the protocol's JSON Schema, which connects to no kettle.
+.B kettle ctl show
+refuses the
+.B inline
+parameter. Use
+.B kettle show \-\-inline
+for inline cards.
+.B show
+requires full control or
+.B agent\-display
+enabled. A display-only server refuses other remote methods with
 .B display_only
 or
 .BR read_only .
+For control, see
+.BR \-\-agent\-server .
 .B \-\-pane
 targets a specific pane (else the focused pane);
 .B \-\-json

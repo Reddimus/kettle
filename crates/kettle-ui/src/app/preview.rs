@@ -16,6 +16,80 @@ pub(super) fn pane_preview_holds_keyboard(
         .is_some_and(|window| window.preview_focus.is_some())
 }
 
+pub(super) fn fit_preview_panel(
+    ws: &mut WindowState,
+    pane: u64,
+    next: Option<crate::window_state::PreviewPanel>,
+    mut fits: impl FnMut(&WindowState) -> bool,
+) -> bool {
+    use crate::media::StillReturn;
+    let previous = next.and_then(|panel| ws.preview_panels.insert(pane, panel));
+    let overlay = ws.preview_overlay;
+    if let Some(mut open) = overlay.filter(|o| o.pane == pane && !o.fullscreen) {
+        let video = preview_item(ws, pane)
+            .is_some_and(|item| item.kind.media() == Some(kettle_media::MediaKind::Video));
+        // Until the compositor restores the split, a still can use its pane
+        // without discarding the video's theater setting.
+        let returning = open.still_return != StillReturn::None;
+        open.still_return = if !returning || !ws.resize_fullscreen {
+            open.theater &= video;
+            StillReturn::None
+        } else if video {
+            StillReturn::Pending
+        } else {
+            StillReturn::Pane
+        };
+        let same_item = previous.map(|panel| panel.item) == next.map(|panel| panel.item);
+        if returning && !video && same_item {
+            ws.preview_overlay = Some(open);
+            if fits(ws) {
+                return true;
+            }
+            open.still_return = StillReturn::Window;
+        }
+        ws.preview_overlay = Some(open);
+    }
+    if fits(ws) {
+        return true;
+    }
+    ws.preview_overlay = overlay;
+    if let Some(previous) = previous {
+        ws.preview_panels.insert(pane, previous);
+    }
+    false
+}
+
+pub(super) fn try_lane_panel(
+    ws: &mut WindowState,
+    pane: u64,
+    panel: crate::window_state::PreviewPanel,
+    side: kettle_config::PreviewLaneSide,
+    area: Rect,
+    style: LayoutStyle,
+) -> (bool, bool) {
+    let previous = ws.preview_panels.insert(pane, panel);
+    let resized = open_preview_lane(ws, pane, side);
+    let shown = ws
+        .mux
+        .partition_of(pane, area, style)
+        .and_then(|partition| partition.lane)
+        .is_some_and(|lane| lane.rect().is_some());
+    if !shown && let Some(previous) = previous {
+        ws.preview_panels.insert(pane, previous);
+        if resized {
+            ws.mux.set_lane_expanded(pane, false);
+        }
+    }
+    (shown, resized)
+}
+
+pub(super) fn missing_viewer_control(ws: &mut WindowState, key: &Key) -> bool {
+    if let Some(open) = &mut ws.preview_overlay {
+        open.control = None;
+    }
+    key != &Key::Named(NamedKey::Space)
+}
+
 impl App {
     /// Note the card a primary press at the pointer would take, for the hand
     /// cursor and the hover outline: one settled under it, with no Shift,
@@ -89,60 +163,61 @@ impl App {
         }
         // The item already showing keeps its mode, canvas and place, and
         // what was last said about it goes: it may just have been read again.
-        let panel = match ws.preview_panels.get(&pane) {
+        let previous = ws.preview_panels.get(&pane);
+        let had_panel = previous.is_some();
+        let changed = previous.is_none_or(|panel| panel.item != item);
+        let panel = match previous {
             Some(panel) if panel.item == item => crate::window_state::PreviewPanel {
                 notice: None,
                 page: None,
                 ..*panel
             },
-            // Another item: the sharper pixels were the last one's.
-            _ => {
-                ws.lane_crops.remove(&pane);
-                crate::window_state::PreviewPanel::new(item)
-            }
+            _ => crate::window_state::PreviewPanel::new(item),
         };
-        let had_panel = ws.preview_panels.insert(pane, panel).is_some();
-        let resized = if overlay {
+        // A preview can finish after a tab switch or zoom. Measure the lane
+        // in its own tab even when it already has a panel.
+        let (shown, resized) = if overlay {
             if ws.preview_overlay.is_none() {
-                ws.install_preview_overlay(crate::media::Overlay {
-                    pane,
-                    origin: ws.mux.active_focus(),
-                    control: None,
-                    theater: false,
-                    fullscreen: false,
-                });
+                ws.install_preview_overlay(crate::media::Overlay::new(pane, ws.mux.active_focus()));
             }
             self.release_held_buttons(ws, |_| true);
             self.finish_selection_gesture(ws);
             ws.mux.focus_pane(pane);
-            ws.mux.close_lane(pane)
+            let resized = ws.mux.close_lane(pane);
+            let shown = fit_preview_panel(ws, pane, Some(panel), |ws| {
+                self.preview_lane_geometry_of(ws, pane)
+                    .is_some_and(|geometry| geometry.full)
+            });
+            (shown, resized)
         } else {
-            open_preview_lane(ws, pane, self.cfg.preview_lane_side)
-        };
-        // A pane too small for even the strip shows no lane: say so rather
-        // than keep one nobody can see, and leave the item unseen. Measured
-        // where the pane is, or will be: a preview the user asked for may
-        // finish after they switched tabs or zoomed another pane.
-        let shown = if overlay {
-            self.preview_lane_geometry_of(ws, pane)
-                .is_some_and(|geometry| geometry.full)
-        } else {
-            ws.mux
-                .partition_of(pane, self.area(ws), self.layout_style(ws))
-                .and_then(|partition| partition.lane)
-                .is_some_and(|lane| lane.rect().is_some())
+            try_lane_panel(
+                ws,
+                pane,
+                panel,
+                self.cfg.preview_lane_side,
+                self.area(ws),
+                self.layout_style(ws),
+            )
         };
         if !shown && !had_panel {
             ws.preview_panels.remove(&pane);
             self.restore_overlay_origin(ws, pane);
             let resized = ws.mux.close_lane(pane) || resized;
             self.lanes_changed(ws, resized);
+        }
+        if !shown {
             let tr = self.ui_text;
             fire_notify(
                 tr.text(kettle_i18n::Text::NotifyTitlePreviewNoRoom),
                 tr.text(kettle_i18n::Text::NotifyBodyPreviewNoRoom),
             );
             return;
+        }
+        if changed {
+            ws.lane_crops.remove(&pane);
+        }
+        if ws.lane_previews.contains_key(&pane) && current_lane_preview(ws, pane).is_none() {
+            self.end_lane_preview(ws, pane);
         }
         if let Some(state) = ws.mux.panes.get_mut(&pane) {
             state.media_shelf.viewed(item);
@@ -275,11 +350,7 @@ impl App {
     /// Start `pane`'s silent preview, or stop the one that is made or plays:
     /// the lane's button, key and action.
     pub(super) fn toggle_lane_preview(&mut self, ws: &mut WindowState, pane: u64) {
-        if ws
-            .lane_previews
-            .get(&pane)
-            .is_some_and(crate::media::LanePreview::active)
-        {
+        if active_lane_preview(ws, pane) {
             if let Some(preview) = ws.lane_previews.get_mut(&pane)
                 && !preview.stop()
             {
@@ -468,11 +539,7 @@ impl App {
     /// `video_play`: stop a silent preview that plays, else play or pause
     /// the video itself, opening it where it stands when it has no session.
     pub(super) fn toggle_lane_play(&mut self, ws: &mut WindowState, pane: u64) {
-        if preview_item(ws, pane).is_some_and(|item| item.animated)
-            || ws
-                .lane_previews
-                .get(&pane)
-                .is_some_and(crate::media::LanePreview::active)
+        if preview_item(ws, pane).is_some_and(|item| item.animated) || active_lane_preview(ws, pane)
         {
             return self.toggle_lane_preview(ws, pane);
         }
@@ -2189,6 +2256,7 @@ impl App {
             .as_ref()
             .and_then(ContextMenuState::preview_target)
             .is_some_and(|target| target.pane == focus.pane && target.item == focus.item);
+        let overlay = ws.preview_overlay;
         let usable = (top_modal(ws) == Some(KeyModal::Preview)
             || (top_modal(ws) == Some(KeyModal::ContextMenu) && own_menu))
             && ws.mux.active_focus() == Some(focus.pane)
@@ -2196,9 +2264,10 @@ impl App {
                 .preview_panels
                 .get(&focus.pane)
                 .is_some_and(|panel| panel.item == focus.item)
-            && self
-                .preview_lane_geometry_of(ws, focus.pane)
-                .is_some_and(|geometry| geometry.full);
+            && fit_preview_panel(ws, focus.pane, None, |ws| {
+                self.preview_lane_geometry_of(ws, focus.pane)
+                    .is_some_and(|geometry| geometry.full)
+            });
         if !usable {
             if ws
                 .preview_overlay
@@ -2208,6 +2277,8 @@ impl App {
             } else {
                 self.exit_preview_focus(ws);
             }
+        } else if ws.preview_overlay != overlay {
+            self.lanes_changed(ws, false);
         }
     }
 
@@ -2258,8 +2329,8 @@ impl App {
                     self.toggle_lane_play(ws, open.pane);
                 } else if let Some(hit) = hit {
                     self.act_on_preview(ws, open.pane, hit);
-                } else if open.control.is_none() && key == &Key::Named(NamedKey::Space) {
-                    return false;
+                } else {
+                    return missing_viewer_control(ws, key);
                 }
             }
         }
@@ -2311,7 +2382,7 @@ impl App {
             K::Exit => match preview_exit(LaneKeys::of(ws.preview_overlay)) {
                 PreviewExit::LeaveFullscreen => {
                     if let Some(open) = &mut ws.preview_overlay {
-                        open.fullscreen = false;
+                        open.toggle_fullscreen(true);
                     }
                     if let Some(window) = &ws.window {
                         window.set_fullscreen(None);
@@ -2841,7 +2912,7 @@ impl App {
         partition: crate::pane_partition::PanePartition,
     ) -> Option<(Rect, bool)> {
         if let Some(open) = ws.preview_overlay.filter(|open| open.pane == pane) {
-            if open.theater || open.fullscreen {
+            if open.covers_window() {
                 let surface = ws.renderer.as_ref()?.surface_size();
                 let rect = (0.0, 0.0, surface.0 as f32, surface.1 as f32);
                 return if open.fullscreen {
@@ -3262,7 +3333,7 @@ impl App {
         if let Some(open) = ws.preview_overlay.filter(|open| open.pane == pane) {
             lane["presentation"] = if open.fullscreen {
                 "fullscreen"
-            } else if open.theater {
+            } else if open.covers_window() {
                 "theater"
             } else {
                 "pane"

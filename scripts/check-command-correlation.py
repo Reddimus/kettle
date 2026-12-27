@@ -98,10 +98,14 @@ def run_correlated_command(
     raise RuntimeError("command was never admitted")
 
 
-def at_bare_prompt(screen):
+def at_bare_prompt(screen, after=None):
     """Whether the screen ends at a drawn fixture prompt with nothing after it."""
     lines = screen.get("text", "").rstrip().splitlines()
-    return bool(lines) and lines[-1].rstrip().endswith("PROBE>")
+    return (
+        bool(lines)
+        and lines[-1].endswith("PROBE>")
+        and (after is None or after in lines[:-1])
+    )
 
 
 def send_escape_at_prompt(app, wait):
@@ -327,6 +331,9 @@ def main() -> int:
                 "native condition timed out at " + report.get("stage", "unknown")
             )
 
+        def wait_for_prompt(after=None):
+            wait(lambda: at_bare_prompt(app.json_ctl("read_screen"), after))
+
         def command(text, **params):
             report["stage"] = text
             value, _ = run_correlated_command(
@@ -342,13 +349,8 @@ def main() -> int:
                     + "\n"
                 )
                 report["stage"] = "ready"
-                wait(
-                    lambda: (
-                        ready.exists()
-                        and "PROBE>" in app.json_ctl("read_screen").get("text", "")
-                    )
-                )
-                time.sleep(0.1)
+                wait(ready.exists)
+                wait_for_prompt()
                 assert app.json_ctl("get_state")["features"]["command_correlation"] == 1
                 if label == "bash32":
                     refused = app.ctl(
@@ -419,7 +421,7 @@ def main() -> int:
                             + "bindkey -M viins $'\\x18z' __correlation_test_keymap; "
                             + "bindkey -v; KEYTIMEOUT=1"
                         )
-                        app.json_ctl("send_keys", {"keys": ["escape"]})
+                        send_escape_at_prompt(app, wait)
                         time.sleep(0.05)
                         app.json_ctl("send_keys", {"keys": ["ctrl+x", "z"]})
                         wait(lambda: keymap_file.exists())
@@ -584,16 +586,15 @@ def main() -> int:
                     ), value
                     value = command(slow, timeout_s=0.1)
                     assert value["timed_out"], value
-                    time.sleep(0.7)
+                    wait_for_prompt("LATE_DONE")
                     value = command(global_check)
                     assert (
                         value["exit_code"] == 0
                         and "GLOBAL=quoted value" in value["output"]
                     ), value
+                    report["stage"] = "closing a pane during a command"
                     app.json_ctl("perform_action", {"action": "split_right"})
-                    wait(
-                        lambda: "PROBE>" in app.json_ctl("read_screen").get("text", "")
-                    )
+                    wait_for_prompt()
                     closing_command = (
                         "Write-Output 'CLOSE_TARGET'; Start-Sleep -Seconds 10"
                         if label == "powershell"
@@ -615,7 +616,7 @@ def main() -> int:
                         wait(
                             lambda: (
                                 "CLOSE_TARGET"
-                                in app.json_ctl("read_screen").get("text", "")
+                                in app.json_ctl("read_screen").get("text", "").splitlines()
                             )
                         )
                         app.json_ctl("perform_action", {"action": "close_pane"})
@@ -627,12 +628,15 @@ def main() -> int:
                     if label in {"bash", "fish"}:
                         if label == "bash":
                             command("set -o vi")
+                            wait_for_prompt()
                         else:
                             command(
-                                "bind \\cxz 'bind \\cxh self-insert; emit fish_prompt; commandline -f repaint'"
+                                "bind \\cxz 'bind \\cxh self-insert; emit fish_prompt; "
+                                "echo; echo WITHDRAWN_OK; commandline -f repaint'"
                             )
+                            wait_for_prompt()
                             app.json_ctl("send_keys", {"keys": ["ctrl+x", "z"]})
-                        time.sleep(0.1)
+                            wait_for_prompt("WITHDRAWN_OK")
                         forbidden = root / "withdrawn-capability-must-not-exist"
                         refused = app.ctl(
                             "run_command",
@@ -656,7 +660,7 @@ def main() -> int:
                         command(
                             "Set-PSReadLineKeyHandler -Chord 'Ctrl+x,h' -Function BackwardChar"
                         )
-                        time.sleep(0.1)
+                        wait_for_prompt()
                         forbidden = root / "replaced-binding-must-not-exist"
                         refused = app.ctl(
                             "run_command",

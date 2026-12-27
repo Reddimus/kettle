@@ -1026,15 +1026,6 @@ fn get_state_reports_media_availability_without_waiting() {
 }
 
 #[test]
-fn finding_enlarged_viewer_covers_sibling_lanes() {
-    let body = finding_body(include_str!("preview_model.rs"), "lane_is_uncovered");
-    assert!(
-        body.contains("open.theater || open.fullscreen"),
-        "fullscreen and theater projections must exclude sibling lanes"
-    );
-}
-
-#[test]
 fn sibling_playback_visibility_uses_the_paint_exclusion() {
     let source = include_str!("preview.rs");
     let geometry = finding_body(source, "preview_lane_geometry_of");
@@ -1054,11 +1045,9 @@ fn sibling_playback_visibility_hides_pinned_lanes_behind_an_enlarged_viewer() {
     assert!(super::lane_is_uncovered(None, 1));
     for (theater, fullscreen) in [(false, false), (true, false), (false, true), (true, true)] {
         let open = Some(crate::media::Overlay {
-            pane: 2,
-            origin: Some(1),
-            control: None,
             theater,
             fullscreen,
+            ..crate::media::Overlay::new(2, Some(1))
         });
         assert!(super::lane_is_uncovered(open, 2));
         assert_eq!(super::lane_is_uncovered(open, 1), !(theater || fullscreen));

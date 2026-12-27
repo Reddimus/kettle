@@ -96,18 +96,22 @@ stderr. A consumer that is still reading gets up to 250 ms for the last write,
 so `--json` output ends with the exit event. Output that was not fully
 delivered never reports success.
 
-**What Kettle stops.** Kettle owns the PTY's process group on macOS and its
-session on Linux. A descendant that calls `setsid()` leaves that boundary. On
-Linux, `kettle exec` is a child subreaper, so such a descendant is reparented
-to it and killed on timeout or cancellation; where the kernel refuses a
-subreaper, those paths report 125. Normal completion leaves descendants that
-deliberately detached, such as daemons. Ownership comes from the kernel, never
-from ancestry guesses, so an unrelated process of the same user is never hit.
-Linux MCP runs each command in its own supervising `kettle exec` child:
-cancellation sends SIGTERM, waits five seconds, then sends SIGKILL and reports
-125, and the command's timeout plus ten seconds bounds a stuck supervisor.
-macOS runs MCP commands in process, so `setsid()` descendants can outlive a
-run there. Windows uses a kill-on-close Job Object.
+**What Kettle stops.** Kettle owns the PTY's session on Linux and macOS, so
+timeout or cancellation stops the PTY session's live process groups (including
+`setpgid()` descendants in the same session). A descendant that calls `setsid()`
+leaves that boundary. On Linux, `kettle exec` is a child subreaper, so such a
+descendant is reparented to it and killed on timeout or cancellation; where the
+kernel refuses a subreaper, those paths report 125. On macOS, Kettle uses
+process audit tokens to stop separate groups. If the OS lacks token-based
+signaling and a separate group survives, Kettle reports 125. A `setsid()`
+descendant can outlive a macOS run. Normal completion leaves detached processes
+such as daemons running. Kettle checks ownership with the kernel.
+
+macOS runs MCP commands in process. Linux MCP runs each command in its own
+supervising `kettle exec` child. Cancellation sends
+SIGTERM, waits five seconds, then sends SIGKILL and reports 125, and the
+command's timeout plus ten seconds bounds a stuck supervisor. Windows uses a
+kill-on-close Job Object.
 
 **Recording.** `--record PATH` writes the output to a private asciicast file
 with the same writer as the [session recorder](RECORDING.md). Kettle locks the
@@ -162,8 +166,7 @@ The child runs under ConPTY, which differs from a Unix PTY:
 
 The control server lets another process inspect and drive a *running* Kettle.
 It is **off by default**. Turn it on for one launch with `kettle --agent-server
-full`, or set `agent-server = full` in the [config file](CONFIG.md). Modes: `off` (no server), `read-only` (read the screen, list panes, subscribe)
-and `full` (also send input and run commands). Read the
+full`, or set `agent-server = full` in the [config file](CONFIG.md). Read the
 [threat model](#security--threat-model) before turning it on.
 
 ### Control and display policy
@@ -732,8 +735,9 @@ without a server they return an error naming `--agent-server`. `kettle_show`
 and `kettle_video_frames` are described below. `kettle_run` accepts at most
 512 columns and 512 rows (default 80 by 24).
 
-`kettle mcp --self-test` runs a handshake, `tools/list` and one `kettle_run` in
-process, for CI.
+`kettle mcp --self-test` checks the handshake, `tools/list` and one
+`kettle_run` for CI. It exits nonzero if the PTY command cannot start,
+fails or omits the expected output.
 
 ### Display only: `kettle mcp --display`
 

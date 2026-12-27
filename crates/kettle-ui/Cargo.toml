@@ -181,6 +181,9 @@ windows = { version = "0.101", features = [
     "Win32_System_Registry",
 ] }
 
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+kettle-core = { workspace = true, features = ["fixture-pty"] }
+
 [dev-dependencies]
 # The tree consumer the platform adapters run, so tests can hand it a finished
 # accessibility tree and see it accepted. accesskit_winit already pulls this

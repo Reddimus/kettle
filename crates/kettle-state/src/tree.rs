@@ -73,8 +73,11 @@ pub fn remove_owned_readonly_tree_at(
 /// [`remove_owned_readonly_tree_at`] repairs their mode through the held object
 /// before listing them. Other owners retain the original access error.
 pub fn open_directory_for_tree_removal_at(parent: &File, name: &OsStr) -> io::Result<File> {
-    let name = c_string(name)?;
-    match open_directory_at(parent, &name) {
+    open_directory_for_repair_at(parent, &c_string(name)?)
+}
+
+pub(super) fn open_directory_for_repair_at(parent: &File, name: &CStr) -> io::Result<File> {
+    match open_directory_at(parent, name) {
         Ok(directory) => Ok(directory),
         Err(error) => {
             if error.raw_os_error() != Some(libc::EACCES) {
@@ -88,7 +91,7 @@ pub fn open_directory_for_tree_removal_at(parent: &File, name: &OsStr) -> io::Re
             return Err(error);
             #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
             {
-                let directory = open_directory_with_access_at(parent, &name, access)?;
+                let directory = open_directory_with_access_at(parent, name, access)?;
                 if directory.metadata()?.uid() != rustix::process::geteuid().as_raw() {
                     return Err(error);
                 }
@@ -227,7 +230,7 @@ fn remove_contents(
             return Err(io::Error::other("refusing to descend onto another device"));
         }
         let child = if repair_owned {
-            open_directory_for_tree_removal_at(directory, OsStr::from_bytes(name.to_bytes()))?
+            open_directory_for_repair_at(directory, &name)?
         } else {
             open_directory_at(directory, &name)?
         };

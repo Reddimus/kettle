@@ -38,9 +38,10 @@ from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
 ROOT = Path(__file__).resolve().parent.parent
+FIXTURE_LINES = 40
 FIXTURE_TEXT = (
     "printf '\\033[2J\\033[3J\\033[H'; "
-    "for i in $(seq 1 40); do printf 'line %02d: error warning info https://example.org/p%d\\n' "
+    f"for i in $(seq 1 {FIXTURE_LINES}); do printf 'line %02d: error warning info https://example.org/p%d\\n' "
     "\"$i\" \"$i\"; done; printf '%s%s\\n' UI_STATES_ READY"
 )
 READY = "UI_STATES_READY"
@@ -83,12 +84,15 @@ SIZES: Dict[str, Tuple[int, int]] = {"default": (1280, 820), "narrow": (640, 820
 
 
 def write_config(path: Path, language: str, theme: str, shell: Path) -> None:
+    # Use the Linux baseline accents in every checkout. Automatic accents depend on the launch directory.
+    name, accent = ("Kettle Day", "#016b90") if theme == "light" else ("TokyoNight Night", "#7dcfff")
     lines = [
         "record = false",
         "restore-session = false",
         "check-for-updates = false",
         f"language = {language}",
-        "theme = Kettle Day" if theme == "light" else "theme = TokyoNight Night",
+        f"theme = {name}",
+        f"accent-color = {accent}",
         "cursor-blink = false",
         "window-title-format = {title}",
         # Every tab and split runs the same plain shell (see capture_state).
@@ -243,7 +247,14 @@ def assert_geometry(geometry, name: str, dimensions: Tuple[int, int]) -> None:
         assert content["y"] + content["height"] <= search["rect"]["y"] + 1, (
             "terminal content overlaps search"
         )
-        assert search["has_match"] is (name == "search-matches"), "search match state is wrong"
+        matched = name == "search-matches"
+        assert search["has_match"] is matched, "search match state is wrong"
+        assert search["status"] in ({"Match", "Wrapped"} if matched else {"No matches"}), (
+            f"unexpected search status: {search['status']}"
+        )
+        count = search["count"]
+        counts = (f"{i}/{FIXTURE_LINES}" for i in range(1, FIXTURE_LINES + 1)) if matched else ("No matches",)
+        assert count in counts, f"unexpected match count: {count}"
         assert {control["name"] for control in search["controls"]} == {
             "editor", "previous", "next", "wrap", "case", "regex", "invert", "close"
         }, "search controls missing"
@@ -277,11 +288,23 @@ def capture_state(smoke, kettle: str, out: Path, name: str, language: str, theme
             live.json_ctl("resize_window", {"width": width, "height": height})
             smoke.live_shell_command(live, FIXTURE_TEXT, READY, timeout_ms=15000)
             STATES[name](live)
-            # Let the state's own frame settle before capturing it.
-            time.sleep(0.6)
+            # Screenshots need a rendered frame. New shells also change tab and pane titles.
+            if not geometry_only or name in {"tabs", "splits"}:
+                time.sleep(0.6)
             if geometry_only:
                 target = out / f"{label}.geometry.json"
-                geometry = live.json_ctl("ui_geometry")
+                # Search can still be scanning when the control request returns.
+                deadline = time.monotonic() + 3
+                while True:
+                    geometry = live.json_ctl("ui_geometry")
+                    search = geometry.get("search")
+                    if not isinstance(search, dict) or (
+                        search.get("status") != "Searching\u2026" and search.get("count") != "Counting\u2026"
+                    ):
+                        break
+                    if time.monotonic() >= deadline:
+                        break
+                    time.sleep(0.05)
                 target.write_text(json.dumps(geometry, indent=2) + "\n", encoding="utf-8")
                 assert_geometry(geometry, name, dimensions)
                 return target
@@ -311,8 +334,9 @@ def compare(path: Path, baseline: Path, dimensions: Tuple[int, int],
             a, b = shot.convert("RGBA"), ref.convert("RGBA")
     except OSError as error:
         return f"invalid PNG: {error}"
-    diff = ImageChops.difference(a, b)
-    over = sum(1 for px in diff.getdata() if max(px) > channel_tolerance)
+    red, green, blue, alpha = ImageChops.difference(a, b).split()
+    peak = ImageChops.lighter(ImageChops.lighter(red, green), ImageChops.lighter(blue, alpha))
+    over = sum(count for delta, count in enumerate(peak.histogram()) if delta > channel_tolerance)
     share = 100.0 * over / (a.size[0] * a.size[1])
     return "ok" if share <= max_changed else f"{share:.2f}% of pixels changed"
 

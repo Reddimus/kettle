@@ -87,9 +87,14 @@ fn run_exec_with_env(
 /// a hang fails the test instead of the job's time limit.
 const RUN_EXEC_WATCHDOG: std::time::Duration = std::time::Duration::from_secs(120);
 
-/// True if the run looks like a PTY-less sandbox failure we should soft-skip.
+// Spawn and writer failures also exit 125. Only an allocation failure can skip the test.
 fn no_pty(code: i32, err: &str) -> bool {
-    code == 125 && err.contains("cannot start PTY")
+    code == 125
+        && err.lines().any(|line| {
+            line.starts_with("kettle exec: cannot start PTY: failed to openpty:")
+                || (line.starts_with("kettle exec: cannot start PTY: failed to create ")
+                    && line.contains(" console: HRESULT "))
+        })
 }
 
 #[cfg(windows)]
@@ -642,6 +647,146 @@ fn exec_timeout_returns_124() {
         "timeout took too long: {:?}",
         start.elapsed()
     );
+}
+
+#[cfg(unix)]
+fn assert_child_gone(pid_file: &std::path::Path) {
+    let pid: libc::pid_t = std::fs::read_to_string(pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(pid > 1);
+    // SAFETY: signal zero only probes the fixture's positive PID.
+    let result = unsafe { libc::kill(pid, 0) };
+    assert_eq!(result, -1, "child {pid} is still running");
+    assert_eq!(
+        std::io::Error::last_os_error().raw_os_error(),
+        Some(libc::ESRCH)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn closed_stderr_preserves_exec_child_cleanup() {
+    let scratch = tempfile::tempdir().unwrap();
+    let pid = scratch.path().join("pid");
+    let argv = [
+        "sh",
+        "-c",
+        r#"echo $$ > "$1"; exec sleep 30"#,
+        "sh",
+        pid.to_str().unwrap(),
+    ];
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let output = kettle()
+        .arg("exec")
+        .env("RUST_LOG", "debug")
+        .args(["--timeout", "1", "--"])
+        .args(argv)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(writer)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(124), "exec: {}", output.status);
+    assert_child_gone(&pid);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn exec_timeout_stops_same_session_process_groups() {
+    use std::os::unix::process::CommandExt as _;
+
+    // SAFETY: probe the system library before spawning a separate group.
+    if unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"proc_signal_with_audittoken".as_ptr()) }.is_null()
+    {
+        eprintln!("SKIP: macOS lacks token-based signaling");
+        return;
+    }
+    if let Some(pid) = std::env::var_os("KETTLE_TEST_GROUP_PID") {
+        let mut child = Command::new("sleep")
+            .arg("30")
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        std::fs::write(pid, child.id().to_string()).unwrap();
+        child.wait().unwrap();
+        return;
+    }
+    let exe = std::env::current_exe().unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    let pid = scratch.path().join("pid");
+    let (code, out, err) = run_exec_with_env(
+        &["--timeout", "1"],
+        &[
+            exe.to_str().unwrap(),
+            "--exact",
+            "exec_timeout_stops_same_session_process_groups",
+        ],
+        None,
+        &[("KETTLE_TEST_GROUP_PID", pid.to_str().unwrap())],
+    );
+    if no_pty(code, &err) {
+        eprintln!("skipping exec_timeout_stops_same_session_process_groups: no PTY");
+        return;
+    }
+    assert_eq!(code, 124, "stdout={out:?}; stderr={err:?}");
+    assert_child_gone(&pid);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn exec_normal_exit_does_not_time_out_on_background_helper() {
+    use std::os::unix::process::CommandExt as _;
+
+    const BG_DIR: &str = "KETTLE_TEST_BG_DIR";
+    if let Some(dir) = std::env::var_os(BG_DIR) {
+        let _child = Command::new("/bin/sh")
+            .args([
+                "-c",
+                r#"i=0
+                while [ -d "$0" ] && [ $i -lt 100 ]; do
+                    if [ -f "$0/probe" ]; then : > "$0/reply"; exit; fi
+                    sleep 0.1
+                    i=$((i+1))
+                done"#,
+            ])
+            .arg(dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        std::process::exit(0);
+    }
+
+    let exe = std::env::current_exe().unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    let (code, out, err) = run_exec_with_env(
+        &["--timeout", "2"],
+        &[
+            exe.to_str().unwrap(),
+            "--exact",
+            "exec_normal_exit_does_not_time_out_on_background_helper",
+        ],
+        None,
+        &[(BG_DIR, scratch.path().to_str().unwrap())],
+    );
+    if no_pty(code, &err) {
+        eprintln!("skipping exec_normal_exit_does_not_time_out_on_background_helper: no PTY");
+        return;
+    }
+    assert_eq!(
+        code, 0,
+        "normal completion with a closed-fd helper must not time out: stdout={out:?}; stderr={err:?}"
+    );
+    std::fs::write(scratch.path().join("probe"), []).unwrap();
+    let reply = scratch.path().join("reply");
+    kettle_test_support::poll_until(Duration::from_secs(2), || reply.is_file().then_some(()))
+        .expect("background helper did not acknowledge normal exit");
 }
 
 /// A descendant that leaves the PTY session with `setsid` is out of reach of
@@ -2823,10 +2968,20 @@ fn raw_mode_ready(out: &str, code: i32, err: &str) -> bool {
 
 #[test]
 fn unavailable_pty_is_checked_before_raw_readiness() {
-    assert!(!raw_mode_ready(
-        "",
+    for reason in [
+        "failed to openpty: denied",
+        "failed to create pseudo console: HRESULT -1",
+    ] {
+        let error = format!("kettle exec: cannot start PTY: {reason}");
+        assert!(!raw_mode_ready("", 125, &error));
+    }
+    assert!(!no_pty(
         125,
-        "kettle exec: cannot start PTY: unavailable"
+        "kettle exec: cannot start PTY: Unable to spawn echo"
+    ));
+    assert!(!no_pty(
+        125,
+        "kettle exec: cannot start PTY writer arbiter: unavailable"
     ));
 }
 

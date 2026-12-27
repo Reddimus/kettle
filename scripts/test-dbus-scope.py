@@ -29,6 +29,7 @@ def fixture():
                 "name": name,
                 "version": next(iter(module.REVIEWED_VERSIONS.get(name, {"5.4.0"}))),
                 "source": next(iter(source)),
+                "manifest_path": str(module.ZBUS_MANIFEST) if name == "zbus" else None,
             }
             for name, source in names.items()
         ],
@@ -95,6 +96,12 @@ class DbusScopeTests(unittest.TestCase):
                     changed = copy.deepcopy(original)
                     changed["packages"][index][key] = value
                     self.assertTrue(module.scope_errors(changed))
+
+    def test_another_local_zbus_requires_review(self):
+        metadata = fixture()
+        zbus = next(p for p in metadata["packages"] if p["name"] == "zbus")
+        zbus["manifest_path"] = "other/Cargo.toml"
+        self.assertTrue(module.scope_errors(metadata))
 
     def test_new_consumer_requires_review(self):
         changed = fixture()

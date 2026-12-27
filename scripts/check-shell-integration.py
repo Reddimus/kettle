@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import argparse
 import getpass
 import os
 from pathlib import Path
@@ -411,16 +412,21 @@ if ($key.Function -ne 'OwnerKey') { throw 'owner key was changed' }
 
 
 def check_bash_command_markers(executable: str, version: bytes) -> None:
+    environment = {
+        "PATH": os.environ["PATH"], "TERM": "xterm",
+        "HISTFILE": os.devnull, "INPUTRC": os.devnull,
+    }
     match = re.search(rb"version (\d+)\.(\d+)", version)
     array_supported = match is not None and tuple(map(int, match.groups())) >= (5, 1)
-    prompts = ["PROMPT_COMMAND='printf KETTLE_PROMPT_HOOK; false # user hook'"]
+    prompts = ["PROMPT_COMMAND='printf HOOK_%s \"$?\"; false # user hook'"]
     if array_supported:
-        prompts.append("PROMPT_COMMAND=('printf KETTLE_PROMPT_HOOK' false)")
+        prompts.append("PROMPT_COMMAND=('printf HOOK_%s \"$?\"' false)")
     for prompt in prompts:
         program = (
             f"PS1=''; {prompt}\n"
-            'source "$1"\n'
-            "printf KETTLE_COMMAND_ONE; :; false\n"
+            """trap 'case $BASH_COMMAND in "printf KETTLE_COMMAND_ONE") printf "USER_DEBUG_%s_%s " "$?" "$_";; esac' DEBUG\n"""
+            'source "$1"; source "$1"\n'
+            "false LASTARG; printf KETTLE_COMMAND_ONE; :; false\n"
             "\n"
             "printf KETTLE_COMMAND_TWO; :; false\n"
             "exit 0\n"
@@ -431,6 +437,7 @@ def check_bash_command_markers(executable: str, version: bytes) -> None:
                 str(INTEGRATION / "kettle.bash"),
             ],
             input=program.encode("ascii"),
+            env=environment,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             timeout=10,
@@ -443,17 +450,21 @@ def check_bash_command_markers(executable: str, version: bytes) -> None:
             OSC_C, OSC_D_1,
             OSC_C,
         ]
-        if result.returncode != 0 or marks != expected:
+        if (
+            result.returncode != 0 or marks != expected
+            or re.findall(rb"USER_DEBUG_\d+_\S+", result.stdout) != [b"USER_DEBUG_1_LASTARG"]
+            or re.findall(rb"HOOK_\d+", result.stdout)[-4:] != [b"HOOK_0"] + [b"HOOK_1"] * 3
+        ):
             raise RuntimeError(
-                "Bash command markers included prompt processing or split a command: "
-                f"{prompt!r}: {marks!r}; stderr={result.stderr!r}"
+                f"Bash DEBUG trap, prompt status or command marks failed for {prompt!r}: "
+                f"stdout={result.stdout!r} stderr={result.stderr!r}"
             )
-    # Re-sourcing kettle.bash must stay idempotent and keep __kettle_prompt_ready
-    # excluded from DEBUG trapping and PROMPT_COMMAND/PS1 duplication.
+    # With functrace, DEBUG also runs inside the prompt functions on blank lines.
     idempotent_program = (
-        'PS1=\'\'\n'
+        "PS1=''; set -T\n"
         'source "$1"\n'
         'source "$1"\n'
+        "\n"
         'printf "PS1_COUNT=%s\\n" "$(grep -o "133;B" <<<"$PS1" | wc -l | tr -d " ")"\n'
         'printf KETTLE_IDEM_CMD; true\n'
         "exit 0\n"
@@ -464,6 +475,7 @@ def check_bash_command_markers(executable: str, version: bytes) -> None:
             str(INTEGRATION / "kettle.bash"),
         ],
         input=idempotent_program.encode("ascii"),
+        env=environment,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         timeout=10,
@@ -473,8 +485,8 @@ def check_bash_command_markers(executable: str, version: bytes) -> None:
         idem.returncode != 0
         or b"PS1_COUNT=1" not in idem.stdout
         or idem.stdout.count(b"\x1b]133;C\x07") != 4
-        or idem.stdout.count(b"\x1b]133;A;") != 4
-        or idem.stderr.count(b"\x1b]133;B\x07") != 4
+        or idem.stdout.count(b"\x1b]133;A;") != 5
+        or idem.stderr.count(b"\x1b]133;B\x07") != 5
     ):
         raise RuntimeError(
             "Bash re-sourcing duplicated hooks/PS1 or emitted spurious 133;C: "
@@ -804,6 +816,26 @@ def check_bash_widget_command_marks(executable: str) -> None:
     print(f"{label}: PASS")
 
 
+def check_bash_prompt_history(executable: str) -> None:
+    with tempfile.TemporaryDirectory() as home:
+        # Bash 3.2's history -a needs a previously loaded entry.
+        history = Path(home) / "history"
+        history.write_text(": previous\n")
+        subprocess.run(
+            [executable, "--noprofile", "--norc", "-i", "-s", "--", str(INTEGRATION / "kettle.bash")],
+            env={
+                "PATH": os.environ["PATH"], "HOME": home,
+                "HISTFILE": str(history), "TERM_PROGRAM": "kettle",
+            },
+            input=(
+                b'shopt -s histappend; source "$1"\n: kettle_saved\n'
+                b'grep -Fxq ": kettle_saved" "$HISTFILE"; exit $?\n'
+            ),
+            capture_output=True, check=True, timeout=10,
+        )
+    print(f"Bash prompt history ({executable}): PASS")
+
+
 def check_bash(executable: str, require_32: bool) -> None:
     check_bash_correlation_revalidation(executable)
     check_correlation_rescan_skips_unchanged_bindings(executable, "bash")
@@ -816,6 +848,7 @@ def check_bash(executable: str, require_32: bool) -> None:
             f"macOS fixture must use the shipped Bash 3.2, got {version!r}"
         )
 
+    check_bash_prompt_history(executable)
     check_bash_command_markers(executable, version)
 
     locale_probe = subprocess.run(
@@ -939,8 +972,6 @@ def username_completion_prefix(executable: str, user: str) -> str | None:
 
 
 def check_fish(executable: str) -> None:
-    check_correlation_binding_ownership(executable, "fish")
-    check_correlation_rescan_skips_unchanged_bindings(executable, "fish")
     with tempfile.TemporaryDirectory(prefix="kettle fish ") as temporary:
         cwd = Path(temporary) / "kt test" / "\u00fcn\u00efcode"
         cwd.mkdir(parents=True)
@@ -1383,6 +1414,26 @@ def check_fish(executable: str) -> None:
         )
     print("Fish singleton delimiter before a newline fixture: PASS")
 
+    check_fish_bindings(executable)
+
+
+def fish_pty_environment() -> dict[str, str]:
+    env = os.environ.copy()
+    env.pop("TMUX", None)
+    env.pop("STY", None)
+    env.update(
+        TERM="xterm-256color",
+        TERM_PROGRAM="kettle",
+        KETTLE_COMPLETION_OVERLAY="1",
+        KETTLE_FISH_INTEGRATION=str(INTEGRATION / "kettle.fish"),
+    )
+    return env
+
+
+def check_fish_bindings(executable: str) -> None:
+    check_correlation_binding_ownership(executable, "fish")
+    check_correlation_rescan_skips_unchanged_bindings(executable, "fish")
+
     # A real key-binding round trip, not just a helper call. Fish emits its
     # prompt event during an explicit `repaint`, so repainting after publishing
     # clears the list in the same Tab press. Use a capable terminal type so the
@@ -1400,15 +1451,6 @@ def check_fish(executable: str) -> None:
         os.setsid()
         fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
 
-    env = os.environ.copy()
-    env.pop("TMUX", None)
-    env.pop("STY", None)
-    env.update(
-        TERM="xterm-256color",
-        TERM_PROGRAM="kettle",
-        KETTLE_COMPLETION_OVERLAY="1",
-        KETTLE_FISH_INTEGRATION=str(INTEGRATION / "kettle.fish"),
-    )
     process = subprocess.Popen(
         [
             executable,
@@ -1421,7 +1463,7 @@ def check_fish(executable: str) -> None:
         stdin=slave,
         stdout=slave,
         stderr=slave,
-        env=env,
+        env=fish_pty_environment(),
         preexec_fn=own_controlling_terminal,
         close_fds=True,
     )
@@ -1484,35 +1526,35 @@ def check_fish(executable: str) -> None:
 
     def drain_until_completion(seconds: float) -> tuple[bytes, float]:
         started = time.monotonic()
-        output = drain_until(rb"\x1b\]777;kettle-completion;[^\x07]*\x07", seconds)
+        output = drain_until(
+            rb"\x1b\]777;kettle-completion;4;(?:show|update);[^\x07]*\x07", seconds
+        )
         return output, time.monotonic() - started
 
-    try:
-        startup = drain_until(rb"\x1b\]777;kettle-completion;4;sync;[0-9]+;3\x07", 5.0)
-        if not re.search(
-            rb"\x1b\]777;kettle-completion;4;sync;[0-9]+;3\x07", startup
-        ):
+    def managed_prompt() -> bytes:
+        pattern = rb"\x1b\]777;kettle-completion;4;sync;([0-9]+);3\x07"
+        output = drain_until(pattern)
+        sessions = re.findall(pattern, output)
+        if not sessions:
             raise RuntimeError(
                 "Fish prompt did not advertise Kettle-owned Tab and Shift-Tab: "
-                f"{startup[-1024:]!r}"
+                f"{output[-1024:]!r}"
             )
+        return sessions[-1]
+
+    try:
+        managed_prompt()
         os.write(
             master,
             b"function __kettle_probe_keep; "
             b"printf '\\nKETTLE_AMBIGUOUS_BUFFER=<%s>\\n' (commandline -b); "
             b"end; bind \\cg __kettle_probe_keep\n",
         )
-        startup += drain_until(
-            rb"\x1b\]777;kettle-completion;4;sync;[0-9]+;3\x07", 5.0
-        )
-        syncs_before_clear = re.findall(
-            rb"\x1b\]777;kettle-completion;4;sync;([0-9]+);3\x07", startup
-        )
-        if not syncs_before_clear:
-            raise RuntimeError("Fish setup prompt did not establish a managed session")
-        session_before_clear = syncs_before_clear[-1]
+        session_before_clear = managed_prompt()
         os.write(master, b"\x0c")
-        after_clear = drain(0.5)
+        after_clear = drain_until(rb"\x1b\[2J")
+        if b"\x1b[2J" not in after_clear:
+            raise RuntimeError(f"Fish Ctrl-L did not clear the screen: {after_clear[-512:]!r}")
         os.write(master, b"git ch\t")
         after_tab, initial_elapsed = drain_until_completion(5.0)
         # The private OSC is emitted before Fish has finished its complete key
@@ -1520,7 +1562,7 @@ def check_fish(executable: str) -> None:
         # immediately after the metadata escapes this assertion.
         after_tab += drain(0.25)
         sequences = re.findall(
-            rb"\x1b\]777;kettle-completion;[^\x07]*\x07", startup + after_tab
+            rb"\x1b\]777;kettle-completion;[^\x07]*\x07", after_tab
         )
         if (
             not sequences
@@ -1530,7 +1572,7 @@ def check_fish(executable: str) -> None:
         ):
             raise RuntimeError(
                 "Fish Tab did not leave its completion list visible: "
-                f"{sequences[-3:]!r}; output tail={(startup + after_tab)[-512:]!r}"
+                f"{sequences[-3:]!r}; output tail={after_tab[-512:]!r}"
             )
         show_fields = sequences[-1][2:-1].split(b";")
         if len(show_fields) < 5 or show_fields[4] != session_before_clear:
@@ -1601,16 +1643,17 @@ def check_fish(executable: str) -> None:
         # Kettle's detached metadata remains the only list Fish publishes.
         os.write(master, b"\x03")
         drain(0.25)
+        # The next Ctrl-C can interrupt the binding as soon as we read the buffer.
         os.write(
             master,
             b"function __kettle_probe_buffer; "
-            b"printf '\\nKETTLE_SINGLETON_BUFFER=<%s>\\n' (commandline -b); "
-            b"commandline -r ''; end; "
+            b"set -l buffer (commandline -b); commandline -r ''; "
+            b"printf '\\nKETTLE_SINGLETON_BUFFER=<%s>\\n' $buffer; end; "
             b"function kettle-singleton; end; "
             b"bind \\cg __kettle_probe_buffer; "
             b"complete -c kettle-singleton -f -a ordinary\n",
         )
-        drain(0.5)
+        managed_prompt()
         os.write(master, b"kettle-singleton o\t")
         singleton_output, _ = drain_until_completion(5.0)
         os.write(master, b"\x07")
@@ -1634,7 +1677,7 @@ def check_fish(executable: str) -> None:
             b"function kettle-option; end; "
             b"complete -c kettle-option -f -a --help\n",
         )
-        drain(0.25)
+        managed_prompt()
         os.write(master, b"kettle-option --h\t")
         option_output, _ = drain_until_completion(5.0)
         os.write(master, b"\x07")
@@ -1674,9 +1717,13 @@ def check_fish(executable: str) -> None:
         os.write(master, b"kettle-singleton \\\x1b\r\t")
         continuation_output, _ = drain_until_completion(5.0)
         os.write(master, b"\x07")
-        continuation_output += drain_until(
-            rb"KETTLE_SINGLETON_BUFFER=<ordinary[^>]*>", 5.0
-        )
+        # Fish can keep the leading escape on the continuation line.
+        completed = rb"KETTLE_SINGLETON_BUFFER=<\\?ordinary >"
+        continuation_output += drain_until(completed)
+        if not re.search(completed, continuation_output):
+            raise RuntimeError(
+                f"Fish did not complete the continuation line: {continuation_output[-1024:]!r}"
+            )
         continuation_shows = re.findall(
             rb"\x1b\]777;kettle-completion;4;show;[^\x07]*\x07", continuation_output
         )
@@ -1694,22 +1741,22 @@ def check_fish(executable: str) -> None:
                 f"{continuation_shows[-1:]!r}"
             )
 
-        os.write(master, b"\x03")
-        drain(0.25)
         os.write(
             master,
             b"function kettle-options; end; "
             b"complete -c kettle-options -f -a '--help --hidden'\n",
         )
-        drain(0.25)
+        managed_prompt()
         os.write(master, b"kettle-options --h\t")
         option_list, _ = drain_until_completion(5.0)
-        option_list += drain(0.25)
+        os.write(master, b"\x07")
+        option_list += drain_until(rb"KETTLE_SINGLETON_BUFFER=<[^>]*>")
         option_sequences = re.findall(
             rb"\x1b\]777;kettle-completion;[^\x07]*\x07", option_list
         )
         if (
-            not option_sequences
+            b"KETTLE_SINGLETON_BUFFER=<kettle-options --h>" not in option_list
+            or not option_sequences
             or b";show;" not in option_sequences[-1]
             or b";--help;" not in option_sequences[-1]
             or b";--hidden;" not in option_sequences[-1]
@@ -1728,8 +1775,6 @@ def check_fish(executable: str) -> None:
         if prefix is None:
             print("Fish ~user singleton fixture: SKIP (no unique native prefix)")
         else:
-            os.write(master, b"\x03")
-            drain(0.25)
             os.write(master, f"echo ~{prefix}\t".encode())
             user_output, _ = drain_until_completion(5.0)
             os.write(master, b"\x07")
@@ -1741,22 +1786,11 @@ def check_fish(executable: str) -> None:
                     f"{user_output[-1024:]!r}"
                 )
 
-        os.write(master, b"\x03")
-        drain(0.25)
         os.write(
             master,
             b'fish_vi_key_bindings; source "$KETTLE_FISH_INTEGRATION"\n',
         )
-        vi_setup = drain_until(
-            rb"\x1b\]777;kettle-completion;4;sync;[0-9]+;3\x07", 5.0
-        )
-        if not re.search(
-            rb"\x1b\]777;kettle-completion;4;sync;[0-9]+;3\x07", vi_setup
-        ):
-            raise RuntimeError(
-                "Fish Vi insert mode did not advertise its owned completion keys: "
-                f"{vi_setup[-1024:]!r}"
-            )
+        managed_prompt()
         os.write(
             master,
             b"bind -M custom x 'set -g fish_bind_mode insert'; "
@@ -1809,9 +1843,7 @@ def check_fish(executable: str) -> None:
                 f"{vi_sequences[-3:]!r}; output tail={vi_output[-512:]!r}"
             )
 
-        os.write(master, b"\x1b[D")
-        drain(0.2)
-        os.write(master, b"\t")
+        os.write(master, b"\x1b[D\t")
         moved_output, moved_elapsed = drain_until_completion(5.0)
         moved_cursor = re.findall(
             rb"\x1b\]777;kettle-completion;[^\x07]*\x07", moved_output
@@ -1823,20 +1855,12 @@ def check_fish(executable: str) -> None:
             )
 
     finally:
-        try:
-            os.write(master, b"\x03exit\n")
-        except OSError:
-            pass
+        os.close(master)
         try:
             process.wait(timeout=2)
         except subprocess.TimeoutExpired:
-            process.terminate()
-            try:
-                process.wait(timeout=2)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait(timeout=2)
-        os.close(master)
+            process.kill()
+            process.wait(timeout=2)
     print(
         "Fish interactive completion binding fixture: PASS "
         f"(default {initial_elapsed:.2f}s, Vi {vi_elapsed:.2f}s, "
@@ -2204,8 +2228,25 @@ def check_codex_fish(executable: str) -> None:
 
 
 def main() -> int:
-    system = platform.system()
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--fish-only", action="store_true", help="Require Fish and run only its fixtures")
+    fish_only = parser.parse_args().fish_only
     check_no_inline_completion_fallbacks()
+
+    fish = shutil.which("fish")
+    if fish is None:
+        if fish_only:
+            parser.error("Fish is required for --fish-only")
+        print("fish fixture: SKIP (fish unavailable; Linux CI is the required native leg)")
+    else:
+        check_fish(fish)
+        if os.name != "nt":
+            check_codex_fish(fish)
+    if fish_only:
+        print("Fish integration fixtures PASSED")
+        return 0
+
+    system = platform.system()
 
     if system == "Darwin":
         check_zsh("/bin/zsh")
@@ -2215,6 +2256,8 @@ def main() -> int:
         # PATH runs them.
         newer_bash = shutil.which("bash")
         if newer_bash is not None and Path(newer_bash).resolve() != Path("/bin/bash"):
+            check_bash_command_markers(newer_bash, subprocess.check_output([newer_bash, "--version"]))
+            check_bash_prompt_history(newer_bash)
             check_bash_widget_command_marks(newer_bash)
             check_bash_readline_line_cleanup(newer_bash)
             check_correlation_rescan_skips_unchanged_bindings(newer_bash, "bash")
@@ -2229,15 +2272,6 @@ def main() -> int:
         if bash is None:
             raise RuntimeError("Bash fixture requires bash")
         check_bash(bash, require_32=False)
-
-    fish = shutil.which("fish")
-    if fish is None:
-        print("fish fixture: SKIP (fish unavailable; Linux CI is the required native leg)")
-    elif os.name != "nt":
-        check_fish(fish)
-        check_codex_fish(fish)
-    else:
-        check_fish(fish)
 
     powershells: list[str] = []
     if os.name == "nt":

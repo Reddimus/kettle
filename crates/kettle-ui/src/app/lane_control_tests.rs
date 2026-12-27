@@ -671,6 +671,7 @@ fn a_preview_reply_must_still_own_its_ticket_and_displayed_item() {
     };
     assert!(super::preview_pending(&ws, &render, 7));
     assert!(!super::preview_pending(&ws, &render, 6));
+    assert!(super::active_lane_preview(&ws, pane));
     ws.mux
         .panes
         .get_mut(&pane)
@@ -680,6 +681,7 @@ fn a_preview_reply_must_still_own_its_ticket_and_displayed_item() {
         .unwrap()
         .generation = 1;
     assert!(!super::preview_pending(&ws, &render, 7));
+    assert!(!super::active_lane_preview(&ws, pane));
     ws.mux
         .panes
         .get_mut(&pane)
@@ -690,6 +692,7 @@ fn a_preview_reply_must_still_own_its_ticket_and_displayed_item() {
         .generation = 0;
     ws.preview_panels.get_mut(&pane).unwrap().item = 5;
     assert!(!super::preview_pending(&ws, &render, 7));
+    assert!(!super::active_lane_preview(&ws, pane));
 }
 
 /// A lane offers a silent preview only for a video with a length, shown
@@ -861,6 +864,11 @@ fn the_silent_preview_is_wired() {
     assert!(finish.contains(
         ".is_some_and(|preview| preview.overdue(now)) { return fail(self, ws, LaneNotice::PreviewTimedOut); }"
     ));
+    assert!(
+        body("show_media_item").contains(
+            "current_lane_preview(ws, pane).is_none() { self.end_lane_preview(ws, pane); }"
+        )
+    );
     assert!(body("close_preview").contains("self.end_lane_preview(ws, pane);"));
     assert!(flat.contains(
         "self.lua_driving = true; self.handle_action(ws, action, event_loop); self.lua_driving = false;"
@@ -2070,7 +2078,8 @@ fn lane_crops_are_wired() {
         ".filter(|crop| crop.asked == Some(ticket)) else { return; }; crop.asked = None;",
         "if let Some(ticket) = render.tile { if let Some(crop) = self",
         "ws.lane_wheel.reset(); ws.lane_crops.remove(&pane);",
-        "_ => { ws.lane_crops.remove(&pane); crate::window_state::PreviewPanel::new(item) }",
+        "let changed = previous.is_none_or(|panel| panel.item != item);",
+        "tr.text(kettle_i18n::Text::NotifyBodyPreviewNoRoom), ); return; } if changed { ws.lane_crops.remove(&pane); }",
         "ws.lane_crops.retain(|pane, _| live.contains(pane));",
         "tile.serves(item.id, item.generation, item.source.spec.canvas)",
     ] {
@@ -2234,7 +2243,7 @@ fn a_lane_holding_the_keyboard_is_wired_as_a_modal() {
         "top_modal(ws) == Some(KeyModal::Preview)",
         "ws.mux.active_focus() == Some(focus.pane)",
         ".is_some_and(|panel| panel.item == focus.item)",
-        ".is_some_and(|geometry| geometry.full);",
+        ".is_some_and(|geometry| geometry.full)",
     ] {
         assert!(check.contains(condition), "{condition}");
     }
@@ -2776,11 +2785,8 @@ fn the_fullscreen_viewer_names_no_key_that_does_something_else() {
     use kettle_config::Key;
     use kettle_render::MediaLaneHit as Hit;
     let open = |fullscreen| crate::media::Overlay {
-        pane: 1,
-        origin: None,
-        control: None,
-        theater: false,
         fullscreen,
+        ..crate::media::Overlay::new(1, None)
     };
     assert_eq!(LaneKeys::of(None), LaneKeys::Lane);
     assert_eq!(LaneKeys::of(Some(open(false))), LaneKeys::Viewer);
@@ -2867,13 +2873,7 @@ fn media_overlay_interaction_preserves_viewer_pointer_and_scrub_with_search_open
 
     let mut ws = WindowState::new(1, Mux::new());
     ws.search.open = true;
-    ws.preview_overlay = Some(crate::media::Overlay {
-        pane: 7,
-        origin: None,
-        control: None,
-        theater: false,
-        fullscreen: false,
-    });
+    ws.preview_overlay = Some(crate::media::Overlay::new(7, None));
     ws.native_pointer = Some(PhysicalPosition::new(240.0, 180.0));
     ws.lane_drag = Some(LaneDrag {
         pane: 7,
@@ -2970,16 +2970,152 @@ fn hovered_lane_picture_allows_centered_viewer_and_blocks_other_modals() {
     use crate::window_state::WindowState;
 
     let mut ws = WindowState::new(1, Mux::new());
-    ws.preview_overlay = Some(crate::media::Overlay {
-        pane: 7,
-        origin: None,
-        control: None,
-        theater: false,
-        fullscreen: false,
-    });
+    ws.preview_overlay = Some(crate::media::Overlay::new(7, None));
     // Centered preview overlay counts as pointer_modal_open, not non_search_modal_open.
     assert!(super::modal_owns_pointer(&ws));
     assert!(!super::non_search_modal(&ws));
     ws.palette_input = Some((Default::default(), 0));
     assert!(super::non_search_modal(&ws));
+}
+
+#[test]
+fn switching_a_badge_only_lane_preserves_its_item_and_expansion() {
+    use crate::window_state::PreviewPanel;
+    let (mux, panes) = super::tests::title_test_tab_mux(2);
+    let mut ws = super::WindowState::new(1, mux);
+    let pane = panes[0];
+    assert_ne!(ws.mux.active_focus(), Some(pane));
+    let show = |ws: &mut super::WindowState, item, height| {
+        super::preview::try_lane_panel(
+            ws,
+            pane,
+            PreviewPanel::new(item),
+            kettle_config::PreviewLaneSide::Bottom,
+            (0.0, 0.0, 800.0, height),
+            crate::pane_partition::LayoutStyle::fallback(),
+        )
+        .0
+    };
+    assert!(show(&mut ws, 1, 480.0));
+    for expanded in [true, false] {
+        ws.mux.set_lane_expanded(pane, expanded);
+        assert!(!show(&mut ws, 2, 32.0));
+        assert_eq!(ws.preview_panels[&pane].item, 1);
+        assert_eq!(ws.mux.lane(pane).unwrap().expanded, expanded);
+    }
+    assert!(show(&mut ws, 2, 480.0));
+    assert_eq!(ws.preview_panels[&pane].item, 2);
+}
+
+#[test]
+fn switching_preview_to_an_image_exits_theater_only_if_it_fits() {
+    use crate::window_state::PreviewPanel;
+    let (mux, panes) = super::tests::title_test_tab_mux(1);
+    let pane = panes[0];
+    let mut ws = super::WindowState::new(1, mux);
+    ws.install_preview_overlay(crate::media::Overlay {
+        theater: true,
+        ..crate::media::Overlay::new(pane, None)
+    });
+    for (id, kind) in [
+        (1, kettle_media::MediaKind::Video),
+        (2, kettle_media::MediaKind::Raster),
+        (3, kettle_media::MediaKind::Raster),
+    ] {
+        ws.mux.panes.get_mut(&pane).unwrap().media_shelf.publish(
+            item(id, kind, b"clip"),
+            None,
+            &[],
+        );
+    }
+    let mut lane = super::tests::test_lane_panel();
+    lane.pin_label = Some("Pin".into());
+    let mut fit = |ws: &mut super::WindowState, item: Option<u64>, width| {
+        super::preview::fit_preview_panel(ws, pane, item.map(PreviewPanel::new), |ws| {
+            let open = ws.preview_overlay.unwrap();
+            let width = if open.covers_window() { 800.0 } else { width };
+            lane.rect = crate::media::centered_preview_rect((0.0, 0.0, width, 480.0)).unwrap();
+            kettle_render::media_lane_geometry(&lane, (8.0, 16.0), (8.0, 16.0))
+                .is_some_and(|geometry| geometry.full)
+        })
+    };
+    assert!(fit(&mut ws, Some(1), 32.0));
+    ws.preview_overlay
+        .as_mut()
+        .unwrap()
+        .toggle_fullscreen(false);
+    assert!(fit(&mut ws, Some(2), 32.0));
+    assert!(fit(&mut ws, Some(1), 32.0));
+    ws.preview_overlay.as_mut().unwrap().toggle_fullscreen(true);
+    assert!(ws.preview_overlay.unwrap().theater);
+    ws.resize_fullscreen = true;
+    assert!(fit(&mut ws, None, 800.0));
+    assert!(!fit(&mut ws, Some(2), 32.0));
+    assert!(fit(&mut ws, Some(2), 800.0));
+    assert!(fit(&mut ws, None, 800.0));
+    assert!(!ws.preview_overlay.unwrap().covers_window());
+    assert!(fit(&mut ws, Some(1), 800.0));
+    ws.resize_fullscreen = false;
+    assert!(fit(&mut ws, None, 32.0));
+    assert!(ws.preview_overlay.unwrap().theater);
+    assert!(!fit(&mut ws, Some(2), 32.0));
+    assert_eq!(ws.preview_panels[&pane], PreviewPanel::new(1));
+    assert!(ws.preview_overlay.unwrap().theater);
+    assert!(fit(&mut ws, Some(2), 800.0));
+    assert_eq!(ws.preview_panels[&pane].item, 2);
+    assert!(!ws.preview_overlay.unwrap().theater);
+    assert!(!fit(&mut ws, None, 32.0));
+    // A shelf key can arrive before the compositor restores the smaller window.
+    for browse_in_fullscreen in [false, true] {
+        assert!(fit(&mut ws, Some(1), 800.0));
+        ws.preview_overlay
+            .as_mut()
+            .unwrap()
+            .toggle_fullscreen(false);
+        if browse_in_fullscreen {
+            assert!(fit(&mut ws, Some(2), 800.0));
+        }
+        ws.preview_overlay.as_mut().unwrap().toggle_fullscreen(true);
+        ws.resize_snapped = true;
+        ws.resize_fullscreen = true;
+        assert!(fit(&mut ws, None, 800.0));
+        assert!(fit(&mut ws, Some(3), 800.0));
+        ws.resize_fullscreen = false;
+        ws.resize_snapped = false;
+        assert!(
+            fit(&mut ws, None, 32.0),
+            "browse_in_fullscreen={browse_in_fullscreen}"
+        );
+    }
+    assert!(!ws.preview_overlay.unwrap().theater);
+    assert!(!super::lane_is_uncovered(ws.preview_overlay, pane + 1));
+    ws.preview_panels.get_mut(&pane).unwrap().notice =
+        Some(crate::window_state::LaneNotice::Changed);
+    assert!(fit(&mut ws, Some(3), 32.0));
+    assert!(!fit(&mut ws, Some(1), 32.0));
+    assert!(!fit(&mut ws, Some(2), 32.0));
+    assert_eq!(ws.preview_panels[&pane], PreviewPanel::new(3));
+    assert!(!super::lane_is_uncovered(ws.preview_overlay, pane + 1));
+    ws.resize_snapped = true;
+    assert!(fit(&mut ws, None, 800.0));
+    assert!(super::lane_is_uncovered(ws.preview_overlay, pane + 1));
+    ws.resize_snapped = false;
+    assert!(!fit(&mut ws, None, 32.0));
+    assert!(fit(&mut ws, Some(1), 800.0));
+    assert!(!ws.preview_overlay.unwrap().theater);
+}
+
+#[test]
+fn stale_viewer_control_releases_space_to_playback() {
+    use winit::keyboard::{Key, NamedKey};
+    let mut ws = super::WindowState::new(1, crate::mux::Mux::new());
+    ws.install_preview_overlay(crate::media::Overlay {
+        control: Some(19),
+        ..crate::media::Overlay::new(1, None)
+    });
+    assert!(!super::preview::missing_viewer_control(
+        &mut ws,
+        &Key::Named(NamedKey::Space)
+    ));
+    assert_eq!(ws.preview_overlay.unwrap().control, None);
 }

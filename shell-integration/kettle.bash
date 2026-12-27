@@ -221,18 +221,34 @@ __kettle_pc() {
   return "$__kettle_status"
 }
 __kettle_prompt_ready() {
-  local __kettle_status=$? IFS=$'\n'
+  local IFS=$'\n'
   # Join array hooks like the scalar form. A later filter or erasedups
   # can still remove a command that history -a would leave on disk.
   if [[ ${TERM_PROGRAM-} == kettle && ${KETTLE_BASH_HISTORY-prompt} == prompt &&
-        ${PROMPT_COMMAND[*]-} == *$'\n__kettle_prompt_ready' &&
+        "${PROMPT_COMMAND[*]-}" == *$'\n__kettle_prompt_ready' &&
         :${HISTCONTROL-}: != *:erasedups:* &&
         -o history && -n ${HISTFILE-} && ${HISTFILESIZE-} != 0 &&
         ( ! -e $HISTFILE || -f $HISTFILE ) ]] && builtin shopt -q histappend; then
     builtin history -a 2>/dev/null || :
   fi
   __kettle_command_ready=1
-  return "$__kettle_status"
+  return "${__kettle_prompt_status:-0}"
+}
+__kettle_restore_status() {
+  return "$1"
+}
+__kettle_chain_debug() {
+  local previous=$1
+  if [[ -n $previous ]]; then
+    previous=${previous#"trap -- '"}
+    previous=${previous%"' DEBUG"}
+    previous=${previous//"'\''"/"'"}
+    # Keep failing status and last argument ($_) visible to the user trap
+    # without triggering errexit.
+    __kettle_debug_body='__kettle_debug_status=$? __kettle_debug_last=$_'$'\n'"$__kettle_debug_body"'
+__kettle_restore_status "$__kettle_debug_status" "$__kettle_debug_last" && : "$__kettle_debug_last"
+'"$previous"
+  fi
 }
 # bash 5.1 allows PROMPT_COMMAND to be an ARRAY. The string form below works on
 # one only by accident. It replaces only element 0, so later elements still
@@ -247,10 +263,6 @@ __kettle_prompt_ready() {
 # shellcheck disable=SC2128,SC2178 # The fallback arm is specifically scalar.
 if [[ -z ${__kettle_shell_integration_installed-} ]]; then
   __kettle_shell_integration_installed=1
-  case "$(declare -p PROMPT_COMMAND 2>/dev/null)" in
-    "declare -a"*) PROMPT_COMMAND=(__kettle_pc "${PROMPT_COMMAND[@]}" __kettle_prompt_ready) ;;
-    *) PROMPT_COMMAND="__kettle_pc${PROMPT_COMMAND:+; $PROMPT_COMMAND}"$'\n__kettle_prompt_ready' ;;
-  esac
   PS1="${PS1-}"'\[\033]133;B\007\]'
   __kettle_command_ready=0
   # Readline sets READLINE_LINE only while a `bind -x` widget (fzf, Atuin)
@@ -263,28 +275,29 @@ if [[ -z ${__kettle_shell_integration_installed-} ]]; then
   case "$(declare -p READLINE_LINE 2>/dev/null)" in
     "declare -x READLINE_LINE="*) unset -v READLINE_LINE ;;
   esac
-  __kettle_debug_body='if [[ ${__kettle_command_ready:-0} == 1 && -z ${READLINE_LINE+x} &&
-      $BASH_COMMAND != __kettle_pc &&
-      $BASH_COMMAND != __kettle_prompt_ready &&
+  # Without functrace both source and functions hide the caller's DEBUG trap.
+  # Install at the first top-level prompt while __kettle_pc has disarmed marks.
+  __kettle_prompt_tail='__kettle_prompt_status=$?'
+  if [[ -n ${bash_preexec_imported-} ]]; then
+    preexec_functions+=(__kettle_command_begin)
+  else
+    __kettle_debug_body='if [[ ${__kettle_command_ready:-0} == 1 && -z ${READLINE_LINE+x} &&
+      $BASH_COMMAND != __kettle_pc && ${FUNCNAME[0]-} != __kettle_pc &&
+      $BASH_COMMAND != __kettle_prompt_ready && ${FUNCNAME[0]-} != __kettle_prompt_ready &&
       $BASH_COMMAND != __kettle_correlation_arm && ${FUNCNAME[0]-} != __kettle_correlation_arm ]]; then
     __kettle_command_ready=0
     __kettle_command_begin
   fi'
-  if [[ -n ${bash_preexec_imported-} ]]; then
-    preexec_functions+=(__kettle_command_begin)
-  else
-    __kettle_prev_debug=$(trap -p DEBUG)
-    if [[ -n $__kettle_prev_debug ]]; then
-      __kettle_prev_debug=${__kettle_prev_debug#"trap -- '"}
-      __kettle_prev_debug=${__kettle_prev_debug%"' DEBUG"}
-      __kettle_prev_debug=${__kettle_prev_debug//"'\''"/"'"}
-      # shellcheck disable=SC2064 # Expand both trap bodies at install time.
-      trap -- "${__kettle_debug_body}"$'\n'"${__kettle_prev_debug}" DEBUG
-    else
-      # shellcheck disable=SC2064 # Expand the trap body string at install time.
-      trap -- "$__kettle_debug_body" DEBUG
-    fi
-    unset -v __kettle_prev_debug
-  fi
+    __kettle_prompt_tail+='
+if [[ -n ${__kettle_debug_body-} ]]; then
+  __kettle_chain_debug "$(trap -p DEBUG)"
+  trap -- "$__kettle_debug_body" DEBUG
   unset -v __kettle_debug_body
+fi'
+  fi
+  case "$(declare -p PROMPT_COMMAND 2>/dev/null)" in
+    "declare -a"*) PROMPT_COMMAND=(__kettle_pc "${PROMPT_COMMAND[@]}" "$__kettle_prompt_tail" __kettle_prompt_ready) ;;
+    *) PROMPT_COMMAND="__kettle_pc${PROMPT_COMMAND:+; $PROMPT_COMMAND}"$'\n'"$__kettle_prompt_tail"$'\n__kettle_prompt_ready' ;;
+  esac
+  unset -v __kettle_prompt_tail
 fi

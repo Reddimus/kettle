@@ -7,6 +7,46 @@ condensed to user-visible changes; for the full original notes, run
 
 ## [Unreleased]
 
+### Fixed
+
+- Undoing a numeric Settings edit now preserves values reloaded from disk.
+  Screen readers can still set the original value after a reload.
+  Theme picker labels for screen readers omit the decorative dot and colon.
+  A delayed background picker no longer clears unrelated edits. Scrollback
+  limits below 1 MiB can step down to unlimited.
+- Window and tab group shortcuts avoid unrelated broadcasts after a tab move
+  or a manual name change. Sessions remember which window groups Kettle created.
+  Older sessions keep their window groups alongside ungrouped or docked tabs.
+- Find Across Panes and Tabs discards stale results after partial scrolling
+  without history. Home paths on Unix preserve literal backslashes.
+- Switching media clears the old preview. Leaving fullscreen restores theater
+  mode for videos. Stills return to the pane as soon as they fit.
+  A preview lane too small to show its contents keeps its previous item.
+  Space controls playback even when a focused control becomes unavailable.
+  Closing the viewer's pane keeps accessibility focus on a valid element.
+- The renderer reports initial GPU surface failures and releases the old
+  DirectX 12 swapchain before retrying. Linux video workers initialize their
+  signal masks. Clipboard image decoding on Windows and Linux and terminal
+  color parsing now enforce size limits.
+- Linux keeps its D-Bus connections when a message uses an unfamiliar
+  header field or flag.
+- Windows releases clipboard memory on failed copies and retries smaller
+  writes when a ConPTY pipe has little space left.
+- On macOS, Kettle retries a transient PTY allocation failure when several
+  terminals open at once.
+- A closed diagnostic pipe no longer interrupts child cleanup in `kettle exec`
+  or `kettle mcp`. On macOS, timeouts and cancellation also stop separate
+  process groups in the same session when token-based signaling is available.
+- `kettle mcp --self-test` now fails when its PTY command cannot start or
+  exits unsuccessfully.
+- Bash integration preserves existing `DEBUG` traps and handles `histappend`
+  on Bash 3.2.
+- Updates follow only HTTPS redirects. Linux `latest` installs check the signed
+  release date and require a package manifest. On macOS, Kettle clears inherited
+  permissions on new private directories only where other users cannot replace them.
+- Restored Rust 1.101 compatibility, fixed a Windows installer test race and
+  documented `kettle ctl show` in the Linux manual.
+
 ## [6.2.1] — 2026-12-22
 
 ### Changed
