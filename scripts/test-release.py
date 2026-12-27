@@ -155,7 +155,7 @@ metadata)
 esac
 """,
         )
-        for executable in (fake_bin / "git", fake_bin / "cargo"):
+        for executable in (fake_bin / "git", fake_bin / "cargo", scripts / "install-online.sh"):
             executable.chmod(executable.stat().st_mode | stat.S_IXUSR)
 
         subprocess.run(
@@ -251,7 +251,9 @@ class ReleaseScriptTests(unittest.TestCase):
                 manifest,
             )
             self.assertNotIn('version = "3.3.0"', manifest)
-            self.assertEqual((root / "scripts/install-online.sh").read_text(), 'INSTALLER_VERSION="v4.0.0"\n')
+            installer = root / "scripts/install-online.sh"
+            self.assertEqual(installer.read_text(), 'INSTALLER_VERSION="v4.0.0"\n')
+            self.assertTrue(installer.stat().st_mode & stat.S_IXUSR)
             self.assertIn("KETTLE_VERSION=v4.0.0", install)
             self.assertIn("current latest: v4.0.0", install)
             self.assertEqual(install.count("releases/download/v4.0.0/"), 2)

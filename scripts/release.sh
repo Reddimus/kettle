@@ -227,6 +227,7 @@ fi
 replace_exact_line scripts/install-online.sh \
     "INSTALLER_VERSION=\"v${PREV}\"" \
     "INSTALLER_VERSION=\"v${VERSION}\""
+chmod +x scripts/install-online.sh
 
 # Keep only the live install examples in lockstep. README.md and the other
 # versioned references in these documents are historical records, so every
