@@ -1968,24 +1968,6 @@ mod tests {
     }
 
     #[test]
-    fn the_limit_holds_while_a_replying_worker_exits() {
-        // The worker exceeds its limit after replying, then exits cleanly
-        // when stopped. Its exit must not hide the failed measurement.
-        let budgets = Budgets {
-            cleanup: Duration::from_millis(500),
-            ..PROMPT
-        };
-        let output = reply(&[ready(build_id()), frame(&Frame::Rendered(rendered()))]);
-        let fake = Fake::new(vec![Script {
-            footprint: Some(FAST.footprint_limit + 1),
-            exits_at_kill: true,
-            ..Script::replies(output, WorkerExit::Code(0))
-        }]);
-        let client = WorkerClient::with(build_id(), Box::new(Arc::clone(&fake)), budgets);
-        assert_eq!(client.render(&job(1)), Err(FailureCode::RenderResource));
-    }
-
-    #[test]
     fn a_kill_after_a_seen_exit_keeps_that_exit() {
         // However a stop ends, a worker whose own exit was already seen and
         // reaped reports that exit, not a kill.
@@ -2007,10 +1989,11 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_measurement_keeps_the_reply_only_if_it_observes_the_exit() {
+    fn a_clean_exit_during_the_final_footprint_check() {
         struct ExitsAfterProbe {
             waits: usize,
             exit_on: usize,
+            footprint: Option<u64>,
             reaped: Arc<AtomicUsize>,
         }
 
@@ -2027,7 +2010,8 @@ mod tests {
 
             fn footprint(&mut self) -> std::io::Result<u64> {
                 assert_eq!(self.waits, 1);
-                Err(std::io::Error::other("cannot measure"))
+                self.footprint
+                    .ok_or_else(|| std::io::Error::other("cannot measure"))
             }
 
             fn kill(&mut self) {
@@ -2037,16 +2021,23 @@ mod tests {
 
         let fake = Fake::new(vec![]);
         let client = client(&fake);
-        // First poll finds the worker alive. The second follows the failed
-        // measurement. An exit first seen by cleanup (third poll) is too late.
-        for (exit_on, expected) in [
-            (2, Ok(rendered())),
-            (3, Err(FailureCode::WorkerUnavailable)),
+        // The first poll finds the worker alive. An exit seen by a failed
+        // probe (poll 2) excuses the missing sample. An exit seen only by
+        // cleanup cannot excuse a failed probe or an over-limit sample.
+        for (footprint, exit_on, expected) in [
+            (None, 2, Ok(rendered())),
+            (None, 3, Err(FailureCode::WorkerUnavailable)),
+            (
+                Some(FAST.footprint_limit + 1),
+                2,
+                Err(FailureCode::RenderResource),
+            ),
         ] {
             let reaped = Arc::new(AtomicUsize::new(0));
             let process = Box::new(ExitsAfterProbe {
                 waits: 0,
                 exit_on,
+                footprint,
                 reaped: Arc::clone(&reaped),
             });
             let mut worker = Running::new(process, &client.shared, FAST);
@@ -2055,7 +2046,7 @@ mod tests {
                 stop_rendered(&mut worker, Work::Render(&job(1)), None, rendered())
                     .map(|output| output.rendered),
                 expected,
-                "exit on poll {exit_on}"
+                "footprint {footprint:?}, exit on poll {exit_on}"
             );
             assert_eq!(reaped.load(Ordering::SeqCst), 1);
         }
