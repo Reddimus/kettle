@@ -109,6 +109,25 @@ fn member(message: &zbus::Message) -> String {
     message.header().member().unwrap().to_string()
 }
 
+#[test]
+fn dbus_skips_extension_fields_but_rejects_field_zero() {
+    use zbus::message::{Header, PrimaryHeader, Type};
+    use zbus::zvariant::{LE, Value, serialized::Context, to_bytes};
+
+    for code in [42, 0] {
+        let primary = PrimaryHeader::new(Type::MethodReturn, 0);
+        let fields = vec![(code, Value::from("extension")), (5u8, Value::from(7u32))];
+        let data = to_bytes(Context::new_dbus(LE, 0), &(primary, fields)).unwrap();
+        let decoded = data.deserialize::<Header<'_>>();
+        if code == 0 {
+            assert!(decoded.is_err());
+        } else {
+            let (header, _) = decoded.unwrap();
+            assert_eq!(header.reply_serial().unwrap().get(), 7);
+        }
+    }
+}
+
 const LONG: u32 = 8 * 1024 * 1024;
 
 #[test]

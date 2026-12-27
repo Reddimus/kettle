@@ -1,11 +1,7 @@
 #!/usr/bin/env python3
-"""Guard informational D-Bus maintenance exceptions, not vulnerabilities.
+"""Guard the D-Bus maintenance exceptions and the patched zbus 5 source.
 
-RUSTSEC-2026-0370/0371/0372 report the zbus 5 family's move to zbus 6.
-Review every resolved consumer and registry version before retaining these
-exceptions. The accessibility dependencies have no release on zbus 6, and
-Kettle's own Linux D-Bus code stays on their zbus 5 rather than build both.
-See #633, #634, #635 and docs/AUDIT-DEFERRED.md.
+See docs/AUDIT-DEFERRED.md for the migration criteria.
 """
 
 import json
@@ -16,6 +12,7 @@ from pathlib import Path
 from dependency_scope import metadata_command
 from dependency_scope import scope_errors as check_scope
 
+ZBUS_MANIFEST = Path(__file__).resolve().parents[1] / "vendor/zbus-5.19.0/Cargo.toml"
 SEEDS = {"zvariant", "zbus_names", "zvariant_derive"}
 EXPECTED_EDGES = {
     ("atspi", "atspi-proxies"),
@@ -81,7 +78,7 @@ REVIEWED_SOURCES = {
     "zbus-lockstep-macros": {"registry+https://github.com/rust-lang/crates.io-index"},
     "zbus_macros": {"registry+https://github.com/rust-lang/crates.io-index"},
     "accesskit_winit": {"registry+https://github.com/rust-lang/crates.io-index"},
-    "zbus": {"registry+https://github.com/rust-lang/crates.io-index"},
+    "zbus": {None},
     "zbus_xml": {"registry+https://github.com/rust-lang/crates.io-index"},
     "zbus-lockstep": {"registry+https://github.com/rust-lang/crates.io-index"},
 }
@@ -89,7 +86,7 @@ WORKSPACE_PACKAGES = {"kettle", "kettle-ui"}
 
 
 def scope_errors(metadata):
-    return check_scope(
+    errors = check_scope(
         metadata,
         SEEDS,
         EXPECTED_EDGES,
@@ -97,6 +94,15 @@ def scope_errors(metadata):
         REVIEWED_SOURCES,
         WORKSPACE_PACKAGES,
     )
+    if not errors:
+        manifests = [
+            p.get("manifest_path")
+            for p in metadata["packages"]
+            if p.get("name") == "zbus" and p.get("source") is None
+        ]
+        if manifests != [str(ZBUS_MANIFEST)]:
+            errors.append("zbus must use the reviewed copy in vendor/zbus-5.19.0")
+    return errors
 
 
 def main():

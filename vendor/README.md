@@ -5,7 +5,7 @@ here only when a released dependency has a correctness defect on Kettle's
 supported path and no fixed upstream release is available.
 
 The patched packages remain outside the product workspace, but
-`vendor/Cargo.toml` groups them, except `cosmic-text` and `wgpu-hal` (see their sections),
+`vendor/Cargo.toml` groups them, except `cosmic-text`, `wgpu-hal` and `zbus`,
 into a validation-only workspace.
 `vendor/Cargo.lock` is committed so direct package tests never resolve a fresh
 dependency graph; package-local `Cargo.lock` files and `target/` directories
@@ -1138,3 +1138,18 @@ The examples, their manifest entries and the package lockfile are omitted.
 null before dereferencing it.
 The product workspace exercises the patch in
 `kettle-render`'s `gl_capture_renders_grid_and_tab_text` test.
+
+## `zbus` 5.19.0
+
+Linux accessibility requires zbus 5. As of 2026-12-27 only zbus 6.9.0
+has the [upstream fix](https://github.com/z-galaxy/zbus/pull/2251)
+for RUSTSEC-2026-0724. The backport in `message/field_code.rs` and
+`message/fields.rs` skips unknown header fields and still rejects code zero.
+The Linux `dbus_bound` tests check both cases through the public header API.
+
+The crates.io archive `zbus-5.19.0.crate` has SHA-256
+`5db4be7c075cb421e4b7ee645541604239bd243ba7c357511f4ff3a74b555907`.
+It supplies the library, MIT license, README, manifests and revision.
+Examples, integration tests, benches, their manifest entries and the package
+lockfile are omitted. Remove the patch when a compatible fixed release ships
+or [the accessibility stack upgrades](../docs/AUDIT-DEFERRED.md#security-and-boundaries).

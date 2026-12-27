@@ -187,11 +187,12 @@ scripts/tests, or this workflow. It also runs daily at 06:00.
 The product command explicitly ignores `RUSTSEC-2026-0253` under the scope guard.
 It also ignores the maintenance-only notices `RUSTSEC-2026-0370`,
 `RUSTSEC-2026-0371` and `RUSTSEC-2026-0372` for the exact reviewed D-Bus graph.
-`scripts/check-dbus-scope.py` verifies exact package versions, registry sources
-and every reverse dependency across all targets before admitting these notices.
-Its regression suite covers graph drift, source changes and unexpected
-consumers. `--deny warnings` remains enabled; vulnerability notices and all
-other warnings still fail. The vendor and fuzz graphs inherit none of these exceptions.
+`scripts/check-dbus-scope.py` verifies exact package versions, registry
+sources, the [zbus 5 backport](../../vendor/README.md#zbus-5190) path and every
+reverse dependency across all targets. Linux tests check the backport because
+Cargo audit checks registry releases but skips local paths. All other
+advisories and warnings reported by `cargo audit --deny warnings` fail the
+job. The vendor and fuzz graphs inherit none of these exceptions.
 Read the Cargo audit configuration and guard before changing an exception.
 A changed or resolved dependency path must trigger reassessment and cleanup.
 
