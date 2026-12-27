@@ -571,6 +571,49 @@ fn explicitly_naming_a_group_retires_its_shortcut_broadcast() {
 }
 
 #[test]
+fn a_manual_edit_preserves_broadcast_to_a_member_in_another_window() {
+    let mut ws = WindowState::new(1, title_test_tab_mux(2).0);
+    let mut other = WindowState::new(2, Mux::new());
+    super::toggle_group(&mut ws, &Default::default(), false);
+    broadcast_focused_group(&mut ws.mux);
+    other.mux.dock_tab(ws.mux.detach_tab(1).unwrap(), 0);
+    let mut windows = [(2, other)].into();
+    let edit =
+        begin_title_edit(&ws.mux, TitleEditScope::Group, GroupBulkScope::Single, "").unwrap();
+    assert!(super::apply_mux_title_edit(&mut ws.mux, &edit, &mut windows));
+    let mut other = windows.remove(&2).unwrap();
+    ws.mux.dock_tab(other.mux.detach_tab(0).unwrap(), 1);
+    super::toggle_group(&mut ws, &windows, false);
+    assert_eq!(ws.mux.broadcast_target_ids().len(), 1);
+    super::toggle_group(&mut ws, &windows, false);
+    assert_eq!(ws.mux.broadcast_target_ids().len(), 2);
+}
+
+#[test]
+fn reassigning_the_last_moved_member_retires_the_original_windows_broadcast() {
+    let mut source = WindowState::new(1, title_test_split_mux().0);
+    super::toggle_group(&mut source, &Default::default(), true);
+    broadcast_focused_group(&mut source.mux);
+    spawn_test_pane(&mut source.mux, None);
+    let mut dest = WindowState::new(2, Mux::new());
+    dest.mux.dock_tab(source.mux.detach_tab(0).unwrap(), 0);
+    let mut windows = [(1, source)].into();
+    let mut edit =
+        begin_title_edit(&dest.mux, TitleEditScope::Group, GroupBulkScope::Tab, "").unwrap();
+    edit.input = dest.mux.focused().unwrap().group_name.as_deref().unwrap().into();
+    assert!(super::apply_mux_title_edit(&mut dest.mux, &edit, &mut windows));
+    for pane in dest.mux.panes.values_mut() {
+        pane.set_group(None);
+    }
+    super::toggle_group(&mut dest, &windows, true);
+    assert!(
+        dest.mux
+            .foreign_target_ids(&windows[&1].mux.broadcast)
+            .is_empty()
+    );
+}
+
+#[test]
 fn a_manual_broadcast_cannot_follow_an_emptied_generated_group() {
     for (tab, moved) in [(true, true), (true, false), (false, false)] {
         let (mux, first, _) = title_test_split_mux();

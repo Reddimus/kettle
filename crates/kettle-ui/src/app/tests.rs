@@ -57,16 +57,16 @@ use super::{
     GroupBulkScope, MAX_REMOTE_COMMANDS_PER_BATCH, Osc52ClipboardChannel, PaneDrag,
     ParsedRemoteCommandBatch, PendingLuaCommand, PendingLuaCommands, PendingRemoteCommand,
     RemoteBatchClaim, SplitDrag, TitleEditScope, accessibility_completion_row_id,
-    apply_bs_del_binding, apply_mux_title_edit, apply_output_generation_outcome,
-    apply_remote_title_transition, argv_is_nonlocal_client, assign_mnemonics,
-    background_is_dark_enough_to_reveal_early, begin_title_edit, broadcast_scope_for_default,
-    cached_pane_cursor_blinking, claim_remote_command_file, clear_stale_title_edit,
-    command_picker_list, context_menu_item_columns, context_menu_max_scroll_offset,
-    context_menu_scroll_for_highlight, context_menu_snapshot_reuse_safe,
-    context_menu_surface_can_fit_row, count_rows_fitting, ctl_input_error, filter_disabled,
-    find_menu_row_y, fit_context_menu_row, group_scope_is_globally_stale, input_rejection_message,
-    key_is_modified_enter, layout_picker_list, local_paste_within_limit, macos_effective_modifiers,
-    macos_pty_modifiers, modal_swallows_pointer, option_is_meta_for, osc52_clipboard_channel,
+    apply_bs_del_binding, apply_output_generation_outcome, apply_remote_title_transition,
+    argv_is_nonlocal_client, assign_mnemonics, background_is_dark_enough_to_reveal_early,
+    begin_title_edit, broadcast_scope_for_default, cached_pane_cursor_blinking,
+    claim_remote_command_file, clear_stale_title_edit, command_picker_list,
+    context_menu_item_columns, context_menu_max_scroll_offset, context_menu_scroll_for_highlight,
+    context_menu_snapshot_reuse_safe, context_menu_surface_can_fit_row, count_rows_fitting,
+    ctl_input_error, filter_disabled, find_menu_row_y, fit_context_menu_row,
+    group_scope_is_globally_stale, input_rejection_message, key_is_modified_enter,
+    layout_picker_list, local_paste_within_limit, macos_effective_modifiers, macos_pty_modifiers,
+    modal_swallows_pointer, option_is_meta_for, osc52_clipboard_channel,
     output_generation_advanced, output_wakeup_needs_paint, pane_cursor_blinking_with,
     pane_snapshot_keys_match, parse_remote_command_batch, picker_context_menu,
     picker_scroll_offset, production_source, rank_layouts, rank_ssh_hosts,
@@ -202,6 +202,10 @@ pub(super) fn title_test_split_mux() -> (Mux, u64, u64) {
     let sibling = spawn_test_pane(&mut mux, Some(Dir::Horizontal));
     assert!(mux.focus_pane(target));
     (mux, target, sibling)
+}
+
+fn apply_mux_title_edit(mux: &mut Mux, state: &super::TitleEditState) -> bool {
+    super::apply_mux_title_edit(mux, state, &mut Default::default())
 }
 
 pub(super) fn title_test_tab_mux(count: usize) -> (Mux, Vec<u64>) {

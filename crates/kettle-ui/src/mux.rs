@@ -2320,7 +2320,7 @@ impl ClosedTab {
 const CLOSED_TAB_RING_CAP: usize = 10;
 
 // Generated tab names are process-unique. Window names can be reused on restore.
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub(crate) enum GroupOrigin {
     #[default]
     Manual,
@@ -4609,33 +4609,7 @@ impl Mux {
             .chain(self.panes.values().filter_map(Pane::group_membership))
     }
 
-    // Another group can claim a retained broadcast while its members are away.
-    pub(crate) fn forget_broadcast_origin_if(
-        &mut self,
-        claimed: impl FnOnce(&str, GroupOrigin) -> bool,
-    ) {
-        if let BroadcastScope::Group(name) = &self.broadcast
-            && self.broadcast_origin != GroupOrigin::Manual
-            && claimed(name, self.broadcast_origin)
-            && !self
-                .panes
-                .values()
-                .any(|p| p.group_membership() == Some((name, self.broadcast_origin)))
-        {
-            self.broadcast_origin = GroupOrigin::Manual;
-        }
-    }
-
     pub(crate) fn dock_tab(&mut self, mut dt: DetachedTab, at: usize) -> usize {
-        self.forget_broadcast_origin_if(|name, origin| {
-            dt.panes
-                .iter()
-                .any(|(_, p)| p.group_name.as_deref() == Some(name))
-                && !dt
-                    .panes
-                    .iter()
-                    .any(|(_, p)| p.group_membership() == Some((name, origin)))
-        });
         // Font zoom belongs to the destination window.
         dt.tab.scaled_zoom_owner = false;
         self.attach_tab(dt, Some(at))

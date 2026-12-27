@@ -19,7 +19,7 @@ const MAX_RESTORE_SURFACE_PIXELS: u64 = 32 * 1024 * 1024;
 const MAX_SESSION_BYTES: u64 = 16 * 1024 * 1024;
 
 // A different window can reuse the number while this group is empty.
-#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Hash)]
 #[serde(untagged)]
 pub(crate) enum WindowGroup {
     Owned { number: u64, owner: u64 },
