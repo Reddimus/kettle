@@ -2394,6 +2394,7 @@ pub struct Mux {
     /// (window-wide), or `Group(name)` (a cross-tab named group). Callers
     /// that just want a yes/no should use `Mux::is_broadcast_on()`.
     pub broadcast: BroadcastScope,
+    pub(crate) generated_window_group: Option<u64>,
     /// Set when a LuaEngine or the recorder needs PTY output.
     /// Controls whether spawn_pane attaches the output sidechannel
     /// to new PTYs (zero-cost when false: no per-PTY-read alloc).
@@ -2609,6 +2610,7 @@ impl Mux {
             panes: HashMap::new(),
             active: 0,
             broadcast: BroadcastScope::Off,
+            generated_window_group: None,
             lua_output_subscribed: false,
             record_lossless: false,
             osc52_copy_allowed: true,

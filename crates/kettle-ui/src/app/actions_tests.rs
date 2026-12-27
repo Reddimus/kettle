@@ -413,16 +413,45 @@ fn window_group_reserves_another_windows_empty_broadcast() {
 }
 
 #[test]
-fn tab_group_cannot_reclaim_another_windows_empty_broadcast() {
-    let mut ws = WindowState::new(1, title_test_tab_mux(1).0);
-    super::toggle_group(&mut ws, &Default::default(), true);
-    let name = ws.mux.focused().unwrap().group_name.clone().unwrap();
-    super::toggle_group(&mut ws, &Default::default(), true);
-    let mut other = WindowState::new(2, title_test_tab_mux(1).0);
-    other.mux.autoclean_groups = false;
-    other.mux.broadcast = BroadcastScope::Group(name.clone());
-    super::toggle_group(&mut ws, &[(2, other)].into(), true);
-    assert_ne!(ws.mux.focused().unwrap().group_name.as_ref().unwrap(), &name);
+fn tab_group_cannot_reclaim_an_empty_broadcast_or_another_tabs_group() {
+    for same_window in [false, true] {
+        let (mux, ids) = title_test_tab_mux(2);
+        let mut ws = WindowState::new(1, mux);
+        assert!(ws.mux.focus_pane(ids[0]));
+        super::toggle_group(&mut ws, &Default::default(), true);
+        let name = ws.mux.focused().unwrap().group_name.clone().unwrap();
+        super::toggle_group(&mut ws, &Default::default(), true);
+        let mut other = WindowState::new(2, title_test_tab_mux(1).0);
+        if same_window {
+            ws.mux.panes.get_mut(&ids[1]).unwrap().group_name = Some(name.clone());
+        } else {
+            other.mux.autoclean_groups = false;
+            other.mux.broadcast = BroadcastScope::Group(name.clone());
+        }
+        super::toggle_group(&mut ws, &[(2, other)].into(), true);
+        assert_ne!(ws.mux.focused().unwrap().group_name.as_ref().unwrap(), &name);
+    }
+}
+
+#[test]
+fn a_manual_group_cannot_revive_a_cached_broadcast_name() {
+    for tab_scope in [false, true] {
+        let (mux, _, sibling) = title_test_split_mux();
+        let mut ws = WindowState::new(1, mux);
+        let mut other = WindowState::new(2, title_test_tab_mux(1).0);
+        other.mux.broadcast = BroadcastScope::Group("Window group 1".into());
+        let mut windows = [(2, other)].into();
+        super::toggle_group(&mut ws, &windows, tab_scope);
+        let name = ws.mux.focused().unwrap().group_name.clone().unwrap();
+        super::toggle_group(&mut ws, &windows, tab_scope);
+        windows.get_mut(&2).unwrap().mux.broadcast = BroadcastScope::Group(name.clone());
+        let mut edit = begin_title_edit(&ws.mux, TitleEditScope::Group, GroupBulkScope::Single, "").unwrap();
+        edit.input = name.clone().into();
+        assert!(apply_mux_title_edit(&mut ws.mux, &edit));
+        assert!(ws.mux.focus_pane(sibling));
+        super::toggle_group(&mut ws, &windows, tab_scope);
+        assert_ne!(ws.mux.panes[&sibling].group_name.as_ref().unwrap(), &name);
+    }
 }
 
 #[test]
@@ -447,7 +476,7 @@ fn restored_window_toggle_distinguishes_generated_and_explicit_names() {
         let snapshot = App::snapshot_session(&source, std::iter::empty(), None, &Default::default()).unwrap();
         let saved: crate::session::Session = serde_json::from_slice(&serde_json::to_vec(&snapshot).unwrap()).unwrap();
         let mut ws = WindowState::new(9, Mux::new());
-        ws.generated_window_group = saved.validated_restore_windows().unwrap()[0].generated_window_group;
+        ws.mux.generated_window_group = saved.validated_restore_windows().unwrap()[0].generated_window_group;
         assert!(ws.mux.restore(&saved, &title_test_config(), 8, 16, &|| Arc::new(|| {})));
         super::toggle_group(&mut ws, &Default::default(), false);
         let expected = (!generated).then_some("Window group 9");

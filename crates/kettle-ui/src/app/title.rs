@@ -733,44 +733,49 @@ pub(super) fn apply_mux_title_edit(mux: &mut Mux, state: &TitleEditState) -> boo
             true
         }
         (TitleEditScope::Group, bulk, target) => {
-            let next = if value.is_empty() {
-                None
-            } else {
-                Some(value.to_string())
-            };
-            match (bulk, target) {
-                (GroupBulkScope::Single, TitleEditTarget::Pane(id)) => {
-                    let Some(pane) = mux.panes.get_mut(id) else {
-                        return false;
-                    };
-                    pane.group_name = next;
-                    true
+            let ids = match (bulk, target) {
+                (GroupBulkScope::Single, TitleEditTarget::Pane(id))
+                    if mux.panes.contains_key(id) =>
+                {
+                    vec![*id]
                 }
                 (GroupBulkScope::Tab, TitleEditTarget::Tab(panes)) => {
                     let Some(idx) = mux.tab_index_of_any_pane(panes) else {
                         return false;
                     };
-                    let ids = mux
-                        .tabs
-                        .get(idx)
-                        .map(|tab| tab.root.leaf_ids())
-                        .unwrap_or_default();
-                    let applied = !ids.is_empty();
-                    for id in ids {
-                        if let Some(pane) = mux.panes.get_mut(&id) {
-                            pane.group_name = next.clone();
-                        }
-                    }
-                    applied
+                    mux.tabs[idx].root.leaf_ids()
                 }
                 (GroupBulkScope::Window, TitleEditTarget::Window) => {
-                    for pane in mux.panes.values_mut() {
-                        pane.group_name = next.clone();
-                    }
-                    true
+                    mux.panes.keys().copied().collect()
                 }
-                _ => false,
+                _ => return false,
+            };
+            // Recreating an empty group by hand does not give a toggle ownership of it.
+            let member = |pane: &Pane| pane.group_name.as_deref() == Some(value);
+            if mux
+                .generated_window_group
+                .is_some_and(|id| value == format!("Window group {id}"))
+                && !mux.panes.values().any(member)
+            {
+                mux.generated_window_group = None;
             }
+            for tab in &mut mux.tabs {
+                if tab.generated_group_name.as_deref() == Some(value)
+                    && !tab
+                        .root
+                        .leaf_ids()
+                        .iter()
+                        .any(|id| mux.panes.get(id).is_some_and(member))
+                {
+                    tab.generated_group_name = None;
+                }
+            }
+            for id in ids {
+                if let Some(pane) = mux.panes.get_mut(&id) {
+                    pane.group_name = (!value.is_empty()).then(|| value.to_string());
+                }
+            }
+            true
         }
         _ => false,
     }

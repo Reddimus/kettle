@@ -56,30 +56,31 @@ pub(super) fn toggle_group(
         ws.mux.panes.keys().copied().collect()
     };
     let focused = ws.mux.focused().and_then(|pane| pane.group_name.clone());
-    let reusable = |ws: &WindowState, name: &String| {
+    let has_member = |name: &String| {
         pane_ids.iter().any(|id| {
             ws.mux
                 .panes
                 .get(id)
                 .and_then(|pane| pane.group_name.as_ref())
                 == Some(name)
-        }) || !reserved.contains(name)
+        })
     };
     let name = if tab_scope {
         let active = ws.mux.active;
-        if !ws.mux.tabs[active]
+        reserved.extend(group_names(ws).cloned());
+        if ws.mux.tabs[active]
             .generated_group_name
             .as_ref()
-            .is_some_and(|name| reusable(ws, name))
+            .is_some_and(|name| reserved.contains(name) && !has_member(name))
         {
             ws.mux.tabs[active].generated_group_name = None;
         }
-        reserved.extend(group_names(ws).cloned());
         generated_tab_group_name(&mut ws.mux.tabs[active], &reserved)
     } else if let Some(name) = ws
+        .mux
         .generated_window_group
         .map(|id| format!("Window group {id}"))
-        .filter(|name| reusable(ws, name))
+        .filter(|name| !reserved.contains(name) || has_member(name))
     {
         name
     } else {
@@ -88,7 +89,7 @@ pub(super) fn toggle_group(
         loop {
             let name = format!("Window group {id}");
             if !reserved.contains(&name) {
-                ws.generated_window_group = Some(id);
+                ws.mux.generated_window_group = Some(id);
                 break name;
             }
             id = id.wrapping_add(1);

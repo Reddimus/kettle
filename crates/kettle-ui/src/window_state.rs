@@ -1396,7 +1396,6 @@ pub(crate) struct WindowState {
     /// reader thread + channels), so a tab can move between windows by
     /// moving its panes between Muxes — the PTYs never notice.
     pub(crate) mux: Mux,
-    pub(crate) generated_window_group: Option<u64>,
     /// Scrollback search is OS-window chrome, not terminal/mux state. Keeping
     /// it here prevents one window's modal and editor focus from leaking into
     /// another and lets a tab move without carrying transient UI state.
@@ -2288,7 +2287,6 @@ impl WindowState {
             taskbar: crate::taskbar::Taskbar::new(),
             attention_active: false,
             mux,
-            generated_window_group: None,
             search: SearchState::default(),
             search_queries: std::collections::HashMap::new(),
             search_lane_pushed: std::collections::HashMap::new(),

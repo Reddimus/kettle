@@ -1552,7 +1552,7 @@ impl App {
                     // above. A legacy single-window file normalizes to one
                     // entry.
                     if let Some((first, _)) = wins.split_first() {
-                        ws.generated_window_group = first.generated_window_group;
+                        ws.mux.generated_window_group = first.generated_window_group;
                         let first_session = crate::session::Session {
                             tabs: first.tabs.to_vec(),
                             active: first.active,
