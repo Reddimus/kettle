@@ -467,6 +467,7 @@ fn saved_windows_fit_restore_budget_in_focus_order() {
         18,
         crate::session::SWindow {
             tabs: Vec::new(),
+            generated_window_group: None,
             active: 0,
             geometry: None,
         },

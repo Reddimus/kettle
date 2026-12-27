@@ -426,16 +426,38 @@ fn tab_group_cannot_reclaim_another_windows_empty_broadcast() {
 }
 
 #[test]
-fn restored_window_group_toggles_off() {
-    let mut ws = WindowState::new(9, title_test_tab_mux(2).0);
-    for pane in ws.mux.panes.values_mut() {
-        pane.group_name = Some("Window group 1".into());
-    }
-    super::toggle_group(&mut ws, &Default::default(), false);
-    assert!(ws.mux.panes.values().all(|pane| pane.group_name.is_none()));
-    ws.mux.broadcast = BroadcastScope::Group("Window group 1".into());
+fn window_toggle_does_not_treat_a_pane_name_as_a_restored_group() {
+    let mut ws = WindowState::new(1, title_test_tab_mux(1).0);
+    ws.mux.panes.values_mut().next().unwrap().group_name = Some("Window group 99".into());
     super::toggle_group(&mut ws, &Default::default(), false);
     assert_eq!(ws.mux.focused().unwrap().group_name.as_deref(), Some("Window group 1"));
+}
+
+#[test]
+fn restored_window_toggle_distinguishes_generated_and_explicit_names() {
+    for generated in [true, false] {
+        let mut source = WindowState::new(1, title_test_tab_mux(2).0);
+        if generated {
+            super::toggle_group(&mut source, &Default::default(), false);
+        } else {
+            for pane in source.mux.panes.values_mut() {
+                pane.group_name = Some("Window group 1".into());
+            }
+        }
+        let snapshot = App::snapshot_session(&source, std::iter::empty(), None, &Default::default()).unwrap();
+        let saved: crate::session::Session = serde_json::from_slice(&serde_json::to_vec(&snapshot).unwrap()).unwrap();
+        let mut ws = WindowState::new(9, Mux::new());
+        ws.generated_window_group = saved.validated_restore_windows().unwrap()[0].generated_window_group;
+        assert!(ws.mux.restore(&saved, &title_test_config(), 8, 16, &|| Arc::new(|| {})));
+        super::toggle_group(&mut ws, &Default::default(), false);
+        let expected = (!generated).then_some("Window group 9");
+        assert!(ws.mux.panes.values().all(|p| p.group_name.as_deref() == expected));
+        if generated {
+            ws.mux.broadcast = BroadcastScope::Group("Window group 1".into());
+            super::toggle_group(&mut ws, &Default::default(), false);
+            assert_eq!(ws.mux.focused().unwrap().group_name.as_deref(), Some("Window group 1"));
+        }
+    }
 }
 
 #[test]

@@ -604,6 +604,7 @@ impl App {
                 ws.adopt_moved_paste_state(*paste);
             }
             WindowOpen::Restore(sw) => {
+                ws.generated_window_group = sw.generated_window_group;
                 let sess = crate::session::Session {
                     tabs: sw.tabs.clone(),
                     active: sw.active,

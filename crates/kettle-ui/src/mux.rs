@@ -11953,6 +11953,7 @@ mod node_tests {
             theme: None,
             windows: vec![crate::session::SWindow {
                 tabs: vec![saved],
+                generated_window_group: None,
                 active: 0,
                 geometry: None,
             }],

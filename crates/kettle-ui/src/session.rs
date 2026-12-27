@@ -165,6 +165,9 @@ pub struct SGeometry {
 #[derive(Serialize, Deserialize, Clone)]
 pub struct SWindow {
     pub tabs: Vec<STab>,
+    // A pane can be named "Window group N" by hand.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generated_window_group: Option<u64>,
     #[serde(default)]
     pub active: usize,
     #[serde(default)]
@@ -197,6 +200,7 @@ pub struct Session {
 #[derive(Clone, Copy)]
 pub(crate) struct RestoreWindowRef<'a> {
     pub tabs: &'a [STab],
+    pub generated_window_group: Option<u64>,
     pub active: usize,
     pub geometry: Option<SGeometry>,
 }
@@ -492,6 +496,7 @@ impl Session {
                 &mut total_panes,
                 RestoreWindowRef {
                     tabs: &self.tabs,
+                    generated_window_group: None,
                     active: self.active,
                     geometry: None,
                 },
@@ -503,6 +508,7 @@ impl Session {
                     &mut total_panes,
                     RestoreWindowRef {
                         tabs: &window.tabs,
+                        generated_window_group: window.generated_window_group,
                         active: window.active,
                         geometry: window.geometry,
                     },
@@ -524,6 +530,7 @@ impl Session {
                 .into_iter()
                 .map(|window| SWindow {
                     tabs: window.tabs.to_vec(),
+                    generated_window_group: window.generated_window_group,
                     active: window.active,
                     geometry: window.geometry,
                 })
@@ -1800,6 +1807,7 @@ mod tests {
         let mut loaded = load_from_path(&path).expect("a valid compact legacy session");
         loaded.windows.push(SWindow {
             tabs: loaded.tabs.clone(),
+            generated_window_group: None,
             active: 0,
             geometry: None,
         });
@@ -2540,6 +2548,7 @@ mod tests {
             windows: vec![
                 SWindow {
                     tabs: vec![leaf()],
+                    generated_window_group: None,
                     active: 0,
                     geometry: Some(SGeometry {
                         x: 100,
@@ -2550,6 +2559,7 @@ mod tests {
                 },
                 SWindow {
                     tabs: vec![leaf(), leaf()],
+                    generated_window_group: None,
                     active: 1,
                     geometry: None,
                 },
@@ -2602,6 +2612,7 @@ mod tests {
             windows: (0..=MAX_RESTORE_WINDOWS)
                 .map(|_| SWindow {
                     tabs: vec![tab_with_leaves(1)],
+                    generated_window_group: None,
                     active: 0,
                     geometry: None,
                 })
@@ -2622,6 +2633,7 @@ mod tests {
             windows: (0..MAX_RESTORE_WINDOWS)
                 .map(|_| SWindow {
                     tabs: vec![tab_with_leaves(MAX_RESTORE_PANES / MAX_RESTORE_WINDOWS)],
+                    generated_window_group: None,
                     active: 0,
                     geometry: None,
                 })
@@ -2645,6 +2657,7 @@ mod tests {
             windows: (0..MAX_RESTORE_WINDOWS)
                 .map(|_| SWindow {
                     tabs: vec![tab_with_leaves(MAX_RESTORE_PANES / MAX_RESTORE_WINDOWS)],
+                    generated_window_group: None,
                     active: 0,
                     geometry: None,
                 })
@@ -2660,6 +2673,7 @@ mod tests {
             windows: (0..=MAX_RESTORE_WINDOWS)
                 .map(|_| SWindow {
                     tabs: vec![tab_with_leaves(1)],
+                    generated_window_group: None,
                     active: 0,
                     geometry: None,
                 })
@@ -2674,6 +2688,7 @@ mod tests {
         let too_many_panes = Session {
             windows: vec![SWindow {
                 tabs: vec![tab_with_leaves(MAX_RESTORE_PANES + 1)],
+                generated_window_group: None,
                 active: 0,
                 geometry: None,
             }],
@@ -2696,6 +2711,7 @@ mod tests {
     fn restore_surface_preflight_enforces_aggregate_gpu_budget() {
         let window = |geometry| SWindow {
             tabs: vec![tab_with_leaves(1)],
+            generated_window_group: None,
             active: 0,
             geometry: Some(geometry),
         };
@@ -2744,6 +2760,7 @@ mod tests {
         let windows = vec![
             RestoreWindowRef {
                 tabs: &[],
+                generated_window_group: None,
                 active: 0,
                 geometry: None,
             };

@@ -76,45 +76,25 @@ pub(super) fn toggle_group(
         }
         reserved.extend(group_names(ws).cloned());
         generated_tab_group_name(&mut ws.mux.tabs[active], &reserved)
+    } else if let Some(name) = ws
+        .generated_window_group
+        .map(|id| format!("Window group {id}"))
+        .filter(|name| reusable(ws, name))
+    {
+        name
     } else {
-        // Session restore keeps pane groups but not the generated name.
-        let cached = ws
-            .generated_group_name
-            .as_ref()
-            .is_some_and(|name| reusable(ws, name))
-            .then(|| ws.generated_group_name.take())
-            .flatten();
-        if let Some(name) = cached {
-            name
-        } else if let Some(name) = group_names(ws).find(|name| {
-            !reserved.contains(*name)
-                && name
-                    .strip_prefix("Window group ")
-                    .is_some_and(|id| id.parse::<u64>().is_ok())
-                && (ws
-                    .mux
-                    .panes
-                    .values()
-                    .all(|pane| pane.group_name.as_deref() == Some(name.as_str()))
-                    || matches!(&ws.mux.broadcast, BroadcastScope::Group(b) if b == *name))
-        }) {
-            name.clone()
-        } else {
-            reserved.extend(group_names(ws).cloned());
-            let mut id = ws.seq;
-            loop {
-                let name = format!("Window group {id}");
-                if !reserved.contains(&name) {
-                    break name;
-                }
-                id = id.wrapping_add(1);
+        reserved.extend(group_names(ws).cloned());
+        let mut id = ws.seq;
+        loop {
+            let name = format!("Window group {id}");
+            if !reserved.contains(&name) {
+                ws.generated_window_group = Some(id);
+                break name;
             }
+            id = id.wrapping_add(1);
         }
     };
     let grouped = focused.as_ref() == Some(&name);
-    if !tab_scope && !grouped {
-        ws.generated_group_name = Some(name.clone());
-    }
     for id in pane_ids {
         if let Some(p) = ws.mux.panes.get_mut(&id) {
             p.group_name = (!grouped).then(|| name.clone());

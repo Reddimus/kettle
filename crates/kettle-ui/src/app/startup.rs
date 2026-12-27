@@ -1552,6 +1552,7 @@ impl App {
                     // above. A legacy single-window file normalizes to one
                     // entry.
                     if let Some((first, _)) = wins.split_first() {
+                        ws.generated_window_group = first.generated_window_group;
                         let first_session = crate::session::Session {
                             tabs: first.tabs.to_vec(),
                             active: first.active,
@@ -1647,6 +1648,7 @@ impl App {
             for (sw, surface) in rest.iter().zip(&surfaces[1..]) {
                 let sw = crate::session::SWindow {
                     tabs: sw.tabs.to_vec(),
+                    generated_window_group: sw.generated_window_group,
                     active: sw.active,
                     geometry: surface.geometry(),
                 };
