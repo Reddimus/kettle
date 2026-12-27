@@ -881,11 +881,12 @@ fn a_real_decoder_crosses_the_boundary() {
         &clip,
     )
     .unwrap();
-    let Some(Frame::Rendered(rendered)) = reply_from(
+    let reply = reply_from(
         worker_with_decoder(found.path()),
         &stills_of(&clip, sheet(3)),
-    ) else {
-        panic!("no stills from ffmpeg");
+    );
+    let Some(Frame::Rendered(rendered)) = reply else {
+        panic!("no stills from ffmpeg: {reply:?}");
     };
     let video = rendered.video.unwrap();
     assert_eq!(video.info.codec, kettle_media::VideoCodec::Vp8);
