@@ -3014,11 +3014,16 @@ impl Mux {
                         .unwrap_or_default(),
                     group: pane.and_then(|p| p.group_name.clone()),
                     manual_group: pane.is_some_and(|p| {
-                        self.generated_window_group.is_some_and(|owner| {
-                            !matches!(p.group_origin, GroupOrigin::Window(_))
-                                && p.group_origin != GroupOrigin::Legacy(owner)
-                                && p.group_name.as_ref() == Some(&owner.name())
-                        })
+                        p.group_name
+                            .as_ref()
+                            .is_some_and(|name| name.starts_with("Window group "))
+                            && match p.group_origin {
+                                GroupOrigin::Window(_) => false,
+                                GroupOrigin::Legacy(owner) => {
+                                    self.generated_window_group != Some(owner)
+                                }
+                                _ => true,
+                            }
                     }),
                     departed_window_group: None,
                     window_group: pane.and_then(|p| match p.group_origin {

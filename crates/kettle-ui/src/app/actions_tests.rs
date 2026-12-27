@@ -695,10 +695,15 @@ fn a_manual_group_cannot_revive_a_cached_broadcast_name() {
 
 #[test]
 fn a_restored_window_can_clear_its_group_without_leaf_owners() {
-    let tab = r#"{"root":{"Leaf":{"cwd":null,"group":"Window group 3"}}}"#;
-    for owner in ["3", r#"{"number":3,"owner":1}"#] {
+    for (number, owner) in [
+        (1, ""),
+        (3, r#","generated_window_group":3"#),
+        (3, r#","generated_window_group":{"number":3,"owner":1}"#),
+    ] {
+        let group = format!("Window group {number}");
+        let tab = serde_json::json!({"root":{"Leaf":{"cwd":null,"group":group}}});
         let saved = format!(
-            r#"{{"tabs":[],"active":0,"windows":[{{"tabs":[{tab},{tab}],"generated_window_group":{owner}}}]}}"#
+            r#"{{"tabs":[],"active":0,"windows":[{{"tabs":[{tab},{tab}]{owner}}}]}}"#
         );
         let session: crate::session::Session = serde_json::from_str(&saved).unwrap();
         let window = session.validated_restore_windows().unwrap()[0];

@@ -54,7 +54,7 @@ pub enum SNode {
         departed_window_group: Option<WindowGroup>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         window_group: Option<WindowGroup>,
-        // Only needed when an explicit name matches the window's cached group.
+        // Explicit names can look like shortcuts from an older session.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         manual_group: bool,
     },
@@ -68,6 +68,20 @@ pub enum SNode {
 }
 
 impl SNode {
+    fn in_legacy_group(&self, name: &str) -> bool {
+        match self {
+            Self::Leaf {
+                group: Some(group),
+                manual_group: false,
+                window_group: None,
+                departed_window_group: None,
+                ..
+            } => group == name,
+            Self::Split { a, b, .. } => a.in_legacy_group(name) && b.in_legacy_group(name),
+            _ => false,
+        }
+    }
+
     /// Number of leaf panes in this tree. Only tests call it; restore uses
     /// `bounded_leaf_count` to bound the PTY fan-out of a crafted-but-small
     /// `session.json`. serde_json's default 128-level recursion limit already
@@ -486,7 +500,7 @@ impl Session {
         fn push<'a>(
             restore: &mut Vec<RestoreWindowRef<'a>>,
             total_panes: &mut usize,
-            window: RestoreWindowRef<'a>,
+            mut window: RestoreWindowRef<'a>,
         ) -> Result<(), String> {
             if window.tabs.is_empty() {
                 return Ok(());
@@ -509,6 +523,23 @@ impl Session {
                 *total_panes = total_panes
                     .checked_add(leaves)
                     .ok_or_else(|| "session pane count overflowed".to_string())?;
+            }
+            // Older sessions saved only the name. The shortcut used the
+            // window's sequence on restore, even if its position changed.
+            if window.generated_window_group.is_none() {
+                let number = restore.len() as u64 + 1;
+                let group = WindowGroup::Owned {
+                    number,
+                    owner: number,
+                };
+                let name = group.name();
+                if window
+                    .tabs
+                    .iter()
+                    .all(|tab| tab.root.in_legacy_group(&name))
+                {
+                    window.generated_window_group = Some(group);
+                }
             }
             restore.push(window);
             Ok(())
