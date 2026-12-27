@@ -266,6 +266,7 @@ impl TextEditor {
         }
         outcome.changed = replacement.text != self.text;
         let before = self.snapshot();
+        self.dirty = true;
         self.text = replacement.text;
         self.cursor = replacement.cursor;
         self.anchor = None;

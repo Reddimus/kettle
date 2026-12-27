@@ -2663,13 +2663,19 @@ fn number_edit_selects_initial_value_or_seeds_typed_digit_and_commits_outside() 
         super::classify_number_edit(&reloaded, opacity, &undone),
         Some(super::NumberEditCommit::Save("background-opacity", "0.75".into()))
     );
-    let mut retyped = activated;
-    crate::modal_input::push_text(&mut retyped.buf, "8");
-    crate::modal_input::push_text(&mut retyped.buf, "6");
-    assert_eq!(
-        super::classify_number_edit(&reloaded, opacity, &retyped),
-        Some(super::NumberEditCommit::Save("background-opacity", "0.86".into()))
-    );
+    for set_value in [false, true] {
+        let mut retyped = activated.clone();
+        if set_value {
+            retyped.buf.replace_all("86", crate::modal_input::MAX_MODAL_INPUT_BYTES);
+        } else {
+            crate::modal_input::push_text(&mut retyped.buf, "8");
+            crate::modal_input::push_text(&mut retyped.buf, "6");
+        }
+        assert_eq!(
+            super::classify_number_edit(&reloaded, opacity, &retyped),
+            Some(super::NumberEditCommit::Save("background-opacity", "0.86".into()))
+        );
+    }
     assert!(matches!(
         super::classify_number_edit(&reloaded, opacity, &typed),
         Some(super::NumberEditCommit::Save(..))
