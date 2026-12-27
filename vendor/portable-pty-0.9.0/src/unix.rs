@@ -19,6 +19,19 @@ pub use std::os::unix::io::RawFd;
 #[derive(Default)]
 pub struct UnixPtySystem {}
 
+// macOS can report either sign of ENXIO when PTYs open concurrently.
+fn retry_macos_openpty(mut open: impl FnMut() -> io::Result<()>) -> io::Result<()> {
+    for delay in [1, 2, 4, 8] {
+        let Err(error) = open() else { return Ok(()) };
+        let code = error.raw_os_error();
+        if code != Some(libc::ENXIO) && code != Some(-libc::ENXIO) {
+            return Err(error);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(delay));
+    }
+    open()
+}
+
 fn openpty(size: PtySize) -> anyhow::Result<(UnixMasterPty, UnixSlavePty)> {
     let mut master: RawFd = -1;
     let mut slave: RawFd = -1;
@@ -30,20 +43,31 @@ fn openpty(size: PtySize) -> anyhow::Result<(UnixMasterPty, UnixSlavePty)> {
         ws_ypixel: size.pixel_height,
     };
 
-    let result = unsafe {
-        // BSDish systems may require mut pointers to some args
-        #[allow(clippy::unnecessary_mut_passed)]
-        libc::openpty(
-            &mut master,
-            &mut slave,
-            ptr::null_mut(),
-            ptr::null_mut(),
-            &mut size,
-        )
+    let mut open = || {
+        let result = unsafe {
+            // BSDish systems may require mut pointers to some args
+            #[allow(clippy::unnecessary_mut_passed)]
+            libc::openpty(
+                &mut master,
+                &mut slave,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                &mut size,
+            )
+        };
+        if result == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
     };
-
-    if result != 0 {
-        bail!("failed to openpty: {:?}", io::Error::last_os_error());
+    let result = if cfg!(target_os = "macos") {
+        retry_macos_openpty(open)
+    } else {
+        open()
+    };
+    if let Err(error) = result {
+        bail!("failed to openpty: {:?}", error);
     }
 
     let tty_name = tty_name(slave);
@@ -769,6 +793,27 @@ mod tests {
     use std::fs::{File, OpenOptions};
     use std::os::unix::fs::PermissionsExt;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn macos_retries_only_transient_pty_open_failures() {
+        for (errors, attempts, last) in [
+            (&[-libc::ENXIO, libc::ENXIO][..], 3, None),
+            (&[libc::EACCES], 1, Some(libc::EACCES)),
+            (&[libc::ENXIO, libc::EACCES], 2, Some(libc::EACCES)),
+            (&[-libc::ENXIO; 5], 5, Some(-libc::ENXIO)),
+        ] {
+            let mut calls = 0;
+            let result = retry_macos_openpty(|| {
+                calls += 1;
+                match errors.get(calls - 1) {
+                    Some(&code) => Err(io::Error::from_raw_os_error(code)),
+                    None => Ok(()),
+                }
+            });
+            assert_eq!(calls, attempts);
+            assert_eq!(result.err().and_then(|e| e.raw_os_error()), last);
+        }
+    }
 
     const INHERITED_FD_ENV: &str = "PORTABLE_PTY_TEST_INHERITED_FD";
 

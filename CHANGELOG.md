@@ -30,6 +30,8 @@ condensed to user-visible changes; for the full original notes, run
   header field or flag.
 - Windows releases clipboard memory on failed copies and retries smaller
   writes when a ConPTY pipe has little space left.
+- On macOS, Kettle retries a transient PTY allocation failure when several
+  terminals open at once.
 - A closed diagnostic pipe no longer interrupts child cleanup in `kettle exec`
   or `kettle mcp`. On macOS, timeouts and cancellation also stop separate
   process groups in the same session when token-based signaling is available.

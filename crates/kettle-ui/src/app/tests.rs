@@ -84,7 +84,6 @@ use kettle_render::{ContextMenuRow, FrameOutcome, PaneSnapshot};
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::time::Duration;
 
 pub(super) fn title_test_config() -> kettle_config::Config {
     kettle_config::Config {
@@ -106,94 +105,18 @@ pub(super) fn title_test_argv() -> Vec<String> {
     }
 }
 
-fn retry_fixture_pty_open(
-    mut open: impl FnMut() -> anyhow::Result<()>,
-    delays: impl IntoIterator<Item = Duration>,
-) -> anyhow::Result<()> {
-    for delay in delays {
-        let Err(error) = open() else { return Ok(()) };
-        // Concurrent macOS PTY opens can report ENXIO (6) or -6.
-        let cause = error.root_cause().to_string();
-        if ![6, -6].into_iter().any(|code| {
-            let os_error = std::io::Error::from_raw_os_error(code);
-            cause == format!("failed to openpty: {os_error:?}")
-        }) {
-            return Err(error);
-        }
-        eprintln!("retrying fixture pane open after {delay:?}: {error:#}");
-        std::thread::sleep(delay);
-    }
-    open()
-}
-
 /// Open a fixture tab, or split the focused pane in the given direction.
 #[track_caller]
 pub(super) fn spawn_test_pane(mux: &mut Mux, split: Option<Dir>) -> u64 {
     let cfg = title_test_config();
     let argv = title_test_argv();
     let waker: kettle_core::Waker = Arc::new(|| {});
-    let retries = if cfg!(target_os = "macos") { 8 } else { 0 };
-    let delays = (0..retries).map(|i| Duration::from_millis(20 << i));
-    retry_fixture_pty_open(
-        || match split {
-            Some(dir) => {
-                mux.split_with(dir, &cfg, 80, 24, 8, 16, waker.clone(), argv.clone(), None)
-            }
-            None => mux.new_tab_with(&cfg, 80, 24, 8, 16, waker.clone(), &argv, None),
-        },
-        delays,
-    )
+    match split {
+        Some(dir) => mux.split_with(dir, &cfg, 80, 24, 8, 16, waker, argv, None),
+        None => mux.new_tab_with(&cfg, 80, 24, 8, 16, waker, &argv, None),
+    }
     .expect("spawn fixture pane");
     mux.active_focus().expect("new fixture pane id")
-}
-
-#[test]
-fn fixture_pty_open_retries_only_transient_open_errors() {
-    fn failure(operation: &str, errno: i32) -> anyhow::Error {
-        anyhow::anyhow!(
-            "{operation}: {:?}",
-            std::io::Error::from_raw_os_error(errno)
-        )
-    }
-    let delays = [Duration::ZERO; 2];
-    let mut attempts = 0;
-    retry_fixture_pty_open(
-        || {
-            attempts += 1;
-            if attempts <= 2 {
-                Err(failure("failed to openpty", 6))
-            } else {
-                Ok(())
-            }
-        },
-        delays,
-    )
-    .unwrap();
-    assert_eq!(attempts, 3);
-
-    for (operation, errno, expected_attempts) in [
-        ("failed to openpty", -6, 3),
-        ("failed to openpty", 6, 3),
-        ("failed to openpty", 13, 1),
-        ("failed to spawn child", 6, 1),
-        ("failed to spawn child", -6, 1),
-    ] {
-        let mut attempts = 0;
-        let error = retry_fixture_pty_open(
-            || {
-                attempts += 1;
-                Err(failure(operation, errno).context(format!("attempt {attempts}")))
-            },
-            delays,
-        )
-        .unwrap_err();
-        assert_eq!(attempts, expected_attempts);
-        assert_eq!(error.to_string(), format!("attempt {expected_attempts}"));
-        assert_eq!(
-            error.root_cause().to_string(),
-            failure(operation, errno).to_string()
-        );
-    }
 }
 
 pub(super) fn title_test_split_mux() -> (Mux, u64, u64) {

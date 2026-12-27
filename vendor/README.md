@@ -996,6 +996,9 @@ the `Restore` and `Disable` variants, so it does not build against an upstream
   partial quota still make progress. Unix `pre_exec` includes `SIGPIPE` in its
   `SIG_DFL` reset list so child shells always inherit default `SIGPIPE` even
   when the host ignores it.
+  On macOS, concurrent `openpty` calls can fail with either sign of
+  `ENXIO`. Retry allocation up to four times before spawning a child.
+  Both 0.9.0 and upstream `5bd1a6af` (2026-12-23) return the first error.
 - Upstream status, checked 2026-09-30: crates.io's newest `portable-pty` is
   still 0.9.0, published 2025-02-11. WezTerm develops it in the `pty/`
   directory of wezterm/wezterm, whose `main` is at `cab25161` from 2026-09-29.

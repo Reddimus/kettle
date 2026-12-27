@@ -719,68 +719,48 @@ mod tests {
             tx.send(super::super::TermEvent::PtyWrite("REPLY\r\n".into()))
                 .unwrap();
         }
-        // Opening /dev/ptmx (posix_openpt, under openpty) on macOS fails now
-        // and then with errno -6 while other threads or processes open
-        // pseudoterminals at the same moment, with far fewer in use than
-        // kern.tty.ptmx_max allows. Open one fixture terminal at a time, and
-        // retry that failure a few times for opens elsewhere on the machine.
+        // Limit concurrent fixture opens on macOS.
         static OPENING: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let opening = OPENING
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let mut retries = 0;
-        let pane = loop {
-            let created =
-                super::super::test_input::with_input(raw.then(|| input_tx.clone()), || {
-                    Terminal::new_with_launch_environment(
-                        &[
-                            std::env::current_exe().unwrap().to_str().unwrap().into(),
-                            "--exact".into(),
-                            "term::command_marks::tests::command_mark_wire_child".into(),
-                            "--nocapture".into(),
-                            "--quiet".into(),
-                        ],
-                        None,
-                        history,
-                        0,
-                        PtyGeometry::from_cell_size(80, 6, 8, 16),
-                        false,
-                        CursorShape::Block,
-                        None,
-                        "xterm-256color",
-                        "truecolor",
-                        &[
-                            (FIXTURE_ENV.into(), if raw { "" } else { wire }.into()),
-                            (
-                                PIECES_ENV.into(),
-                                CHILD_PIECES.with(std::cell::Cell::get).to_string(),
-                            ),
-                        ],
-                        &LaunchOverrides::default(),
-                        false,
-                        false,
-                        &crate::shell_startup::ShellStartup::default(),
-                        TerminalCapabilities::default(),
-                        WorkingDirectoryPolicy::FallbackToHome,
-                        tx.clone(),
-                        waker.clone(),
-                        Some(PtyOutputSender::lossless(output_tx.clone())),
-                    )
-                });
-            match created {
-                // Other processes opening pseudoterminals cause the failure,
-                // so back off rather than count on a quiet machine.
-                Err(error) if retries < 8 && format!("{error:#}").contains("failed to openpty") => {
-                    eprintln!("command-mark fixture: retrying after {error:#}");
-                    std::thread::sleep(Duration::from_millis(20 << retries));
-                    retries += 1;
-                }
-                created => break created,
-            }
-        };
+        let pane = super::super::test_input::with_input(raw.then_some(input_tx), || {
+            Terminal::new_with_launch_environment(
+                &[
+                    std::env::current_exe().unwrap().to_str().unwrap().into(),
+                    "--exact".into(),
+                    "term::command_marks::tests::command_mark_wire_child".into(),
+                    "--nocapture".into(),
+                    "--quiet".into(),
+                ],
+                None,
+                history,
+                0,
+                PtyGeometry::from_cell_size(80, 6, 8, 16),
+                false,
+                CursorShape::Block,
+                None,
+                "xterm-256color",
+                "truecolor",
+                &[
+                    (FIXTURE_ENV.into(), if raw { "" } else { wire }.into()),
+                    (
+                        PIECES_ENV.into(),
+                        CHILD_PIECES.with(std::cell::Cell::get).to_string(),
+                    ),
+                ],
+                &LaunchOverrides::default(),
+                false,
+                false,
+                &crate::shell_startup::ShellStartup::default(),
+                TerminalCapabilities::default(),
+                WorkingDirectoryPolicy::FallbackToHome,
+                tx,
+                waker,
+                Some(PtyOutputSender::lossless(output_tx)),
+            )
+        });
         drop(opening);
-        // The terminal holds the only senders, as it did before a retry.
-        drop((tx, input_tx, output_tx));
         let pane = pane.expect("command-mark fixture");
         #[cfg(windows)]
         let mut pane = pane;

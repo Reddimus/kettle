@@ -2051,17 +2051,12 @@ fn shell_window(
     let opening = OPENING
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    retry_fixture_pty_open(
-        || {
-            mux.new_tab_with_geometry(
-                &cfg,
-                kettle_core::PtyGeometry::from_cell_size(80, 24, 8, 16),
-                Arc::new(|| {}),
-                &["/bin/sh".into(), "-c".into(), script.into()],
-                None,
-            )
-        },
-        [Duration::from_millis(20); 4],
+    mux.new_tab_with_geometry(
+        &cfg,
+        kettle_core::PtyGeometry::from_cell_size(80, 24, 8, 16),
+        Arc::new(|| {}),
+        &["/bin/sh".into(), "-c".into(), script.into()],
+        None,
     )
     .expect("PTY fixture");
     drop(opening);

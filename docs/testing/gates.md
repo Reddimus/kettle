@@ -153,8 +153,8 @@ Native PTY tests need permission to create Unix PTYs or Windows ConPTYs.
 Restricted sandboxes can skip those tests. ConPTY interprets child output and
 emits its own VT stream, so Windows fixtures check text and outcomes rather
 than exact bytes, and only native Windows CI proves ConPTY behavior. On macOS,
-opening `/dev/ptmx` fails now and then with errno -6 while other processes
-open pseudoterminals, so PTY fixtures open one terminal at a time and retry.
+concurrent PTY opens can return either sign of `ENXIO`. Kettle retries
+only the allocation, before starting the child.
 
 The full workspace suite includes offscreen wgpu tests.
 Most parser, state, and UI-decision tests need no GPU or child process.
