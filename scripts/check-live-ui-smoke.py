@@ -19749,56 +19749,56 @@ def set_text_clipboard(text: str) -> Optional[subprocess.Popen]:
         subprocess.run(["pbcopy"], input=data, check=True, timeout=10)
         return None
     if os.environ.get("WAYLAND_DISPLAY") and shutil.which("wl-copy"):
-        owner = subprocess.Popen(
-            ["wl-copy", "--foreground", "--type", "text/plain;charset=utf-8"],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
+        writer = ["wl-copy", "--foreground", "--type", "text/plain;charset=utf-8"]
+        reader = ["wl-paste", "--no-newline"] if shutil.which("wl-paste") else None
     elif os.environ.get("DISPLAY") and shutil.which("xclip"):
-        owner = subprocess.Popen(
-            ["xclip", "-quiet", "-selection", "clipboard", "-in"],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
+        writer = ["xclip", "-quiet", "-selection", "clipboard", "-in"]
+        reader = ["xclip", "-selection", "clipboard", "-out"]
     else:
         raise SystemExit("raw-paste smoke: no text clipboard writer (pbcopy, wl-copy or xclip)")
+    owner = subprocess.Popen(
+        writer, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+    )
     try:
         assert owner.stdin is not None
         try:
             owner.stdin.write(data)
         finally:
             owner.stdin.close()
-        time.sleep(0.3)
+        if reader is None:
+            return require_clipboard_owner(owner, "raw-paste smoke: wl-copy failed")
+        deadline = time.monotonic() + 3.0
+        while True:
+            reply = subprocess.run(reader, capture_output=True, timeout=3)
+            if reply.returncode == 0 and reply.stdout == data:
+                return owner
+            if owner.poll() is not None or time.monotonic() >= deadline:
+                raise SystemExit("raw-paste smoke: the clipboard never offered the fixture text")
+            time.sleep(0.05)
     except BaseException:
         stop_clipboard_owner(owner)
         raise
-    return owner
 
 
 def run_raw_paste(kettle: str, root: Path, *, isolated_clipboard: bool = False) -> Path:
-    """A multi-line paste into a shell without bracketed paste goes straight
-    through, with no confirmation, and runs each line.
-
-    macOS snapshots every clipboard type and restores only the probe's own
-    write. Other hosts require a disposable display's isolated clipboard.
-    """
+    """Cancel an unbracketed multiline paste, then opt out in the fixture only."""
     require_isolated_clipboard("raw-paste", isolated_clipboard)
-    out, cfg = smoke_fixture(
-        root,
-        "raw-paste",
-        ["agent-server = full", "restore-session = false", "update-check = false"],
-    )
-    markers = ("KETTLE_RAW_PASTE_ONE", "KETTLE_RAW_PASTE_TWO")
-    text = "".join(f"printf '\\n%s\\n' {m}\n" for m in markers)
-    with LiveKettle(kettle, cfg, out / "kettle.log") as live:
-        time.sleep(1.0)
-        live.ctl(
-            "send_text",
-            params={"text": "env -i PATH=/usr/bin:/bin TERM=xterm-256color PS1='$ ' /bin/sh\nclear\n"},
-        )
-        time.sleep(0.8)
+    out, cfg = smoke_fixture(root, "raw-paste", SMOKE_BASE_SETTINGS)
+    text = "ONE\nTWO\n"
+    # Never execute or echo clipboard contents, even if another app replaces them.
+    reader = r"""
+stty -echo || exit 1
+echo KETTLE_RAW_PASTE_READY
+while IFS= read -r line; do
+    case "$line" in
+        ONE|TWO|CHECK) echo "KETTLE_RAW_PASTE_$line" ;;
+        *) echo KETTLE_RAW_PASTE_INVALID ;;
+    esac
+done
+"""
+    args = ["-e", "/bin/sh", "-c", reader]
+    with LiveKettle(kettle, cfg, out / "kettle.log", extra_args=args) as live:
+        live.wait_for_text("KETTLE_RAW_PASTE_READY", quiet_ms=0)
         probe = (
             clipboard_tools().clipboard_probe(text)
             if platform.system() == "Darwin"
@@ -19810,20 +19810,35 @@ def run_raw_paste(kettle: str, root: Path, *, isolated_clipboard: bool = False) 
             owner = set_text_clipboard(text)
             try:
                 live.json_ctl("perform_action", {"action": "paste"})
-                time.sleep(0.4)
-                geo = live.json_ctl("ui_geometry")
+                deadline = time.monotonic() + 5.0
+                while not modal_open(geo := live.json_ctl("ui_geometry"), "confirm_dialog"):
+                    if time.monotonic() >= deadline:
+                        raise SystemExit("raw-paste smoke: default protection did not ask before pasting")
+                    time.sleep(0.05)
                 write_json(out / "paste.geometry.json", geo)
-                if modal_open(geo, "confirm_dialog"):
-                    raise SystemExit("raw-paste smoke: a multi-line paste asked before pasting")
-                deadline = time.monotonic() + 10.0
-                while True:
-                    screen = screen_text(live.json_ctl("read_screen"))
-                    if all(marker in screen.splitlines() for marker in markers):
-                        break
-                    if time.monotonic() > deadline:
-                        (out / "paste.screen.txt").write_text(screen)
-                        raise SystemExit("raw-paste smoke: the pasted lines did not run")
-                    time.sleep(0.1)
+                if not (geo.get("confirmation") or {}).get("detail"):
+                    raise SystemExit("raw-paste smoke: expected a paste confirmation")
+                live.json_ctl("dispatch_ui_key", {"keys": ["escape"]})
+                if modal_open(live.json_ctl("ui_geometry"), "confirm_dialog"):
+                    raise SystemExit("raw-paste smoke: Escape did not cancel the paste")
+
+                # A later line must reach the same reader without either cancelled line.
+                live.ctl("send_text", params={"text": "CHECK\n"})
+                live.wait_for_text("KETTLE_RAW_PASTE_CHECK", quiet_ms=0)
+                expected = ["KETTLE_RAW_PASTE_READY", "KETTLE_RAW_PASTE_CHECK"]
+                if screen_text(live.json_ctl("read_screen")).strip().splitlines() != expected:
+                    raise SystemExit("raw-paste smoke: the cancelled paste reached the shell")
+
+                write_fixture_config(cfg, [*SMOKE_BASE_SETTINGS, "paste-protection = off"])
+                live.json_ctl("perform_action", {"action": "reload_config"})
+                live.json_ctl("perform_action", {"action": "paste"})
+                live.wait_for_text("KETTLE_RAW_PASTE_TWO")
+                if modal_open(live.json_ctl("ui_geometry"), "confirm_dialog"):
+                    raise SystemExit("raw-paste smoke: protection off still asked before pasting")
+                screen = screen_text(live.json_ctl("read_screen"))
+                if screen.strip().splitlines() != expected + ["KETTLE_RAW_PASTE_ONE", "KETTLE_RAW_PASTE_TWO"]:
+                    (out / "paste.screen.txt").write_text(screen, encoding="utf-8")
+                    raise SystemExit("raw-paste smoke: the pasted lines did not reach the shell in order")
             finally:
                 stop_clipboard_owner(owner)
     write_json(out / "analysis.json", {"checked": ["raw-paste"]})

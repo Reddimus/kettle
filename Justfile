@@ -1122,9 +1122,8 @@ theme-picker-smoke:
 remote-links-smoke:
     python3 scripts/check-live-ui-smoke.py --cargo-release remote-links
 
-# Prove a multi-line paste into a shell without bracketed paste runs with no
-# confirmation. macOS restores all captured formats; other hosts require
-# --isolated-clipboard on a disposable desktop.
+# Cancel a multiline paste, then verify the fixture's explicit opt-out.
+# Outside macOS, pass --isolated-clipboard on a disposable desktop.
 [unix]
 raw-paste-smoke *ARGS:
     python3 scripts/check-live-ui-smoke.py --cargo-release raw-paste {{ARGS}}
