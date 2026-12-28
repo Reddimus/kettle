@@ -1738,16 +1738,26 @@ mod tests {
     }
 
     #[cfg(unix)]
+    fn write_config_with_mode(path: &Path, mode: u32) {
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+
+        fs::write(path, b"old").unwrap();
+        // macOS clears setgid if the file inherited a group we do not belong to.
+        #[cfg(target_os = "macos")]
+        std::os::unix::fs::chown(path, None, Some(rustix::process::getegid().as_raw())).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+        assert_eq!(fs::metadata(path).unwrap().mode() & 0o7777, mode);
+    }
+
+    #[cfg(unix)]
     #[test]
     fn preserves_existing_permissions() {
-        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+        use std::os::unix::fs::MetadataExt as _;
 
         let dir = crate::test_tempdir();
         let path = dir.path().join("config");
-        fs::write(&path, b"old").unwrap();
+        write_config_with_mode(&path, 0o6754);
         let group = fs::metadata(&path).unwrap().gid();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o6754)).unwrap();
-        assert_eq!(fs::metadata(&path).unwrap().mode() & 0o7777, 0o6754);
 
         atomic_replace(&path, b"new", AtomicWriteOptions::PRESERVE_PERMISSIONS).unwrap();
 
@@ -1760,7 +1770,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn group_preservation_eperm_restricts_non_owner_permissions() {
-        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+        use std::os::unix::fs::MetadataExt as _;
 
         let dir = crate::test_tempdir();
         let path = dir.path().join("config");
@@ -1773,9 +1783,7 @@ mod tests {
             (0o2755, 0o0755),
             (0o1746, 0o0744),
         ] {
-            fs::write(&path, b"old").unwrap();
-            fs::set_permissions(&path, fs::Permissions::from_mode(original)).unwrap();
-            assert_eq!(fs::metadata(&path).unwrap().mode() & 0o7777, original);
+            write_config_with_mode(&path, original);
 
             FILE_GROUP_ERROR.with(|error| error.set(Some(libc::EPERM)));
             atomic_replace(&path, b"new", AtomicWriteOptions::PRESERVE_PERMISSIONS).unwrap();
@@ -1792,12 +1800,11 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn group_preservation_eacces_aborts_replacement() {
-        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+        use std::os::unix::fs::MetadataExt as _;
 
         let dir = crate::test_tempdir();
         let path = dir.path().join("config");
-        fs::write(&path, b"old").unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+        write_config_with_mode(&path, 0o640);
 
         FILE_GROUP_ERROR.with(|error| error.set(Some(libc::EACCES)));
         let error =

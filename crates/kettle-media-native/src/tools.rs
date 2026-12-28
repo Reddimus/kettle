@@ -347,7 +347,6 @@ mod tests {
             "nothing beside it"
         );
 
-        std::thread::sleep(std::time::Duration::from_millis(5));
         std::fs::write(cellar.join("ffmpeg"), b"#!/bin/sh\n# replaced\n").unwrap();
         assert_eq!(tool.check().unwrap_err(), Refusal::Changed);
     }
@@ -374,6 +373,9 @@ mod tests {
         let bin = root.join("bin");
         std::fs::create_dir(&bin).unwrap();
         chmod(&bin, 0o755);
+        // macOS can inherit a group outside our memberships and silently clear setgid.
+        #[cfg(target_os = "macos")]
+        std::os::unix::fs::chown(&bin, None, Some(rustix::process::getegid().as_raw())).unwrap();
         let tool = bin.join("ffmpeg");
         executable(&tool);
         trust(&tool).unwrap();
