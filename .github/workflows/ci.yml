@@ -123,6 +123,11 @@ jobs:
         run: just --summary
       - name: Justfile platform recipe validation
         run: just --list
+      - name: Tracked-file integrity audit
+        # One Linux leg is sufficient for the platform-independent Git object,
+        # encoding, Markdown-link, PNG, and SFNT checks.
+        if: runner.os == 'Linux'
+        run: just tracked-audit
       - name: Script and workflow fixtures
         if: runner.os == 'Linux'
         run: just script-fixture-self-test
@@ -253,11 +258,6 @@ jobs:
       # The session recorder is now a runtime toggle (config `record = on` /
       # `--record`) compiled into every build, so the default build/clippy/test
       # above exercise it directly — no separate feature leg is needed.
-      - name: Tracked-file integrity audit
-        # One Linux leg is sufficient for the platform-independent Git object,
-        # encoding, Markdown-link, PNG, and SFNT checks.
-        if: runner.os == 'Linux'
-        run: just tracked-audit
       - name: Mermaid diagram compilation
         # Same Linux leg as the other platform-independent documentation
         # checks. REQUIRED=1 turns the script's local skip into a failure, so a

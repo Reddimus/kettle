@@ -490,7 +490,7 @@ gauntlet: unicode-tables-check conformance-adapter-self-test live-ui-helper-self
 # shellcheck, ruff, and typos (one-time). CI supplements the current-OS
 # vendor check with Linux + Windows native vendor legs.
 [unix]
-gauntlet-strict: gauntlet vendor-check deny audit shear static-checks tracked-audit fuzz-guard mermaid-check release-script-test script-fixture-self-test
+gauntlet-strict: tracked-audit gauntlet vendor-check deny audit shear static-checks fuzz-guard mermaid-check release-script-test script-fixture-self-test
     @echo ""
     @echo "STRICT GAUNTLET PASSED — core, patched crates, RustSec product/vendor audits, release preparation, script fixtures, lru-scope, dbus-scope, deny (with the ttf-parser ban), shear, static checks, tracked-file audit, fuzzing guards, and mermaid rendering are green."
 
