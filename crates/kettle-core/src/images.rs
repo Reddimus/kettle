@@ -70,7 +70,7 @@ pub struct Placement<I = ImageData> {
     pub placement_id: u32,
     /// Paint source pixels one to one, even on a fractional cell grid.
     pub natural_size: bool,
-    /// Grid top used to snap a raster that extends into evicted history.
+    /// Grid top used to snap a natural raster across padding changes.
     pub raster_grid_top: Option<f32>,
     /// Protocol request for placements that track changes to cell pixel size.
     pub resize_geometry: Option<kettle_vt::PlacementGeometry>,

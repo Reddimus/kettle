@@ -901,35 +901,45 @@ fn resizing_after_history_eviction_preserves_only_the_visible_tail() {
 #[test]
 fn moving_the_grid_keeps_only_the_uncleared_pixels() {
     let grid = PtyGeometry::new(20, 5, 160, 88);
-    for (height, scroll, view, start, expected) in [
-        (88, "4S\x1b[3J", 5, 84.0, 0.0),
-        (88, "4S\x1b[3J", 5, 88.0, 1.0),
-        (89, "3S\x1b[3J", 5, 84.0, 1.0),
-        (106, "2S\x1b[3J\x1b[S", 6, 84.0, 1.0),
-        (141, "2S\x1b[3J\x1b[S", 8, 84.0, 1.0),
+    for (height, scroll, cell, start, expected) in [
+        (88, "4S\x1b[3J", 17.5, 84.0, 0.0),
+        (88, "4S\x1b[3J", 17.5, 88.0, 1.0),
+        (89, "3S\x1b[3J", 17.5, 84.0, 1.0),
+        (106, "2S\x1b[3J\x1b[S", 17.5, 84.0, 1.0),
+        (141, "2S\x1b[3J\x1b[S", 17.5, 84.0, 1.0),
+        (87, "3J\x1b[3S", 17.0, 88.0, 1.0),
+        (88, "4S", 17.5, 88.0, 1.0),
     ] {
         let mut pane = SyncGraphicsHarness::sized(20, 5, TermConfig::default(), true);
-        pane.geometry.lock().unwrap().geometry = grid;
+        pane.geometry.lock().unwrap().geometry =
+            PtyGeometry::new(20, 5, 160, (cell * 5.0_f32).round() as u16);
         pane.feed(format!("\x1bPq\"1;1;1;{height}~\x1b\\\x1b[{scroll}\x1b[H").as_bytes());
         ImageHistoryPruner::default().prune_if_changed(&pane.term, &pane.images);
-        let mut top = start;
+        let view = {
+            let term = pane.term.lock().unwrap();
+            term.grid().history_origin() + term.grid().history_size() as u64
+        };
+        let mut old_grid = (start, cell);
         for next in [88.0, 84.0, 88.0] {
             super::resize_image_placements(
                 &pane.term,
                 &pane.images,
                 &pane.inactive,
-                (top, 17.5),
+                old_grid,
                 grid,
                 (next, 17.5),
             );
-            top = next;
+            old_grid = (next, 17.5);
             let images = pane.images.lock().unwrap();
             let remaining = images.first().map_or(0.0, |p| {
                 let offset = -((view - p.abs_line) as f32) * 17.5;
-                let (y, span) = p.natural_pixel_rows(top, offset);
-                y + span - top
+                let (y, span) = p.natural_pixel_rows(next, offset);
+                y + span - next
             });
-            assert_eq!(remaining, expected, "{height}px from {start} to {top}");
+            assert_eq!(
+                remaining, expected,
+                "{height}px {scroll:?} from {start} to {next}"
+            );
         }
     }
 }

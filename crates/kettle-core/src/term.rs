@@ -1881,19 +1881,7 @@ fn resolve_placement(
     }
 }
 
-fn crop_evicted_rows(
-    p: &mut Placement,
-    oldest: u64,
-    (top, cell_height): (f32, f32),
-    keep_scale: bool,
-) -> bool {
-    if p.abs_line >= oldest || p.is_kitty() {
-        return true;
-    }
-    if p.natural_size && keep_scale {
-        p.raster_grid_top.get_or_insert(top);
-        return true;
-    }
+fn crop_evicted_rows(p: &mut Placement, oldest: u64, (top, cell_height): (f32, f32)) -> bool {
     let skipped = oldest - p.abs_line;
     let pixels = f64::from(p.img.height);
     let (cut, bottom) = p.source_crop.map_or((0.0, 0.0), |crop| {
@@ -1920,7 +1908,6 @@ fn crop_evicted_rows(
         return false;
     }
     p.abs_line = oldest;
-    p.raster_grid_top = None;
     p.source_crop = Some(ImageSourceCrop {
         top: start,
         height,
@@ -1979,9 +1966,15 @@ fn refit_images(
         else {
             return false;
         };
-        let keep_scale = resolved.natural_size && old_grid.1 == grid.1;
-        if !crop_evicted_rows(placement, oldest, old_grid, keep_scale) {
-            return false;
+        if !placement.is_kitty() {
+            if placement.natural_size && resolved.natural_size && old_grid.1 == grid.1 {
+                placement.raster_grid_top.get_or_insert(old_grid.0);
+            } else {
+                if placement.abs_line < oldest && !crop_evicted_rows(placement, oldest, old_grid) {
+                    return false;
+                }
+                placement.raster_grid_top = None;
+            }
         }
         placement.natural_size = resolved.natural_size;
         placement.cell_cols = resolved.cell_cols;
