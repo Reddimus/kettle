@@ -5627,7 +5627,8 @@ class LiveKettle:
         # Keep the original basename so Kettle's shell-integration selection
         # still recognizes zsh/bash/fish; only the path is a wrapper.
         wrapper = root / shell_name
-        sessions = root / "sessions"
+        # A space cannot occur in the wrapper basename above.
+        sessions = root / "pty sessions"
         wrapper.write_text(
             isolated_python_shebang()
             + """

@@ -2,7 +2,7 @@
 """Qualification must reject short, failed, stale or unclosed runs."""
 
 import importlib.util
-from contextlib import redirect_stdout
+from contextlib import ExitStack, redirect_stdout
 from io import StringIO
 import json
 import os
@@ -551,16 +551,17 @@ def run_program_keys(binary, out):
             "from pathlib import Path;import sys;assert Path(sys.argv[1]).read_text() == 'fixture'",
             str(artifact)], cwd=foreign, check=True, capture_output=True)
 """
-        with tempfile.TemporaryDirectory() as scratch:
-            root = Path(scratch)
+        with tempfile.TemporaryDirectory() as scratch, ExitStack() as stack:
+            root = Path(scratch).resolve()
             out = root / "case"
             out.mkdir()
             helper = root / "helper.py"
             helper.write_text(source, encoding="utf-8")
-            relative = Path(os.path.relpath(out, Path.cwd()))
+            stack.callback(os.chdir, Path.cwd())
+            os.chdir(root)
             with patch.object(qualification, "HELPER", helper):
                 self.assertEqual(
-                    qualification.run_case("program-keys", Path("binary"), relative),
+                    qualification.run_case("program-keys", Path("binary"), Path("case")),
                     0,
                 )
             receipt = json.loads((out / "case.json").read_text(encoding="utf-8"))
