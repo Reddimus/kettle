@@ -7,6 +7,11 @@ condensed to user-visible changes; for the full original notes, run
 
 ## [Unreleased]
 
+### Changed
+
+- Long runs of colored terminal output need fewer temporary allocations.
+- Kitty image uploads allocate less memory for continuation chunks.
+
 ### Fixed
 
 - Shift+click and Shift+Home or End extend a plain click's selection anchor

@@ -327,14 +327,20 @@ impl AnsiStripper {
     /// Advance over `input` as `push` would, keeping no text: the state a
     /// later `push` needs when nothing wants this chunk's text.
     pub fn track(&mut self, input: &[u8]) {
-        let mut index = 0;
-        while index < input.len() {
-            index += self.parser.skip_plain(&input[index..]);
-            let Some(&byte) = input.get(index) else {
-                break;
-            };
+        let mut index = self.parser.skip_plain(input);
+        // ESC resets the byte count and UTF-8 state. ESC [ and ESC ] each
+        // reach the same state from every mode, including an open string.
+        if let Some(offset) = memchr::memrchr(0x1b, &input[index..])
+            && matches!(input.get(index + offset + 1), Some(b'[' | b']'))
+        {
+            index += offset;
+        }
+        while let Some(&byte) = input.get(index) {
             self.parser.advance(byte);
             index += 1;
+            if input.get(index).is_some_and(u8::is_ascii) {
+                index += self.parser.skip_plain(&input[index..]);
+            }
         }
     }
 
