@@ -805,13 +805,17 @@ fn resized_images_crossing_the_bottom_follow_full_screen_history() {
 
 #[test]
 fn a_natural_image_cropped_to_the_margin_still_scrolls_after_a_pixel_resize() {
-    // Both rasters exactly fill the 691px line. The bottom margin cuts
-    // 50px to two 24px rows, which must fit three 16px rows after resize.
-    let results = [SIXEL_691X50, AUTO_ITERM_691X50].map(|raster| {
+    // Both 48px at full scale and 44px at half scale fit three rows.
+    let results = [
+        (SIXEL_691X50, 1, 691, 144, 96),
+        (AUTO_ITERM_691X50, 1, 691, 144, 96),
+        (AUTO_ITERM_691X50, 49, 1382, 132, 44),
+    ]
+    .map(|(raster, col, width, height, resized_height)| {
         let mut pane = SyncGraphicsHarness::sized(96, 6, TermConfig::default(), true);
-        pane.geometry.lock().unwrap().geometry = PtyGeometry::new(96, 6, 691, 144);
-        pane.feed(format!("\x1b[2;1H{raster}\x1b[2;4r\x1b[T").as_bytes());
-        let resized = PtyGeometry::new(96, 6, 691, 96);
+        pane.geometry.lock().unwrap().geometry = PtyGeometry::new(96, 6, width, height);
+        pane.feed(format!("\x1b[2;{col}H{raster}\x1b[2;4r\x1b[T").as_bytes());
+        let resized = PtyGeometry::new(96, 6, 691, resized_height);
         commit_local_geometry(&pane.term, &pane.geometry, resized, None);
         recompute_image_placements(&mut pane.images.lock().unwrap(), resized);
         pane.feed(b"\x1b[2;5r\x1b[S");
@@ -819,7 +823,7 @@ fn a_natural_image_cropped_to_the_margin_still_scrolls_after_a_pixel_resize() {
         let placed = &images[0];
         (placed.natural_size, placed.cell_rows, placed.abs_line)
     });
-    assert_eq!(results, [(true, 3, 1); 2]);
+    assert_eq!(results, [(true, 3, 1), (true, 3, 1), (false, 3, 1)]);
 }
 
 #[test]
