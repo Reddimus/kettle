@@ -48,7 +48,7 @@ cleanup() {
     button_down=0
   fi
   if [ -n "$events_pid" ]; then
-    kill "$events_pid" 2>/dev/null || true
+    kill -KILL "$events_pid" 2>/dev/null || true
     wait "$events_pid" 2>/dev/null || true
     events_pid=""
   fi

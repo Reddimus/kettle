@@ -928,6 +928,7 @@ elif name == 'sleep':
     if args == ['0.15']: sys.exit(9)
 elif 'events' in args:
     signal.alarm(20)
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
     (root / 'ready').write_text(str(os.getpid()))
     signal.pause()
 elif 'perform_action' in args:
