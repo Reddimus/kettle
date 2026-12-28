@@ -2835,8 +2835,6 @@ class Latency(unittest.TestCase):
         self.assertIn('build_probes(tools, latency=bool(set(workloads) & {"latency", "latency-cursor"})', source)
 
     def test_keyblock_is_pinned(self) -> None:
-        # Pin the source artifact and execute the block payload's byte contract.
-        TypingMemory().test_payload_initialization_and_frames()
         digest = standing.file_sha256(HERE / "macos-standing" / "keyblock.c")
         self.assertEqual(digest, KEYBLOCK_SHA256, "keyblock.c changed: re-pin it and start a new session set")
 
@@ -7129,7 +7127,7 @@ class CursorLatency(unittest.TestCase):
                  patch.object(runner,'pid',return_value=42),patch.object(runner,'stop',return_value=True), \
                  patch.object(standing,'verified_probe_use',verified),patch.object(standing,'run_latency_probe',side_effect=run), \
                  patch.object(standing,'wait_for_text',return_value=False),patch.object(standing.time,'sleep'), \
-                 patch.object(standing.hc,'start_observer') as observer:
+                 patch.object(standing.hc,'now_ns',return_value=1),patch.object(standing.hc,'start_observer') as observer:
                 runner.latency('kettle',{**options,'inject':'hid'},7)
                 observer.assert_not_called()
         args=argparse.Namespace(rounds=None,workloads='latency,latency-cursor',startup_rounds=30,
@@ -7182,10 +7180,8 @@ class CursorLatency(unittest.TestCase):
                             expected.append((2000+((z^(z>>31))%401))*1_000_000)
                         gaps=[events[i+1]['ns'] for i,e in enumerate(events) if e['kind']=='guard']
                         self.assertEqual(gaps,expected)
-        self.test_native_cursor_handshake_on_owned_socket()
 
     def test_payload_mode_bytes_independently(self):
-        self.test_native_cursor_handshake_on_owned_socket()
         import hashlib
         # Independent bytes for each mode, including all six hidden flips.
         def frame(on):
@@ -7245,7 +7241,6 @@ class CursorLatency(unittest.TestCase):
         # cancellation. Here select cursor specifically and verify teardown.
         import contextlib,tempfile
         from unittest.mock import Mock,patch
-        self.test_cursor_success_links_exact_retained_bytes()
         for failure in [KeyboardInterrupt(),subprocess.TimeoutExpired('probe',1),RuntimeError('guard trip')]:
             with tempfile.TemporaryDirectory() as tmp:
                 root=Path(tmp);runner=standing.Runner({k:root/k for k in ('keyblock','latency-probe')},root,{})
@@ -7265,7 +7260,7 @@ class CursorLatency(unittest.TestCase):
                      patch.object(runner,'pid',return_value=42),patch.object(runner,'stop',side_effect=stop),\
                      patch.object(standing,'verified_probe_use',verified),patch.object(standing,'run_latency_probe',side_effect=run),\
                      patch.object(standing,'wait_for_text',return_value=False),patch.object(standing.time,'sleep'),\
-                     patch.object(standing.hc,'start_observer') as observer:
+                     patch.object(standing.hc,'now_ns',return_value=1),patch.object(standing.hc,'start_observer') as observer:
                     options=dict(keys=3,warmup=1,censor_ms=500,inject='hid',**standing.cursor.method('cursor'))
                     if isinstance(failure,subprocess.TimeoutExpired):self.assertIn('error',runner.latency('kettle',options,7))
                     else:
@@ -7406,7 +7401,7 @@ class CursorLatency(unittest.TestCase):
                  patch.object(runner,'pid',return_value=42),patch.object(runner,'stop',return_value=True),\
                  patch.object(standing,'run_latency_probe',side_effect=run),patch.object(standing,'verified_probe_use',verified),\
                  patch.object(standing.time,'sleep'),patch.object(standing,'wait_for_text',return_value=True),\
-                 patch.object(standing.hc,'start_observer') as observer:
+                 patch.object(standing.hc,'now_ns',return_value=1),patch.object(standing.hc,'start_observer') as observer:
                 row=runner.latency('kettle-b',dict(keys=3,warmup=1,censor_ms=500,inject='hid',
                     exit_logs=True,**standing.cursor.method('cursor')),7,keep)
                 observer.assert_not_called()
@@ -8446,22 +8441,24 @@ class ObserverPilot(unittest.TestCase):
                 class Runner:
                     def __init__(self): self.work=work; self.probes={'observer':'observer', 'printing':'printing'}
                     def launch(self,*args):
-                        (work/'hc-launch.json').write_text(_json.dumps(dict(started_ns=10_000_000_000,pid=42,window_id=7)))
+                        (work/'hc-launch.json').write_text(_json.dumps(dict(started_ns=8_000_000_000,pid=42,window_id=7)))
                         return object()
                     def wait_for(self,*args): return True
                     def end_sampler(self,*args): pass
                     def stop(self,*args): return True
-                def observer(*args):
-                    (work/'hc-timeline.jsonl').write_text('ready')
-                    (work/'hc-printing.jsonl').write_text('done_ns')
+                def observer(runner, process, context, command):
+                    offsets = [int(ms) // 100 for ms in expected.split(',')]
+                    self.assertEqual(command[6:], [str(len(offsets)), expected])
+                    samples = fixture.samples(origin=int(command[4]), count=offsets[-1] + 1)
+                    (work/'hc-timeline.jsonl').write_text(''.join(_json.dumps(samples[i])+'\n' for i in offsets))
+                    if workload == 'output-memory':
+                        (work/'hc-printing.jsonl').write_text(''.join(_json.dumps(r)+'\n' for r in fixture.printing()))
                     return object()
-                with patch.object(standing.hc, 'start_observer', side_effect=observer) as start, \
-                     patch.object(standing.hc, 'now_ns', side_effect=[11_000_000_000,19_000_000_000,21_000_000_000]), \
-                     patch.object(standing.hc, 'read_jsonl', return_value=fixture.samples()):
-                    standing.hc.collect(Runner(), 'fixture', workload, dict(activate=False, settle=2.5, window=6., observer_arm='off'), work/'saved', fixture.setup())
-                args = start.call_args.args[3]
-                self.assertEqual(args[-1], expected)
-                self.assertEqual(int(args[-2]), len(expected.split(',')))
+                with patch.object(standing.hc, 'start_observer', observer), \
+                     patch.object(standing.hc, 'now_ns', side_effect=[9_000_000_000, 19_000_000_000]):
+                    row = standing.hc.collect(Runner(), 'fixture', workload, dict(activate=False, settle=2.5, window=6., observer_arm='off'), work/'saved', fixture.setup())
+                valid = 'printing_valid' if workload == 'output-memory' else 'blink_window_valid'
+                self.assertTrue(row[valid], row.get('printing_reason') or row.get('blink_reason'))
                 source = (HERE/'macos-standing/launch.swift').read_text()
                 self.assertIn('args.count == 8', source)
 
