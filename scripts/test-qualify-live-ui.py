@@ -645,15 +645,24 @@ class CampaignAdmission(unittest.TestCase):
             self.assertEqual(sum(receipt["counts"].values()), 0)
             self.assertIn("dirty checkout", receipt["admission_error"])
 
-    def test_paste_requires_explicit_clipboard_isolation(self):
+    def test_paste_requires_one_explicitly_isolated_desktop(self):
         live = qualification.load_live()
-        with (
-            tempfile.TemporaryDirectory() as scratch,
-            patch.object(live.platform, "system", return_value="Linux"),
-            patch.object(live, "LiveKettle", object),
-            self.assertRaisesRegex(SystemExit, "isolated-clipboard"),
-        ):
-            qualification.run_case("raw-paste", Path("binary"), Path(scratch))
+        for isolated, env, reason in [
+            (False, {}, "isolated-clipboard"),
+            (True, {"WAYLAND_DISPLAY": "wayland-0"}, "Wayland"),
+            (True, {"WAYLAND_SOCKET": "3"}, "Wayland"),
+        ]:
+            with (
+                self.subTest(env=env),
+                tempfile.TemporaryDirectory() as scratch,
+                patch.dict(os.environ, {"DISPLAY": ":99", **env}, clear=True),
+                patch.object(live.platform, "system", return_value="Linux"),
+                patch.object(live, "LiveKettle", object),
+                self.assertRaisesRegex(SystemExit, reason),
+            ):
+                qualification.run_case(
+                    "raw-paste", Path("binary"), Path(scratch), isolated_clipboard=isolated
+                )
 
     def test_invalid_manifest_keeps_a_failed_zero_count_receipt(self):
         for kind in ("missing", "malformed", "directory"):

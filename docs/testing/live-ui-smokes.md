@@ -154,17 +154,14 @@ acceptance. The viewer helper uses native X11 input.
 
 ## Read the result
 
-The helper's `all` case does not include every scenario.
-Dock, clipboard receipt, selection-autoscroll, hover-wheel, and window-isolation
-cases have explicit opt-ins. Use the table instead of treating `all` as a gate.
-
-Clipboard-replacing cases require `--isolated-clipboard`: `interaction`,
-`search-selection`, image/video paste receipts, `all`, and `raw-paste` outside
-macOS. Use it only on a disposable desktop, such as a separate Xvfb server;
-it does not create isolation. For example, with a built binary:
+Use the table to select individual scenarios. Run `interaction`,
+`search-selection`, image/video paste receipts and, outside macOS, `raw-paste`
+with `--isolated-clipboard` only on a disposable desktop. The flag does not
+create isolation. On Linux, expose only that desktop. Unset `DISPLAY` for
+Wayland or clear both Wayland variables for Xvfb.
 
 ```sh
-xvfb-run -a python3 scripts/check-live-ui-smoke.py --kettle target/release/kettle --isolated-clipboard raw-paste
+env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a python3 scripts/check-live-ui-smoke.py --kettle target/release/kettle --isolated-clipboard raw-paste
 ```
 
 The corresponding `just` recipes forward this option. On macOS, `raw-paste`

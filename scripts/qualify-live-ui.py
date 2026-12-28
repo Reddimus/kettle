@@ -411,6 +411,8 @@ def campaign(binary, out, allocation, expected, *, isolated_clipboard=False):
         receipt["admission_error"] = str(error)
         save(out / "summary.json", receipt)
         return 1
+    if isolated_clipboard:
+        load_live().require_isolated_clipboard("raw-paste", isolated_clipboard)
     receipt.update(candidate)
     receipt["admitted"] = True
     try:

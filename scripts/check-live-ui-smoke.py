@@ -19707,12 +19707,18 @@ def run_remote_links(kettle: str, root: Path) -> Path:
 
 
 def require_isolated_clipboard(case: str, isolated: bool) -> None:
-    if isolated or (case == "raw-paste" and platform.system() == "Darwin"):
-        return
-    raise SystemExit(
-        f"{case} smoke: use --isolated-clipboard only on a disposable desktop; "
-        "this probe replaces that desktop's clipboard"
-    )
+    if not isolated and not (case == "raw-paste" and platform.system() == "Darwin"):
+        raise SystemExit(
+            f"{case} smoke: use --isolated-clipboard only on a disposable desktop; "
+            "this probe replaces that desktop's clipboard"
+        )
+    if platform.system() == "Linux" and os.environ.get("DISPLAY") and (
+        "WAYLAND_DISPLAY" in os.environ or "WAYLAND_SOCKET" in os.environ
+    ):
+        raise SystemExit(
+            f"{case} smoke: choose one isolated desktop. Unset WAYLAND_DISPLAY and "
+            "WAYLAND_SOCKET for X11 or DISPLAY for Wayland"
+        )
 
 
 def clipboard_tools():
@@ -19827,7 +19833,8 @@ done
                 if screen_text(live.json_ctl("read_screen")).strip().splitlines() != expected:
                     raise SystemExit("raw-paste smoke: the cancelled paste reached the shell")
 
-                write_fixture_config(cfg, [*SMOKE_BASE_SETTINGS, "paste-protection = off"])
+                with cfg.open("a", encoding="utf-8") as config:
+                    config.write("paste-protection = off\n")
                 live.json_ctl("perform_action", {"action": "reload_config"})
                 live.json_ctl("perform_action", {"action": "paste"})
                 live.wait_for_text("KETTLE_RAW_PASTE_TWO")
