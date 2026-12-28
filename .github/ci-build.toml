@@ -1,3 +1,4 @@
 [profile.dev.package]
+kettle.opt-level = 0
 kettle-render.opt-level = 0
 kettle-ui.opt-level = 0

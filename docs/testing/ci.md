@@ -29,7 +29,7 @@ backtraces. These workflow overrides apply to the dev and test profiles.
 
 The `build` matrix runs formatting, locked workspace build, warnings-denied
 Clippy, and tests. The stable workspace build and tests [disable optimization
-for the renderer and UI](../../.github/ci-build.toml) to shorten compilation.
+for the app, renderer and UI](../../.github/ci-build.toml) to shorten compilation.
 Release builds and local Cargo defaults stay unchanged.
 
 For build bottlenecks, open `cargo-timing.html` from the
