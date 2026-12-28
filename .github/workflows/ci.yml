@@ -159,7 +159,7 @@ jobs:
         if: runner.os == 'Linux'
         run: just fuzz-check
       - run: cargo test --locked --workspace --no-fail-fast --config .github/ci-build.toml
-      - name: OpenGL 3.3 glyph atlas bindings
+      - name: OpenGL 3.3 glyph atlas and X11 presentation
         if: runner.os == 'Linux'
         env:
           LIBGL_ALWAYS_SOFTWARE: "1"
@@ -168,10 +168,20 @@ jobs:
           KETTLE_REQUIRE_GPU: "1"
         shell: bash
         run: |
-          # Reuse the workspace binaries. Cargo succeeds even when a filter matches no tests.
-          name=capture::gl_capture_renders_grid_and_tab_text
-          cargo test --locked --workspace --lib --config .github/ci-build.toml "$name" -- --exact --nocapture --color never | tee "$RUNNER_TEMP/gl-test.log"
-          grep -Fx "test $name ... ok" "$RUNNER_TEMP/gl-test.log"
+          # Keep the server alive between X11 clients. Only the test windows may use it.
+          tests=(
+            capture::gl_capture_renders_grid_and_tab_text
+            cpu_present::proto_tests::x11::opaque_frames_on_an_argb_window_are_opaque
+            cpu_present::proto_tests::x11::pixels_another_window_uncovered_are_sent_again
+          )
+          log="$RUNNER_TEMP/render-tests.log"
+          xvfb-run -a -s '-screen 0 640x480x24 -noreset' \
+            sh -c 'exec env -u DISPLAY KETTLE_TEST_X11_DISPLAY="${DISPLAY:?}" "$@"' sh \
+            cargo test --locked --workspace --lib --config .github/ci-build.toml -- \
+              --exact --show-output --color never "${tests[@]}" | tee "$log"
+          # Cargo also succeeds if a filter matches nothing or a test skips its display.
+          for name in "${tests[@]}"; do grep -Fx "test $name ... ok" "$log"; done
+          if grep -F 'skipping:' "$log"; then exit 1; fi
       # Check the protocol separately from the workspace feature set.
       - name: Media protocol stub worker — clippy
         run: cargo clippy --locked -p kettle-media --all-targets --features test-worker -- -D warnings

@@ -52,8 +52,8 @@ release build. All mandatory PTY, JSON and MCP probes remain enabled.
 Linux adds these checks inside `build`:
 
 - Vendored parser tests and Clippy, plus live X11 clipboard tests under Xvfb.
-  The paste and OpenGL 3.3 glyph checks reuse workspace binaries and require
-  their named tests to pass.
+  The paste, OpenGL 3.3 glyph and [X11 presentation](gates.md#renderer-backends)
+  checks reuse workspace binaries and require their named tests to pass.
 - Tracked-file audit, required Mermaid rendering, and generated icons.
 - Package templates, update-manifest, draft-asset, release-script, package/media
   installation, and online-installer fixtures.

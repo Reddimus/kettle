@@ -639,7 +639,8 @@ mod x11 {
             32,
             window,
             root,
-            0,
+            // Stay clear of the exposure test's 96-pixel window on the same server.
+            96,
             0,
             64,
             32,
