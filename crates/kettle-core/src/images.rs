@@ -19,8 +19,8 @@ pub struct ImageSourceRect {
     pub height: f32,
 }
 
-/// The top cut, retained height and bottom cut in cell units at the last
-/// scroll margin. A zero cut identifies an untouched edge at any scale.
+/// The top cut, retained height and bottom cut in the same units.
+/// A zero cut identifies an untouched edge at any scale.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ImageSourceCrop {
     pub top: f64,
@@ -39,6 +39,15 @@ impl ImageSourceCrop {
         (full.is_finite() && self.top >= 0.0 && self.height > 0.0 && self.bottom >= 0.0)
             .then_some((self.top / full, self.height / full))
     }
+}
+
+/// Pixel-snapping origin and PTY row scale for a raster across pane resizes.
+#[derive(Clone, Copy)]
+pub struct RasterGrid {
+    pub(crate) top: f32,
+    pub(crate) cell_height: f32,
+    pub(crate) rows: usize,
+    pub(crate) pixel_height: u16,
 }
 
 #[derive(Clone)]
@@ -64,13 +73,15 @@ pub struct Placement<I = ImageData> {
     /// Permanent vertical crop within `source_rect` (or the full
     /// image when `source_rect` is `None`).
     pub source_crop: Option<ImageSourceCrop>,
-    /// kitty image id (for deletion); `None` for Sixel/iTerm2.
+    /// Kitty image id. Anonymous Kitty uploads, Sixel and iTerm2 have none.
     pub id: Option<u32>,
     /// Kitty placement id (`p=`); zero is anonymous.
     pub placement_id: u32,
-    /// Raw Kitty placement geometry. Retained so display/DPI changes can
-    /// recompute crop, offsets, and destination size from protocol intent.
-    pub kitty_params: Option<PlacementParams>,
+    /// Paint source pixels one to one, even on a fractional cell grid.
+    pub natural_size: bool,
+    pub raster_grid: Option<RasterGrid>,
+    /// Protocol request for placements that track changes to cell pixel size.
+    pub resize_geometry: Option<kettle_vt::PlacementGeometry>,
     /// z-index; images are drawn in ascending z order.
     pub z: i32,
 }
@@ -83,9 +94,68 @@ pub type Images = Arc<Mutex<Vec<Placement>>>;
 pub type WeakPlacement = Placement<(u32, u32, Weak<PixelBuffer>)>;
 
 impl Placement {
+    /// Whether this placement uses Kitty graphics, including anonymous uploads.
+    pub fn is_kitty(&self) -> bool {
+        self.id.is_some() || self.img.kitty_creation_order().is_some()
+    }
+
     pub(crate) fn painted_rows(&self) -> usize {
         // A one-axis Kitty placement can paint below its cursor advance.
         (self.y_offset_cells + self.display_rows).ceil() as usize
+    }
+
+    /// Pixel top and height of a natural-size image after a scroll crop.
+    pub fn natural_pixel_rows(&self, grid_top: f32, offset: f32) -> (f32, f32) {
+        // Rounding a half pixel changes direction across zero. Snap on the
+        // original grid, then translate by whole pixels at every scroll depth.
+        let reference = self.raster_grid.map_or(grid_top, |grid| grid.top);
+        let shift = (grid_top - 0.5).ceil() - (reference - 0.5).ceil();
+        let y = reference + offset;
+        let height = self
+            .source_rect
+            .map_or(self.img.height as f32, |rect| rect.height);
+        let Some(crop) = self.source_crop else {
+            return (y.round() + shift, height);
+        };
+        let Some((top, span)) = crop.normalized() else {
+            return (y, 0.0);
+        };
+        // Snap the original raster, before applying the fractional cut.
+        let cut = height * top as f32;
+        ((y - cut).round() + shift + cut, height * span as f32)
+    }
+
+    fn reaches_history(&self, oldest: u64, screen_lines: usize) -> bool {
+        let skipped = oldest.saturating_sub(self.abs_line);
+        // A later Kitty deletion can address cells beyond the painted rows.
+        if self.cell_rows.max(self.painted_rows()) as u64 > skipped {
+            return true;
+        }
+        if !self.natural_size || self.is_kitty() {
+            return false;
+        }
+        let fraction = match self.source_crop {
+            // The renderer clips a cut bottom edge to the cell boundary.
+            Some(crop) if crop.bottom > 0.0 => return false,
+            Some(crop) => crop.height / crop.full_height(),
+            None => 1.0,
+        };
+        // The PTY rounds the whole grid to a pixel. At the smallest possible
+        // row height, snapping the raster origin can add another half pixel.
+        let pixels = f64::from(self.img.height) * fraction;
+        let min_cell = self.raster_grid.map_or_else(
+            || (pixels / self.display_rows - 0.5 / screen_lines as f64).max(1.0),
+            |grid| f64::from(grid.cell_height),
+        );
+        (skipped as f64 - self.y_offset_cells) * min_cell < pixels + 0.5
+    }
+
+    /// Whether the painted rows overlap a viewport in document coordinates.
+    pub fn intersects_rows(&self, top: u64, lines: usize) -> bool {
+        let rows = self.painted_rows();
+        let start = u128::from(self.abs_line);
+        let top = u128::from(top);
+        rows != 0 && lines != 0 && start < top + lines as u128 && top < start + rows as u128
     }
 
     /// This placement with a weak handle to its pixels.
@@ -127,7 +197,9 @@ impl<I> Placement<I> {
             source_crop: self.source_crop,
             id: self.id,
             placement_id: self.placement_id,
-            kitty_params: self.kitty_params,
+            natural_size: self.natural_size,
+            raster_grid: self.raster_grid,
+            resize_geometry: self.resize_geometry,
             z: self.z,
         }
     }
@@ -414,18 +486,19 @@ pub type Animations = Arc<Mutex<HashMap<u32, AnimEntry>>>;
 
 /// Drop placements that have scrolled far above the retained history.
 pub fn prune(images: &Images, oldest_abs: u64) {
-    let _ = prune_and_report_non_empty(images, oldest_abs);
+    // Without a grid size, allow the full rounding error in each row.
+    prune_and_report_non_empty(images, oldest_abs, 1);
 }
 
 /// Drop placements that have scrolled far above the retained history and report
 /// whether any placements remain (conservative `true` if the lock is poisoned).
-pub(crate) fn prune_and_report_non_empty(images: &Images, oldest_abs: u64) -> bool {
+pub(crate) fn prune_and_report_non_empty(
+    images: &Images,
+    oldest_abs: u64,
+    screen_lines: usize,
+) -> bool {
     if let Ok(mut v) = images.lock() {
-        // Pruning runs between reads. A later deletion can still address
-        // the effective cell span even after the last painted row is gone.
-        v.retain(|p| {
-            p.cell_rows.max(p.painted_rows()) as u64 > oldest_abs.saturating_sub(p.abs_line)
-        });
+        v.retain(|p| p.reaches_history(oldest_abs, screen_lines));
         let limit = kettle_vt::GraphicsLimits::default().placements;
         if v.len() > limit {
             let drop = v.len() - limit;
@@ -657,7 +730,9 @@ mod tests {
                     source_crop: None,
                     id: None,
                     placement_id: 0,
-                    kitty_params: None,
+                    natural_size: false,
+                    raster_grid: None,
+                    resize_geometry: None,
                     z: 0,
                 })
                 .collect(),
@@ -686,7 +761,9 @@ mod tests {
                 source_crop: None,
                 id: Some(1),
                 placement_id: 0,
-                kitty_params: None,
+                natural_size: false,
+                raster_grid: None,
+                resize_geometry: None,
                 z: 0,
             },
             Placement {
@@ -703,7 +780,9 @@ mod tests {
                 source_crop: None,
                 id: Some(2),
                 placement_id: 0,
-                kitty_params: None,
+                natural_size: false,
+                raster_grid: None,
+                resize_geometry: None,
                 z: 0,
             },
             Placement {
@@ -720,7 +799,9 @@ mod tests {
                 source_crop: None,
                 id: Some(3),
                 placement_id: 0,
-                kitty_params: None,
+                natural_size: false,
+                raster_grid: None,
+                resize_geometry: None,
                 z: 0,
             },
         ]));

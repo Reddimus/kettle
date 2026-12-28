@@ -962,7 +962,9 @@ impl World {
                     source_crop: None,
                     id: Some(id),
                     placement_id: 0,
-                    kitty_params: None,
+                    natural_size: false,
+                    raster_grid: None,
+                    resize_geometry: None,
                     z: 0,
                 }
             };
@@ -1476,7 +1478,9 @@ fn a_paced_attempt_leaves_the_image_cache_alone() {
         source_crop: None,
         id: Some(7),
         placement_id: 0,
-        kitty_params: None,
+        natural_size: false,
+        raster_grid: None,
+        resize_geometry: None,
         z: 0,
     };
     let images = [placement];

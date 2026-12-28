@@ -4196,7 +4196,9 @@ fn regression_inactive_images_cards_and_preview_lanes_dim() {
         source_crop: None,
         id: None,
         placement_id: 0,
-        kitty_params: None,
+        natural_size: false,
+        raster_grid: None,
+        resize_geometry: None,
         z: 0,
     }];
     let lane = MediaLanePanel {

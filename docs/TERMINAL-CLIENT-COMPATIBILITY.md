@@ -155,10 +155,11 @@ image's aspect ratio. Two automatic axes use the original pixel size.
 With two explicit axes, the image fits inside the box at its top left.
 `preserveAspectRatio=0` stretches it to fill the box.
 
-Kettle resolves the box at placement time and scales it down to fit between
-the cursor and the right edge and within 256 rows. Text resumes in the first
-column on the row below the reserved box. The renderer draws fractional cells
-from the original image pixels. Invalid or zero dimensions discard the placement.
+Kettle scales the box down to fit between the cursor and the right edge and
+within 256 rows. Text resumes in the first column below the reserved box.
+When the cell size changes, an image placed at its original pixel size with
+two automatic axes fits those limits again. Other boxes keep their cell size.
+Invalid or zero dimensions discard the placement.
 [iTerm2 inline image protocol](https://iterm2.com/documentation-images.html)
 
 Direct Kitty graphics uploads accept Base64 with or without final padding.
@@ -167,9 +168,12 @@ nonzero image id (`i`) or image number (`I`) receive one completion reply.
 Transmit-only success means the image was stored; display success follows actual
 placement admission. Replies include the image id, the original image number
 when supplied, and a nonzero placement id (`p`). Anonymous images remain silent
-and do not receive placement ids. Chunked uploads retain the first chunk's
-identity and respond only on completion. A later nonzero `q` updates suppression;
-`q=0` does not reset it. `q=1` suppresses success and `q=2` suppresses all replies.
+and do not receive placement ids. Delete them by visibility, position or z-index.
+Image ids, numbers and id ranges select only named images.
+
+Chunked uploads retain the first chunk's identity and reply only on completion.
+A later nonzero `q` updates suppression. `q=0` does not reset it. `q=1` suppresses
+success and `q=2` suppresses all replies.
 
 Errors distinguish invalid data or geometry (`EINVAL`), unsupported transmission
 media (`ENOTSUP`), a missing image (`ENOENT`), a missing parent placement
@@ -558,8 +562,10 @@ keyboard:
 - Jump to prompt (`Ctrl+Up/Down`, and `Cmd+Up/Down` on macOS), the scroll
   chords, `Shift+Home/End`, tab switching and `Alt+1`-`9` (and `Cmd+1`-`9` and
   `Shift+Cmd+]/[` on macOS) go to the program only when Kettle's action would do nothing: no
-  prompt to jump to, nothing to scroll, one tab, no selection to extend. While
-  the view is scrolled back into history they stay Kettle's, because a key
+  prompt to jump to, nothing to scroll, one tab, no selection to extend.
+  A held press or selected text keeps `Shift+Home/End` in Kettle. A released
+  click alone leaves those keys to the program.
+  While the view is scrolled back into history they stay Kettle's, because a key
   sent to the program would snap the view to the bottom.
 - Pane focus (`Ctrl+Shift+N/P`, and `Cmd+Opt+Arrow` and `Ctrl+Cmd+Arrow` on
   macOS) goes to the program when focus has nowhere to go: a zoomed split,

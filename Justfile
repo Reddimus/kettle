@@ -1122,19 +1122,15 @@ theme-picker-smoke:
 remote-links-smoke:
     python3 scripts/check-live-ui-smoke.py --cargo-release remote-links
 
-# Prove a multi-line paste into a shell without bracketed paste runs with no
-# confirmation. macOS restores all captured formats; other hosts require
-# --isolated-clipboard on a disposable desktop.
+# Cancel a multiline paste, then verify the fixture's explicit opt-out.
+# Outside macOS, pass --isolated-clipboard on a disposable desktop.
 [unix]
 raw-paste-smoke *ARGS:
     python3 scripts/check-live-ui-smoke.py --cargo-release raw-paste {{ARGS}}
 
-# Prove a default chord a program also uses goes to the program while it owns
-# the keyboard: a byte recorder takes kitty flags and the alternate screen in a
-# split, Shift+Left reaches it as ESC [1;2D (a real key press on macOS) without
-# moving the split, and once it lets go Shift+Left resizes again and sends it
-# nothing. Captures dispatch JSON and the recorded bytes under
-# target/diagnostics/program-keys-*.
+# Check Shift+Home, End and Left after a click in a split whose program owns
+# the keyboard. On macOS also send a real Shift+Left before and after the
+# program releases it. See target/diagnostics/program-keys-*.
 [unix]
 program-keys-smoke:
     python3 scripts/check-live-ui-smoke.py --cargo-release program-keys

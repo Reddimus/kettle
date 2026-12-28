@@ -66,21 +66,6 @@ pub(crate) fn fair_placement_quotas(counts: &[usize], limit: usize) -> Vec<usize
     quotas
 }
 
-pub(crate) fn placement_is_visible(
-    snap: &PaneSnapshot,
-    placement: &kettle_core::Placement,
-) -> bool {
-    let row = i128::from(placement.abs_line) - i128::from(snapshot_viewport_top(snap));
-    let start = row as f64 + placement.y_offset_cells;
-    let height = placement.display_rows;
-    snap.screen_lines != 0
-        && start.is_finite()
-        && height.is_finite()
-        && height > 0.0
-        && start < snap.screen_lines as f64
-        && 0.0 < start + height
-}
-
 pub(crate) fn placement_intersects_clip(
     snap: &PaneSnapshot,
     placement: &kettle_core::Placement,
@@ -91,14 +76,21 @@ pub(crate) fn placement_intersects_clip(
     let Some(clip) = clip else {
         return false;
     };
+    // Kitty's visible-delete selector uses rows even when a snapped pixel
+    // could extend into the viewport from scrollback.
+    if snap.screen_lines == 0
+        || (placement.is_kitty()
+            && !placement.intersects_rows(snapshot_viewport_top(snap), snap.screen_lines))
+    {
+        return false;
+    }
     let Some(row) = placement_viewport_row(snap, placement) else {
         return false;
     };
     let (rect, clip) = inline_placement_geometry(origin, row, cell, placement, clip);
-    placement_is_visible(snap, placement)
-        && [rect.0, rect.1, rect.2, rect.3]
-            .into_iter()
-            .all(f32::is_finite)
+    [rect.0, rect.1, rect.2, rect.3]
+        .into_iter()
+        .all(f32::is_finite)
         && rect.2 > 0.0
         && rect.3 > 0.0
         && clip[3] > 0.0
@@ -144,34 +136,26 @@ pub(crate) fn inline_placement_geometry(
     mut clip: [f32; 4],
 ) -> (Rect4, [f32; 4]) {
     let x = base_x + (placement.col as f32 + placement.x_offset_cells as f32) * cell_width;
-    let y = base_y + (row as f32 + placement.y_offset_cells as f32) * cell_height;
-    if placement
-        .kitty_params
-        .is_some_and(|params| params.columns == 0 && params.rows == 0)
-    {
-        // Align the original pixel grid before applying a fractional scroll
-        // crop. The rounded PTY size cannot recover exact source dimensions.
-        let (width, height) = placement.source_rect.map_or(
-            (placement.img.width as f32, placement.img.height as f32),
-            |rect| (rect.width, rect.height),
-        );
-        let (cut, visible) = placement.source_crop.map_or((0.0, height), |crop| {
-            let Some((top, span)) = crop.normalized() else {
-                return (0.0, 0.0);
-            };
+    let offset = (row as f32 + placement.y_offset_cells as f32) * cell_height;
+    let y = base_y + offset;
+    if placement.natural_size {
+        let width = placement
+            .source_rect
+            .map_or(placement.img.width as f32, |rect| rect.width);
+        let (start, height) = placement.natural_pixel_rows(base_y, offset);
+        if let Some(crop) = placement.source_crop {
             // Snapping may shift a cut edge beyond its scroll margin.
             // The image pipeline clips destination and source together.
             let mut bottom = clip[1] + clip[3];
-            if top > 0.0 {
+            if crop.top > 0.0 {
                 clip[1] = clip[1].max(y);
             }
             if crop.bottom > 0.0 {
                 bottom = bottom.min(y + placement.display_rows as f32 * cell_height);
             }
             clip[3] = bottom - clip[1];
-            (height * top as f32, height * span as f32)
-        });
-        return ((x.round(), (y - cut).round() + cut, width, visible), clip);
+        }
+        return ((x.round(), start, width, height), clip);
     }
     let width = placement.display_cols as f32 * cell_width;
     let height = placement.display_rows as f32 * cell_height;

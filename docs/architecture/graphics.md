@@ -163,8 +163,9 @@ starting column before moving right. Only a placement starting inside both
 sets of margins can scroll. Reservation stops when the image reaches the
 top margin or after 256 scrolls.
 An image that ends exactly at a margin moves with the text. Whole-row
-scrolls preserve its pixel offsets. Only a cut at a margin crops the source.
-Full-screen scrolling carries even partly visible images into history.
+scrolls preserve its pixel offsets and carry even partly visible images into
+history. Before refitting a Sixel or automatic iTerm2 image, Kettle crops
+pixels above the oldest retained row using the previous grid's pixel positions.
 Deletion feeds the removed keys back to the decoder before later APCs in the
 same PTY read are parsed.
 

@@ -41,7 +41,7 @@ use super::{
     RelEntry, SharedTerm, SyncFlushContext, TermSize, VersionedPtyGeometry, VirtualEntry,
     advance_terminal_bytes_with_commit_hook, apply_graphics_batch, apply_graphics_event,
     chunk_needs_graphics_gate, clear_reflowed_regular_placements, commit_local_geometry,
-    receive_pty_chunk, recompute_kitty_placements, scroll_regular_placements,
+    receive_pty_chunk, recompute_image_placements, scroll_regular_placements,
 };
 use crate::event::{OutputWakeGate, TermEvent};
 use crate::{EventProxy, ImageData, Waker};
@@ -50,7 +50,7 @@ use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line, Point};
 use alacritty_terminal::term::Config as TermConfig;
 use alacritty_terminal::vte::ansi::Processor;
-use kettle_vt::{Chunk, Extractor, PlacementParams};
+use kettle_vt::{Chunk, Extractor, PlacementGeometry, PlacementParams};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -73,7 +73,9 @@ fn placement(id: u32) -> Placement {
         source_crop: None,
         id: Some(id),
         placement_id: 1,
-        kitty_params: Some(PlacementParams::default()),
+        natural_size: true,
+        raster_grid: None,
+        resize_geometry: Some(PlacementGeometry::Kitty(PlacementParams::default())),
         z: 0,
     }
 }
@@ -122,10 +124,15 @@ fn sixel_reserves_whole_cells_but_draws_only_the_raster() {
     let images = pane.images.lock().unwrap();
     let placed = &images[0];
     assert_eq!((placed.cell_cols, placed.cell_rows), (2, 1));
+    assert!(placed.natural_size);
     close(placed.display_cols, 1.25);
     close(placed.display_rows, 1.0 / 3.0);
     drop(images);
     assert_eq!(pane.term.lock().unwrap().grid()[Line(1)][Column(0)].c, 'X');
+    pane.resize(20, 12, 0);
+    let images = pane.images.lock().unwrap();
+    close(images[0].display_cols, 1.2);
+    close(images[0].display_rows, 0.6);
 }
 
 #[test]
@@ -154,14 +161,20 @@ fn iterm_inline_box_controls_render_extent_and_following_text() {
         ),
         ("width=15;height=1", (15, 1), (5.0, 1.0)),
         ("width=65px;preserveAspectRatio=0", (7, 2), (6.5, 1.3)),
-        ("width=auto;height=auto", (3, 1), (3.0, 0.6)),
+        ("width=3", (3, 1), (3.0, 0.6)),
+        ("width=auto;height=auto", (1, 1), (1.0, 0.2)),
         ("", (3, 1), (3.0, 0.6)),
     ] {
         for synchronized in [false, true] {
             let rows = 12.max(cells.1 + 1);
             let mut pane = SyncGraphicsHarness::sized(20, rows, TermConfig::default(), true);
             pane.geometry.lock().unwrap().geometry = PtyGeometry::from_cell_size(20, rows, 10, 20);
-            pane.feed(b"  ");
+            let column = if args == "width=auto;height=auto" {
+                19
+            } else {
+                2
+            };
+            pane.feed(&[b' '; 19][..column]);
             let osc = format!("\x1b]1337;File=inline=1;{args}:{png}\x07");
             if synchronized {
                 pane.feed(b"\x1b[?2026h");
@@ -177,8 +190,9 @@ fn iterm_inline_box_controls_render_extent_and_following_text() {
             let [placed] = images.as_slice() else {
                 panic!("expected one image for {args}")
             };
-            assert_eq!((placed.col, placed.abs_line), (2, 0));
+            assert_eq!((placed.col, placed.abs_line), (column, 0));
             assert_eq!((placed.cell_cols, placed.cell_rows), cells, "{args}");
+            assert_eq!(placed.natural_size, args.is_empty(), "{args}");
             close(placed.display_cols, drawn.0);
             close(placed.display_rows, drawn.1);
             assert_eq!(
@@ -314,7 +328,9 @@ fn ordinary_graphics_rejected_crop_preserves_an_existing_physical_placement() {
         assert_eq!(images.len(), 1);
         let previous = &images[0];
         assert_eq!((previous.id, previous.placement_id), (Some(392), 18));
-        let params = previous.kitty_params.expect("original geometry");
+        let Some(PlacementGeometry::Kitty(params)) = previous.resize_geometry else {
+            panic!("lost original Kitty geometry")
+        };
         assert_eq!((params.source_x, params.columns, params.rows), (0, 2, 1));
     }
 }
@@ -737,6 +753,177 @@ fn one_axis_kitty_placements_advance_only_past_real_cell_edges() {
     }
 }
 
+const AUTO_ITERM_691X50: &str = "\x1b]1337;File=inline=1:iVBORw0KGgoAAAANSUhEUgAAArMAAAAyAQAAAABn727iAAAAG0lEQVR4nO3BMQEAAADCoPVP7WsIoAAAAAB4AxEwAAF4bzj0AAAAAElFTkSuQmCC\x07";
+
+const SIXEL_691X50: &str = "\x1bPq\"1;1;691;50~\x1b\\";
+
+#[test]
+fn auto_iterm_fits_again_when_cells_shrink_and_recovers_its_pixel_size() {
+    let mut pane = SyncGraphicsHarness::sized(96, 6, TermConfig::default(), true);
+    let mut grid = PtyGeometry::new(96, 6, 960, 144);
+    pane.geometry.lock().unwrap().geometry = grid;
+    pane.feed(format!("\x1b[21G{AUTO_ITERM_691X50}").as_bytes());
+    let mut images = pane.images.lock().unwrap();
+    for (width, height, natural, cols, rows) in [
+        (480, 144, false, 76, 2),
+        (384, 144, false, 76, 1),
+        (960, 1, false, 59, 256),
+        (960, 144, true, 70, 3),
+    ] {
+        let next = PtyGeometry::new(96, 6, width, height);
+        super::refit_images(
+            &mut images,
+            next,
+            0,
+            (0.0, grid.row_height()),
+            (0.0, next.row_height()),
+            grid,
+        );
+        grid = next;
+        let p = &images[0];
+        assert_eq!(
+            (p.natural_size, p.cell_cols, p.cell_rows),
+            (natural, cols, rows)
+        );
+    }
+}
+
+#[test]
+fn a_fitted_iterm_box_on_the_last_row_scrolls_as_it_reserves_lines() {
+    let mut pane = SyncGraphicsHarness::sized(64, 6, TermConfig::default(), true);
+    pane.feed(format!("\x1b[6;1H{AUTO_ITERM_691X50}").as_bytes());
+    assert_eq!(pane.term.lock().unwrap().grid().history_size(), 5);
+    assert_eq!(pane.images.lock().unwrap()[0].abs_line, 5);
+}
+
+#[test]
+fn resized_images_crossing_the_bottom_follow_full_screen_history() {
+    for (raster, cols) in [
+        (SIXEL_691X50, 96),
+        (AUTO_ITERM_691X50, 96),
+        (AUTO_ITERM_691X50, 64),
+    ] {
+        let mut pane = SyncGraphicsHarness::sized(cols, 6, TermConfig::default(), true);
+        pane.geometry.lock().unwrap().geometry = PtyGeometry::new(cols, 6, 691, 144);
+        pane.feed(format!("\x1b[3;1H{raster}").as_bytes());
+        pane.resize(cols, 6, 0);
+        pane.feed(b"\x1b[1;5r\x1b[S");
+        assert_eq!(pane.images.lock().unwrap()[0].abs_line, 3);
+        pane.feed(b"\x1b[r\x1b[2S");
+        assert_eq!(pane.term.lock().unwrap().grid().history_size(), 3);
+        assert_eq!(pane.images.lock().unwrap()[0].abs_line, 3);
+    }
+}
+
+#[test]
+fn a_natural_image_cropped_to_the_margin_still_scrolls_after_a_pixel_resize() {
+    // Both 48px at full scale and 44px at half scale fit three rows.
+    let results = [
+        (SIXEL_691X50, 1, 691, 144, 96),
+        (AUTO_ITERM_691X50, 1, 691, 144, 96),
+        (AUTO_ITERM_691X50, 49, 1382, 132, 44),
+    ]
+    .map(|(raster, col, width, height, resized_height)| {
+        let mut pane = SyncGraphicsHarness::sized(96, 6, TermConfig::default(), true);
+        pane.geometry.lock().unwrap().geometry = PtyGeometry::new(96, 6, width, height);
+        pane.feed(format!("\x1b[2;{col}H{raster}\x1b[2;4r\x1b[T").as_bytes());
+        let resized = PtyGeometry::new(96, 6, 691, resized_height);
+        commit_local_geometry(&pane.term, &pane.geometry, resized, None);
+        recompute_image_placements(&mut pane.images.lock().unwrap(), resized);
+        pane.feed(b"\x1b[2;5r\x1b[S");
+        let images = pane.images.lock().unwrap();
+        let placed = &images[0];
+        (placed.natural_size, placed.cell_rows, placed.abs_line)
+    });
+    assert_eq!(results, [(true, 3, 1), (true, 3, 1), (false, 3, 1)]);
+}
+
+fn resize_rows(pane: &SyncGraphicsHarness, desired: PtyGeometry, cell_height: f32) {
+    let current = pane.geometry.lock().unwrap().geometry;
+    commit_local_geometry(
+        &pane.term,
+        &pane.geometry,
+        desired,
+        Some(TermConfig::default()),
+    );
+    let grid = (60.0, cell_height);
+    super::resize_image_placements(
+        &pane.term,
+        &pane.images,
+        &pane.inactive,
+        grid,
+        current,
+        desired,
+        grid,
+    );
+}
+
+#[test]
+fn adding_a_row_does_not_scale_a_natural_image_at_the_iterm_height_limit() {
+    // At 17.5px per row the rounded PTY sizes put 4481px on opposite sides
+    // of the 256-row limit.
+    let mut pane = SyncGraphicsHarness::sized(20, 5, TermConfig::default(), true);
+    pane.geometry.lock().unwrap().geometry = PtyGeometry::new(20, 5, 160, 88);
+    pane.feed(b"\x1b]1337;File=inline=1:iVBORw0KGgoAAAANSUhEUgAAAAoAABGBAQAAAAAQl4FxAAAAJElEQVR42u3BgQAAAADDoPlTn+AGVQEAAAAAAAAAAAAAAABcAzSDAAEo8LcsAAAAAElFTkSuQmCC\x07");
+    for width in [160, 180] {
+        resize_rows(&pane, PtyGeometry::new(20, 6, width, 105), 17.5);
+        let images = pane.images.lock().unwrap();
+        assert!(images[0].natural_size);
+        assert_eq!(images[0].cell_rows, 255);
+    }
+}
+
+#[test]
+fn a_width_refit_keeps_the_original_row_scale_of_a_margin_cut() {
+    for widths in [&[691, 690][..], &[691, 480, 691]] {
+        let mut pane = SyncGraphicsHarness::sized(96, 5, TermConfig::default(), true);
+        pane.geometry.lock().unwrap().geometry = PtyGeometry::new(96, 5, 691, 88);
+        pane.feed(format!("\x1b[2;1H{AUTO_ITERM_691X50}\x1b[2;4r\x1b[T").as_bytes());
+        for &width in widths {
+            resize_rows(&pane, PtyGeometry::new(96, 6, width, 105), 17.5);
+            let p = &pane.images.lock().unwrap()[0];
+            close(p.display_rows, 2.0 * f64::from(width) / 691.0);
+        }
+        pane.feed(b"\x1b[2;4r\x1b[S");
+        let p = &pane.images.lock().unwrap()[0];
+        assert_eq!((p.abs_line, p.cell_rows), (1, 2), "{widths:?}");
+    }
+}
+
+#[test]
+fn changing_the_row_count_preserves_a_scroll_margin_cut() {
+    // Both grids round six rows up and seven down. At column 25 the
+    // automatic image shrinks to 3/4 width before the first scroll.
+    for (raster, col, cell, six_rows, seven_rows) in [
+        (SIXEL_691X50, 1, 16.6, 100, 116),
+        (AUTO_ITERM_691X50, 1, 16.6, 100, 116),
+        (AUTO_ITERM_691X50, 25, 12.46, 75, 87),
+    ] {
+        for (cut, scroll, expected) in [
+            ("\x1b[T", "2;4r\x1b[S", (1, 2)),
+            ("\x1b[S", "2;3r\x1b[T", (2, 1)),
+            ("", "2;4r\x1b[S", (1, 2)),
+        ] {
+            let mut pane = SyncGraphicsHarness::sized(96, 6, TermConfig::default(), true);
+            pane.geometry.lock().unwrap().geometry = PtyGeometry::new(96, 6, 960, 144);
+            pane.feed(format!("\x1b[2;{col}H{raster}").as_bytes());
+            let grid = PtyGeometry::new(96, 6, 691, six_rows);
+            commit_local_geometry(&pane.term, &pane.geometry, grid, None);
+            recompute_image_placements(&mut pane.images.lock().unwrap(), grid);
+            pane.feed(format!("\x1b[2;4r{cut}").as_bytes());
+            resize_rows(&pane, PtyGeometry::new(96, 7, 691, seven_rows), cell);
+            pane.feed(format!("\x1b[{scroll}").as_bytes());
+            let images = pane.images.lock().unwrap();
+            let placed = &images[0];
+            assert_eq!(
+                (placed.abs_line, placed.cell_rows),
+                expected,
+                "{col} {cut:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn cropped_kitty_image_still_scrolls_after_a_pixel_resize() {
     for (cut, scroll, offset) in [("2T", "S", 0), ("2S", "T", 3), ("S\x1b[S", "T", 8)] {
@@ -751,7 +938,7 @@ fn cropped_kitty_image_still_scrolls_after_a_pixel_resize() {
         for height in [40, 44, 40] {
             let resized = PtyGeometry::new(8, 4, 88, height);
             commit_local_geometry(&harness.term, &harness.geometry, resized, None);
-            recompute_kitty_placements(&mut harness.images.lock().unwrap(), resized);
+            recompute_image_placements(&mut harness.images.lock().unwrap(), resized);
             if height == 40 {
                 assert_eq!(
                     harness.images.lock().unwrap()[0].cell_rows,
@@ -764,6 +951,165 @@ fn cropped_kitty_image_still_scrolls_after_a_pixel_resize() {
         let images = harness.images.lock().unwrap();
         assert_eq!((images[0].abs_line, images[0].cell_rows), (2, 1), "{cut}");
     }
+}
+
+#[test]
+fn alternate_screen_keeps_the_last_pixels_of_a_tall_sixel_between_reads() {
+    let mut pane = SyncGraphicsHarness::sized(20, 5, TermConfig::default(), true);
+    // Five 17.5px rows report 88px. The raster reserves 200 rows but paints into row 202.
+    pane.geometry.lock().unwrap().geometry = PtyGeometry::new(20, 5, 160, 88);
+    pane.feed(b"\x1b[?1049h\x1bPq\"1;1;1;3520~\x1b\\");
+    let mut pruner = ImageHistoryPruner::default();
+    for (scroll, origin, visible) in [("4S", 200, true), ("S", 201, true), ("S", 202, false)] {
+        pane.feed(format!("\x1b[{scroll}").as_bytes());
+        assert_eq!(pane.term.lock().unwrap().grid().history_origin(), origin);
+        assert_eq!(pruner.prune_if_changed(&pane.term, &pane.images), visible);
+        if origin == 201 {
+            resize_rows(&pane, PtyGeometry::new(20, 10, 160, 175), 17.5);
+            assert!(pruner.prune_if_changed(&pane.term, &pane.images));
+        }
+    }
+}
+
+#[test]
+fn shrinking_cells_cannot_restore_pixels_from_cleared_history() {
+    for (enter, leave) in [("", ""), ("\x1b[?47h", "\x1b[?47l")] {
+        let mut pane = SyncGraphicsHarness::sized(20, 8, TermConfig::default(), true);
+        pane.geometry.lock().unwrap().geometry = PtyGeometry::from_cell_size(20, 8, 10, 20);
+        pane.feed(format!("{enter}\x1bPq\"1;1;1;60~\x1b\\\x1b[3S\x1b[3J").as_bytes());
+        assert_eq!(pane.term.lock().unwrap().grid().history_origin(), 3);
+        ImageHistoryPruner::default().prune_if_changed(&pane.term, &pane.images);
+        pane.feed(leave.as_bytes());
+        pane.resize(20, 8, 0);
+        pane.feed(enter.as_bytes());
+        assert!(pane.images.lock().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn resizing_after_history_eviction_preserves_only_the_visible_tail() {
+    let mut pane = SyncGraphicsHarness::sized(20, 8, TermConfig::default(), true);
+    pane.geometry.lock().unwrap().geometry = PtyGeometry::from_cell_size(20, 8, 10, 20);
+    pane.feed(b"\x1bPq\"1;1;1;61~\x1b\\\x1b[3S\x1b[3J");
+    pane.resize(20, 8, 0);
+    let images = pane.images.lock().unwrap();
+    let tail = &images[0];
+    assert_eq!(tail.abs_line, 3);
+    close(tail.display_rows, 0.1);
+    close(tail.natural_pixel_rows(0.0, 0.0).1.into(), 1.0);
+}
+
+#[test]
+fn moving_the_grid_keeps_only_the_uncleared_pixels() {
+    let grid = PtyGeometry::new(20, 5, 160, 88);
+    for (height, scroll, cell, start, expected) in [
+        (88, "4S\x1b[3J", 17.5, 84.0, 0.0),
+        (88, "4S\x1b[3J", 17.5, 88.0, 1.0),
+        (89, "3S\x1b[3J", 17.5, 84.0, 1.0),
+        (106, "2S\x1b[3J\x1b[S", 17.5, 84.0, 1.0),
+        (141, "2S\x1b[3J\x1b[S", 17.5, 84.0, 1.0),
+        (87, "3J\x1b[3S", 17.0, 88.0, 1.0),
+        (88, "4S", 17.5, 88.0, 1.0),
+    ] {
+        let mut pane = SyncGraphicsHarness::sized(20, 5, TermConfig::default(), true);
+        pane.geometry.lock().unwrap().geometry =
+            PtyGeometry::new(20, 5, 160, (cell * 5.0_f32).round() as u16);
+        pane.feed(format!("\x1bPq\"1;1;1;{height}~\x1b\\\x1b[{scroll}\x1b[H").as_bytes());
+        ImageHistoryPruner::default().prune_if_changed(&pane.term, &pane.images);
+        let view = {
+            let term = pane.term.lock().unwrap();
+            term.grid().history_origin() + term.grid().history_size() as u64
+        };
+        let mut old_grid = (start, cell);
+        for next in [88.0, 84.0, 88.0] {
+            super::resize_image_placements(
+                &pane.term,
+                &pane.images,
+                &pane.inactive,
+                old_grid,
+                grid,
+                grid,
+                (next, 17.5),
+            );
+            old_grid = (next, 17.5);
+            let images = pane.images.lock().unwrap();
+            let remaining = images.first().map_or(0.0, |p| {
+                let offset = -((view - p.abs_line) as f32) * 17.5;
+                let (y, span) = p.natural_pixel_rows(next, offset);
+                y + span - next
+            });
+            assert_eq!(
+                remaining, expected,
+                "{height}px {scroll:?} from {start} to {next}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_shorter_viewport_keeps_the_last_pixel_below_retained_history() {
+    let mut pane = SyncGraphicsHarness::sized(20, 10, TermConfig::default(), true);
+    pane.geometry.lock().unwrap().geometry = PtyGeometry::new(20, 10, 160, 175);
+    pane.feed(b"\x1bPq\"1;1;1;141~\x1b\\\x1b[7S\x1b[3J\x1b[S\x1b[H");
+    resize_rows(&pane, PtyGeometry::new(20, 8, 160, 140), 17.5);
+    let term = pane.term.lock().unwrap();
+    let view = term.grid().history_origin() + term.grid().history_size() as u64;
+    let images = pane.images.lock().unwrap();
+    let p = &images[0];
+    let (y, height) = p.natural_pixel_rows(60.0, -((view - p.abs_line) as f32) * 17.5);
+    assert_eq!(y + height, 61.0);
+}
+
+#[test]
+fn history_eviction_uses_the_snapped_origin_of_a_margin_crop() {
+    let mut pane = SyncGraphicsHarness::sized(20, 14, TermConfig::default(), true);
+    pane.feed(b"\x1b[2;13r\x1b[2;1H\x1bPq\"1;1;1;100~\x1b\\\x1b[3S\x1b[r");
+    let grid = PtyGeometry::new(20, 14, 200, 245);
+    commit_local_geometry(&pane.term, &pane.geometry, grid, None);
+    recompute_image_placements(&mut pane.images.lock().unwrap(), grid);
+    pane.feed(b"\x1b[2S\x1b[3J");
+    // The 30% margin crop falls on a pixel rounding boundary at row -1.
+    let (y, height) = pane.images.lock().unwrap()[0].natural_pixel_rows(60.0, -17.5);
+    super::resize_image_placements(
+        &pane.term,
+        &pane.images,
+        &pane.inactive,
+        (60.0, 17.5),
+        grid,
+        PtyGeometry::from_cell_size(20, 14, 10, 10),
+        (60.0, 10.0),
+    );
+    let images = pane.images.lock().unwrap();
+    assert_eq!(images[0].abs_line, 2);
+    assert_eq!(
+        images[0].natural_pixel_rows(0.0, 0.0).1.round(),
+        (y + height - 60.0).round()
+    );
+}
+
+#[test]
+fn a_resize_between_read_and_pruning_keeps_visible_pixels() {
+    let mut pane = SyncGraphicsHarness::sized(20, 10, TermConfig::default(), true);
+    pane.geometry.lock().unwrap().geometry = PtyGeometry::new(20, 10, 160, 175);
+    pane.feed(b"\x1b[?1049h\x1bPq\"1;1;1;1752~\x1b\\\x1b[8S\x1b[H");
+    let observed = ImageHistoryPruner::key(&pane.term.lock().unwrap());
+    assert_eq!(observed, (true, 100, 10));
+
+    // Both grids have 17.5px cells. Only the five-row PTY rounds up.
+    let resized = PtyGeometry::new(20, 5, 160, 88);
+    commit_local_geometry(
+        &pane.term,
+        &pane.geometry,
+        resized,
+        Some(TermConfig::default()),
+    );
+    recompute_image_placements(&mut pane.images.lock().unwrap(), resized);
+    let gate = Mutex::new(());
+    let mut pruner = ImageHistoryPruner::default();
+    assert!(pruner.prune_after_read(Some(observed), (&pane.term, &gate), &pane.images));
+    assert_eq!(pane.images.lock().unwrap().len(), 1);
+    pane.feed(b"\x1b[S");
+    assert!(!pruner.prune_after_read(None, (&pane.term, &gate), &pane.images));
 }
 
 #[test]
@@ -795,10 +1141,30 @@ fn kitty_row_deletion_survives_pruning_between_reads() {
 
 #[test]
 fn kitty_visible_delete_reaches_the_last_painted_row() {
+    for id in ["i=1,", ""] {
+        let mut harness = SyncGraphicsHarness::new();
+        harness.feed(
+            format!(
+                "\x1b[?1049h\x1b[1;3r\x1b_Ga=T,{id}f=32,s=1,v=1,c=1,Y=5,C=1;AQIDBA==\x1b\\\x1b[S"
+            )
+            .as_bytes(),
+        );
+        assert_eq!(harness.images.lock().unwrap().len(), 1);
+        harness.feed(b"\x1b_Ga=d,d=a\x1b\\");
+        assert!(harness.images.lock().unwrap().is_empty(), "{id:?}");
+    }
+}
+
+#[test]
+fn anonymous_kitty_images_match_cell_deletion_but_not_id_ranges() {
     let mut harness = SyncGraphicsHarness::new();
-    harness.feed(b"\x1b[?1049h\x1b[1;3r\x1b_Ga=T,i=1,f=32,s=1,v=1,c=1,Y=5,C=1;AQIDBA==\x1b\\");
-    harness.feed(b"\x1b[S\x1b_Ga=d,d=a\x1b\\");
-    assert!(harness.active_ids().is_empty());
+    harness.feed(b"\x1bPq~\x1b\\\x1b[H\x1b_Ga=T,f=32,s=1,v=1,C=1;AQIDBA==\x1b\\");
+    harness.feed(b"\x1b_Ga=d,d=R,x=0,y=1\x1b\\");
+    assert_eq!(harness.images.lock().unwrap().len(), 2);
+    harness.feed(b"\x1b_Ga=d,d=P,x=1,y=1\x1b\\");
+    let images = harness.images.lock().unwrap();
+    assert_eq!(images.len(), 1);
+    assert_eq!(images[0].img.height, 6);
 }
 
 #[test]
@@ -815,7 +1181,7 @@ fn resized_natural_crop_uses_its_last_painted_row_for_deletion() {
         harness.feed(b"\x1b[2S");
         let resized = PtyGeometry::new(8, 4, 80, 40);
         commit_local_geometry(&harness.term, &harness.geometry, resized, None);
-        recompute_kitty_placements(&mut harness.images.lock().unwrap(), resized);
+        recompute_image_placements(&mut harness.images.lock().unwrap(), resized);
         assert_eq!(harness.active_ids(), [1]);
         harness.feed(b"\x1b_Ga=d,d=y,y=3\x1b\\");
         assert_eq!(!harness.active_ids().is_empty(), survives, "{height}px");
@@ -1809,7 +2175,7 @@ fn plain_scroll_and_resize_share_one_graphics_order() {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let resized = PtyGeometry::new(8, 4, 160, 40);
         commit_local_geometry(&term, &geometry, resized, None);
-        recompute_kitty_placements(&mut images.lock().unwrap(), resized);
+        recompute_image_placements(&mut images.lock().unwrap(), resized);
         order.lock().unwrap().push("graphics-resize");
     }
     if !graphics_related {
@@ -2232,8 +2598,8 @@ fn partial_scroll_up_moves_wholly_contained_images_and_crops_at_top_margin() {
     let crop = clipped.source_crop.expect("top crop");
     assert_eq!(crop.normalized(), Some((0.5, 0.5)));
     assert_eq!(
-        clipped.kitty_params,
-        Some(PlacementParams::default()),
+        clipped.resize_geometry,
+        Some(PlacementGeometry::Kitty(PlacementParams::default())),
         "partial scrolling must retain Kitty intent for a later DPI recompute"
     );
     assert_eq!(find(2).abs_line, 100, "image above the page stays fixed");
@@ -2640,42 +3006,32 @@ fn history_pruning_cache_distinguishes_equal_origins_in_each_buffer() {
     let mut pruner = ImageHistoryPruner {
         // A primary-buffer cache entry with the same numeric origin must
         // not suppress pruning after a screen transition.
-        last_key: Some((false, origin)),
+        last_key: Some((false, origin, 2)),
     };
     pruner.prune_if_changed(&term, &images);
 
     assert!(images.lock().unwrap().is_empty());
-    assert_eq!(pruner.last_key, Some((true, origin)));
+    assert_eq!(pruner.last_key, Some((true, origin, 2)));
 }
 
 #[test]
 fn image_history_pruner_keyed_path_reports_empty_registry_when_origin_changes() {
+    let mut pane = SyncGraphicsHarness::new();
+    pane.feed(b"\x1b[?1049h");
+    let gate = Mutex::new(());
     let images: Images = Arc::new(Mutex::new(vec![placement(0), placement(5)]));
     let mut pruner = ImageHistoryPruner::default();
-
-    // At origin 0, both placements survive.
-    assert_eq!(
-        pruner.prune_if_changed_with_key((false, 0), &images),
-        Some(true)
-    );
-    assert_eq!(images.lock().unwrap().len(), 2);
-
-    // Unchanged key skips locking/pruning and leaves state undecided (None).
-    assert_eq!(pruner.prune_if_changed_with_key((false, 0), &images), None);
-
-    // Advancing origin past placement(0) keeps placement(5).
-    assert_eq!(
-        pruner.prune_if_changed_with_key((false, 2), &images),
-        Some(true)
-    );
-    assert_eq!(images.lock().unwrap().len(), 1);
-
-    // Advancing origin past placement(5) empties the registry and reports false.
-    assert_eq!(
-        pruner.prune_if_changed_with_key((false, 6), &images),
-        Some(false)
-    );
-    assert!(images.lock().unwrap().is_empty());
+    for (scroll, expected) in [(0, 2), (2, 1), (4, 0)] {
+        if scroll != 0 {
+            pane.feed(format!("\x1b[{scroll}S").as_bytes());
+        }
+        let observed = ImageHistoryPruner::key(&pane.term.lock().unwrap());
+        let remaining = pruner.prune_after_read(Some(observed), (&pane.term, &gate), &images);
+        assert_eq!(remaining, expected != 0);
+        assert_eq!(images.lock().unwrap().len(), expected);
+    }
+    // An unchanged key skips the scan, so the reader must assume images remain.
+    assert!(pruner.prune_after_read(pruner.last_key, (&pane.term, &gate), &images));
 }
 
 #[test]

@@ -2535,7 +2535,9 @@ mod tests {
             source_crop: None,
             id: Some(1),
             placement_id: 0,
-            kitty_params: None,
+            natural_size: false,
+            raster_grid: None,
+            resize_geometry: None,
             z: 0,
         };
         let images = [image];

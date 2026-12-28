@@ -1,4 +1,3 @@
-use super::geometry::placement_is_visible;
 use super::{
     PaneSnapshot, fair_placement_quotas, inline_image_clip, inline_placement_geometry,
     pane_backdrop_rect, pane_grid_origin, placement_viewport_row,
@@ -22,7 +21,9 @@ fn placement_at(abs_line: u64) -> Placement {
         source_crop: None,
         id: Some(1),
         placement_id: 0,
-        kitty_params: None,
+        natural_size: false,
+        raster_grid: None,
+        resize_geometry: None,
         z: 0,
     }
 }
@@ -62,10 +63,10 @@ fn quotas_are_bounded_complete_and_deterministic() {
 }
 
 #[test]
-fn kitty_auto_size_keeps_source_pixels_on_a_fractional_grid() {
+fn natural_size_keeps_source_pixels_on_a_fractional_grid() {
     let mut placement = placement_at(0);
     placement.img = ImageData::new(240, 144, vec![0; 240 * 144 * 4]).unwrap();
-    placement.kitty_params = Some(Default::default());
+    placement.natural_size = true;
     placement.display_cols = 240.0 * 111.0 / 932.0;
     placement.display_rows = 144.0 * 35.0 / 613.0;
     let rect = |p: &Placement| inline_placement_geometry((12.0, 12.0), 0, (8.4, 17.5), p, CLIP).0;
@@ -87,19 +88,47 @@ fn kitty_auto_size_keeps_source_pixels_on_a_fractional_grid() {
     placement.display_rows /= 2.0;
     assert_eq!(rect(&placement), (12.0, 12.0, 120.0, 72.0));
 
-    let params = placement.kitty_params.as_mut().unwrap();
-    params.columns = 29;
-    params.rows = 8;
+    placement.natural_size = false;
     placement.display_cols = 29.0;
     placement.display_rows = 8.0;
     assert_eq!(rect(&placement), (12.0, 12.0, 29.0 * 8.4, 140.0));
 }
 
 #[test]
+fn a_snapped_pixel_beyond_the_reserved_rows_must_obey_kitty_visible_delete() {
+    let snap = PaneSnapshot {
+        history_size: 10,
+        screen_lines: 5,
+        ..PaneSnapshot::default()
+    };
+    let mut p = placement_at(0);
+    p.id = None;
+    p.natural_size = true;
+    p.img = ImageData::new(1, 106, vec![0; 106 * 4]).unwrap();
+    p.cell_rows = 10;
+    p.display_rows = 10.0;
+    let intersects = |placement: &Placement, cell_height| {
+        super::geometry::placement_intersects_clip(
+            &snap,
+            placement,
+            (0.0, 0.0),
+            (10.0, cell_height),
+            Some([0.0, 0.0, 100.0, 50.0]),
+        )
+    };
+    assert!(intersects(&p, 10.51));
+    assert!(!intersects(&p, 10.59));
+    p.id = Some(1);
+    assert!(!intersects(&p, 10.51));
+    p.abs_line = 1;
+    assert!(intersects(&p, 10.51));
+}
+
+#[test]
 fn kitty_auto_size_keeps_texels_aligned_after_margin_scrolling() {
     let mut placement = placement_at(0);
     placement.img = ImageData::new(120, 72, vec![0; 120 * 72 * 4]).unwrap();
-    placement.kitty_params = Some(Default::default());
+    placement.natural_size = true;
     placement.source_crop = Some(kettle_core::ImageSourceCrop {
         top: 0.09375,
         height: 0.78125,
@@ -116,7 +145,7 @@ fn kitty_auto_size_keeps_texels_aligned_after_margin_scrolling() {
 fn a_top_only_kitty_crop_preserves_the_last_snapped_texel() {
     let mut placement = placement_at(1);
     placement.img = ImageData::new(10, 30, vec![0; 10 * 30 * 4]).unwrap();
-    placement.kitty_params = Some(Default::default());
+    placement.natural_size = true;
     placement.display_rows = 23.0 * 5.0 / 53.0;
     placement.source_crop = Some(kettle_core::ImageSourceCrop {
         top: 0.7,
@@ -133,7 +162,7 @@ fn a_top_only_kitty_crop_preserves_the_last_snapped_texel() {
 fn kitty_auto_size_clips_the_last_texel_at_the_scroll_margin() {
     let mut placement = placement_at(3);
     placement.img = ImageData::new(120, 64, vec![0; 120 * 64 * 4]).unwrap();
-    placement.kitty_params = Some(Default::default());
+    placement.natural_size = true;
     placement.display_rows = 3.0;
     placement.source_crop = Some(kettle_core::ImageSourceCrop {
         top: 0.0,
@@ -171,13 +200,25 @@ fn kitty_offsets_and_fractional_extent_reach_the_gpu_destination() {
         source_crop: None,
         id: Some(1),
         placement_id: 2,
-        kitty_params: None,
+        natural_size: false,
+        raster_grid: None,
+        resize_geometry: None,
         z: 0,
     };
     assert_eq!(
         inline_placement_geometry((100.0, 200.0), 2, (10.0, 20.0), &placement, CLIP).0,
         (132.5, 250.0, 27.5, 30.0)
     );
+}
+
+fn placement_is_visible(snap: &PaneSnapshot, p: &Placement) -> bool {
+    super::geometry::placement_intersects_clip(
+        snap,
+        p,
+        (0.0, 0.0),
+        (10.0, 20.0),
+        Some([0.0, 0.0, 100.0, snap.screen_lines as f32 * 20.0]),
+    )
 }
 
 #[test]
@@ -217,6 +258,7 @@ fn empty_viewport_never_admits_an_image_placement() {
     };
     let mut spanning = placement_at(100);
     spanning.cell_rows = 10;
+    spanning.display_rows = 10.0;
     assert!(!placement_is_visible(&snap, &spanning));
 }
 

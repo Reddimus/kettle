@@ -281,22 +281,20 @@ impl SyncGraphicsHarness {
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .grid()
                 .history_origin();
-            crate::images::prune(&self.images, oldest);
+            crate::images::prune_and_report_non_empty(&self.images, oldest, current.rows);
         }
         if current.columns != desired.columns {
             clear_reflowed_regular_placements(&self.images, &self.relatives, &self.inactive);
         } else {
-            let mut placements = self
-                .images
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            recompute_kitty_placements(&mut placements, desired);
-            drop(placements);
-            let mut inactive = self
-                .inactive
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            recompute_kitty_placements(&mut inactive.placements, desired);
+            resize_image_placements(
+                &self.term,
+                &self.images,
+                &self.inactive,
+                (0.0, current.row_height()),
+                current,
+                desired,
+                (0.0, desired.row_height()),
+            );
         }
     }
 

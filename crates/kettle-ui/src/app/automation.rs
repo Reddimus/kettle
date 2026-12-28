@@ -559,6 +559,9 @@ impl App {
     pub(super) fn fire_tab_add_event(&mut self, ws: &mut WindowState) {
         // A new tab ends any hold a close with the pointer left.
         ws.release_tab_hold();
+        // Record the new pane's fractional grid before its first frame,
+        // including tabs opened outside the keyboard action dispatcher.
+        ws.pending_resize = true;
         if let Some(rec) = self.recorder.as_mut() {
             rec.record_marker("kettle:tab_add");
         }

@@ -83,7 +83,7 @@ class LiveUiTests(unittest.TestCase):
             with (
                 self.subTest(system=system),
                 tempfile.TemporaryDirectory() as directory,
-                patch.dict(os.environ, {'SHELL': '/usr/bin/fish'}),
+                patch.dict(os.environ, {'SHELL': '/usr/bin/fish', 'DISPLAY': ':99'}, clear=True),
                 patch.object(checker.platform, 'system', return_value=system),
                 patch.object(checker, 'LiveKettle', side_effect=StopFixture) as launch,
             ):

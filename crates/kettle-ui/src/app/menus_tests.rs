@@ -2082,26 +2082,19 @@ fn terminal_menu_copy_and_initial_focus_follow_the_current_selection() {
         term.term.lock().unwrap().grid()[Line(0)][Column(0)].c == 'k'
     });
     let point = Point::new(Line(0), Column(0));
-    // A triple-click selects a line. A plain click elsewhere replaces the
-    // range with a zero-width drag anchor.
-    for (selection, copy_enabled, first_action) in [
+    for (kind, dragged, first_action) in [
         (None, false, Action::Paste),
-        (
-            Some(Selection::new(SelectionType::Lines, point, Side::Left)),
-            true,
-            Action::Copy,
-        ),
-        (
-            Some(Selection::new(
-                SelectionType::Simple,
-                Point::new(Line(1), Column(0)),
-                Side::Right,
-            )),
-            false,
-            Action::Paste,
-        ),
+        (Some(SelectionType::Block), false, Action::Paste),
+        (Some(SelectionType::Simple), true, Action::Paste),
+        (Some(SelectionType::Lines), false, Action::Copy),
+        (Some(SelectionType::Simple), false, Action::Paste),
     ] {
-        ws.mux.panes[&pane].term.term.lock().unwrap().selection = selection;
+        let copy_enabled = kind == Some(SelectionType::Lines);
+        ws.mux.panes[&pane].term.term.lock().unwrap().selection =
+            kind.map(|ty| Selection::new(ty, point, Side::Left));
+        super::arm_selection_gesture(&mut ws, pane, 0);
+        ws.selection_dragged = dragged;
+        super::clear_selection_gesture(&mut ws);
         let rows = super::terminal_edit_menu_rows(&ws, EN_TEXT);
         let items = super::filter_disabled(super::grouped_terminal_menu(Vec::from(rows), EN_TEXT));
         let first = items.iter().position(super::item_is_dispatchable).unwrap();
@@ -2116,18 +2109,16 @@ fn terminal_menu_copy_and_initial_focus_follow_the_current_selection() {
             ],
         );
 
-        super::arm_selection_gesture(&mut ws, pane, 0);
-        super::clear_selection_gesture(&mut ws);
-        assert_eq!(
-            ws.mux.panes[&pane]
-                .term
-                .term
-                .lock()
-                .unwrap()
-                .selection
-                .is_some(),
-            copy_enabled,
-        );
+        let mut term = ws.mux.panes[&pane].term.term.lock().unwrap();
+        if kind == Some(SelectionType::Simple) && !dragged {
+            term.selection
+                .as_mut()
+                .expect("Shift+click needs the plain click's anchor")
+                .update(Point::new(Line(0), Column(4)), Side::Right);
+            assert_eq!(term.selection_to_string().as_deref(), Some("known"));
+        } else {
+            assert_eq!(term.selection.is_some(), copy_enabled);
+        }
     }
 }
 

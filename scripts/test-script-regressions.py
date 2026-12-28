@@ -749,8 +749,9 @@ items.addObject(item);
                     {'text': screen} if method == 'read_screen' else {'window_focused': True})
                 receipt = {'count': 2, 'openable': False, 'rect': {'x': 0, 'y': 0, 'width': 32, 'height': 32},
                            'preview_rect': {'x': 0, 'y': 0, 'width': 16, 'height': 16}}
+                env = {'DISPLAY': ':99', 'KETTLE_SMOKE_VIDEO_FIXTURES': os.pathsep.join(map(str, videos))}
                 with patch.object(live.platform, 'system', return_value='Linux'), \
-                     patch.dict(os.environ, {'KETTLE_SMOKE_VIDEO_FIXTURES': os.pathsep.join(map(str, videos))}), \
+                     patch.dict(os.environ, env, clear=True), \
                      patch.object(live, 'LiveKettle', return_value=contextlib.nullcontext(fixture)), \
                      patch.object(live, 'set_file_list_clipboard', return_value=None), \
                      patch.object(live, 'wait_for_media_worker'), \
@@ -775,49 +776,52 @@ items.addObject(item);
 
     def test_raw_paste_requires_an_isolated_linux_clipboard_before_launch(self):
         live = load('check-live-ui-smoke')
-        fixture = Mock()
-        fixture.json_ctl.side_effect = lambda method, *_args, **_kwargs: (
-            {'text': 'KETTLE_RAW_PASTE_ONE\nKETTLE_RAW_PASTE_TWO'}
-            if method == 'read_screen' else {})
         with tempfile.TemporaryDirectory() as raw, \
              patch.object(live.platform, 'system', return_value='Linux'), \
-             patch.object(live, 'LiveKettle', return_value=contextlib.nullcontext(fixture)) as start, \
-             patch.object(live, 'set_text_clipboard', return_value=None) as write, \
-             patch.object(live.time, 'sleep'):
+             patch.object(live, 'LiveKettle') as start, \
+             patch.object(live, 'set_text_clipboard') as write:
             with self.assertRaisesRegex(SystemExit, 'isolated-clipboard'):
                 live.run_raw_paste('kettle', Path(raw))
             start.assert_not_called()
             write.assert_not_called()
-            live.run_raw_paste('kettle', Path(raw), isolated_clipboard=True)
-            write.assert_called_once()
 
-    def test_raw_paste_requires_execution_output_instead_of_command_echo(self):
+    def test_raw_paste_requires_confirmation_cancellation_then_both_lines_with_protection_off(self):
         live = load('check-live-ui-smoke')
-        markers = ('KETTLE_RAW_PASTE_ONE', 'KETTLE_RAW_PASTE_TWO')
-        executed = '\n'.join(markers)
-        echoed = '\n'.join(f"printf '\\n%s\\n' {marker}" for marker in markers) * 2
-        for screen, ran in ((executed, True), (echoed, False)):
-            with self.subTest(executed=ran), tempfile.TemporaryDirectory() as raw:
+        prompt = {'modals': {'confirm_dialog': True}, 'confirmation': {'detail': {'preview_rect': {}}}}
+        cancelled = 'KETTLE_RAW_PASTE_READY\nKETTLE_RAW_PASTE_CHECK'
+        delivered = cancelled + '\nKETTLE_RAW_PASTE_ONE\nKETTLE_RAW_PASTE_TWO'
+        for dialog, check, final, error in (
+            ({}, cancelled, delivered, 'did not ask'),
+            (prompt, delivered, delivered, 'cancel'),
+            (prompt, cancelled, cancelled + '\nONE\nTWO', 'pasted lines'),
+            (prompt, cancelled, delivered, None),
+        ):
+            with self.subTest(error=error), tempfile.TemporaryDirectory() as raw:
                 fixture = Mock()
-                fixture.json_ctl.side_effect = lambda method, *_args, **_kwargs: (
-                    {'text': screen} if method == 'read_screen' else {})
+                replies = {'ui_geometry': iter([dialog, {}, {}]),
+                           'read_screen': iter([{'text': check}, {'text': final}])}
+                fixture.json_ctl.side_effect = lambda method, *_args: (
+                    next(replies[method]) if method in replies else {})
                 with patch.object(live.platform, 'system', return_value='Linux'), \
+                     patch.dict(os.environ, {'DISPLAY': ':99'}, clear=True), \
                      patch.object(live, 'LiveKettle', return_value=contextlib.nullcontext(fixture)), \
-                     patch.object(live, 'set_text_clipboard', return_value=None), \
+                     patch.object(live, 'set_text_clipboard') as write, \
+                     patch.object(live, 'stop_clipboard_owner') as stop, \
                      patch.object(live.time, 'sleep'), \
-                     patch.object(live.time, 'monotonic', side_effect=[0, 11]):
-                    if ran:
-                        live.run_raw_paste('kettle', Path(raw), isolated_clipboard=True)
-                    else:
-                        with self.assertRaisesRegex(SystemExit, 'pasted lines did not run'):
-                            live.run_raw_paste('kettle', Path(raw), isolated_clipboard=True)
+                     patch.object(live.time, 'monotonic', side_effect=[0, 11]), \
+                     self.assertRaisesRegex(SystemExit, error) if error else contextlib.nullcontext():
+                    out = live.run_raw_paste('kettle', Path(raw), isolated_clipboard=True)
+                write.assert_called_once()
+                stop.assert_called_once_with(write.return_value)
+                if not error:
+                    self.assertIn('paste-protection = off', (out / 'config').read_text(encoding='utf-8'))
+                    fixture.json_ctl.assert_any_call('dispatch_ui_key', {'keys': ['escape']})
+                    self.assertEqual([c.args[1]['action'] for c in fixture.json_ctl.call_args_list
+                                      if c.args[0] == 'perform_action'], ['paste', 'reload_config', 'paste'])
 
     def test_raw_paste_declines_an_uncapturable_mac_clipboard(self):
         live = load('check-live-ui-smoke')
         fixture = Mock()
-        fixture.json_ctl.side_effect = lambda method, *_args, **_kwargs: (
-            {'text': 'KETTLE_RAW_PASTE_ONE\nKETTLE_RAW_PASTE_TWO'}
-            if method == 'read_screen' else {})
         tools = Mock()
         tools.clipboard_probe.return_value = contextlib.nullcontext(False)
         with tempfile.TemporaryDirectory() as raw, \
@@ -830,6 +834,20 @@ items.addObject(item);
             with self.assertRaisesRegex(SystemExit, 'clipboard snapshot'):
                 live.run_raw_paste('kettle', Path(raw))
             write.assert_not_called()
+
+    def test_text_clipboard_waits_for_its_own_x11_payload(self):
+        live = load('check-live-ui-smoke')
+        owner = Mock()
+        owner.poll.return_value = None
+        replies = [subprocess.CompletedProcess([], 0, data) for data in (b'other', b'fixture')]
+        with patch.object(live.platform, 'system', return_value='Linux'), \
+             patch.dict(os.environ, {'DISPLAY': ':99', 'WAYLAND_DISPLAY': ''}), \
+             patch.object(live.shutil, 'which', return_value='/fixture/xclip'), \
+             patch.object(live.subprocess, 'Popen', return_value=owner), \
+             patch.object(live.subprocess, 'run', side_effect=replies) as probe, \
+             patch.object(live.time, 'sleep'):
+            self.assertIs(live.set_text_clipboard('fixture'), owner)
+        self.assertEqual(probe.call_count, 2)
 
     def test_text_clipboard_failed_write_reaps_its_owned_provider(self):
         live = load('check-live-ui-smoke')

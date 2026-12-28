@@ -39,11 +39,14 @@ class QualificationReceipts(unittest.TestCase):
             for i in range(3)
         ]
 
-    def test_all_seven_need_300_repetitions_across_three_allocations(self):
+    def test_every_scenario_needs_300_repetitions_across_three_allocations(self):
         result = qualification.summarize(self.receipts())
         self.assertEqual(result["counts"], dict.fromkeys(qualification.SCENARIOS, 300))
-        self.assertEqual(len(result["counts"]), 7)
-        self.assertEqual(result["counts"]["window-app-id"], 300)
+        self.assertEqual(
+            set(result["counts"]),
+            {"search-history", "text-presentation", "split-exit-resize", "program-keys",
+             "color-scheme", "steady-uploads", "window-app-id", "raw-paste", "selection-autoscroll"},
+        )
         self.assertEqual(result["allocations"], 3)
         with self.assertRaises(ValueError):
             qualification.summarize(self.receipts()[:2])
@@ -642,6 +645,40 @@ class CampaignAdmission(unittest.TestCase):
             self.assertEqual(sum(receipt["counts"].values()), 0)
             self.assertIn("dirty checkout", receipt["admission_error"])
 
+    def test_a_skipped_glyph_check_cannot_qualify(self):
+        live = qualification.load_live()
+        window = Mock()
+        window.json_ctl.side_effect = [{"text": "\u23fa"}, {"text_presentation_face": None}]
+        with (
+            tempfile.TemporaryDirectory() as scratch,
+            patch.object(live, "LiveKettle", live.LiveKettle),
+            patch.object(live.LiveKettle, "__enter__", return_value=window),
+            patch.object(live.LiveKettle, "__exit__", return_value=False),
+            self.assertRaisesRegex(SystemExit, "monochrome"),
+        ):
+            qualification.run_case("text-presentation", Path("binary"), Path(scratch))
+
+    def test_paste_requires_one_explicitly_isolated_desktop(self):
+        live = qualification.load_live()
+        for isolated, env, reason in [
+            (False, {}, "isolated-clipboard"),
+            (True, {"WAYLAND_DISPLAY": "wayland-0"}, "Wayland"),
+            (True, {"WAYLAND_SOCKET": "3"}, "Wayland"),
+        ]:
+            with (
+                self.subTest(env=env),
+                tempfile.TemporaryDirectory() as scratch,
+                patch.dict(os.environ, {"DISPLAY": ":99", **env}, clear=True),
+                patch.object(live.platform, "system", return_value="Linux"),
+                patch.object(live, "LiveKettle", object),
+            ):
+                out = Path(scratch) / "new"
+                with self.assertRaisesRegex(SystemExit, reason):
+                    qualification.run_case(
+                        "raw-paste", Path("binary"), out, isolated_clipboard=isolated
+                    )
+                self.assertEqual(json.loads((out / "case.json").read_bytes())["status"], "FAIL")
+
     def test_invalid_manifest_keeps_a_failed_zero_count_receipt(self):
         for kind in ("missing", "malformed", "directory"):
             with self.subTest(kind=kind), tempfile.TemporaryDirectory() as scratch:
@@ -658,6 +695,7 @@ class CampaignAdmission(unittest.TestCase):
                         [
                             "qualify",
                             "run",
+                            "--isolated-clipboard",
                             "--kettle",
                             str(root / "binary"),
                             "--out",
@@ -793,7 +831,7 @@ class CampaignAdmission(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(receipt["status"], "PASS")
         self.assertEqual(receipt["counts"], dict.fromkeys(qualification.SCENARIOS, 100))
-        self.assertEqual(calls, 700)
+        self.assertEqual(calls, 100 * len(qualification.SCENARIOS))
 
     def test_first_failure_stops_without_retries_or_an_earned_pass(self):
         code, receipt, calls = self.campaign({"passed": False})

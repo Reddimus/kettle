@@ -113,7 +113,7 @@ jobs:
           scripts/install-ci-linux-deps.sh pkg-config libfontconfig1-dev libfreetype6-dev \
             libx11-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
             libxcb1-dev mesa-vulkan-drivers libvulkan1 xvfb xauth fonts-dejavu-core fish xclip x11-utils xdotool libxtst6 dbus-daemon ffmpeg \
-            weston fontconfig libgl1-mesa-dri libegl-mesa0 python3-pil
+            weston fontconfig fonts-symbola libgl1-mesa-dri libegl-mesa0 python3-pil
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       # Validate this host's recipe graph before expensive Rust builds. Run on
       # all matrix hosts: a common recipe cannot depend on a Unix-only recipe.
@@ -627,17 +627,13 @@ jobs:
           retention-days: 7
       - name: Live UI text-presentation smoke (Linux, required)
         if: runner.os == 'Linux'
-        # A codepoint Unicode renders as text must not come from a colour face.
-        # Nothing below kettle consults `Emoji_Presentation`, so the answer is
-        # decided by which fonts the host has, which makes it worth checking on
-        # a runner rather than only on a developer machine.
         timeout-minutes: 5
         env:
           LIBGL_ALWAYS_SOFTWARE: "1"
         run: |
-          xvfb-run -a python3 scripts/check-live-ui-smoke.py text-presentation \
+          xvfb-run -a python3 scripts/qualify-live-ui.py case --scenario text-presentation \
             --kettle ./target/release/kettle \
-            --out-dir target/diagnostics/live-ui-text-presentation
+            --out target/diagnostics/live-ui-text-presentation
       - name: Upload live UI text-presentation evidence
         if: runner.os == 'Linux' && always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

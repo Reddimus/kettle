@@ -74,8 +74,8 @@ Prerequisites beyond the desktop are included in the proof column.
 | Color scheme | `just color-scheme-smoke` | DEC 2031 subscriber receives light/dark changes | Linux/macOS |
 | Theme picker | `just theme-picker-smoke` | Preview, Esc restore, Enter persistence, Settings and menu entry points | Linux/macOS |
 | Remote links | `just remote-links-smoke` | Shift-picked missing path bypasses confirmation; tmux leg skips if unavailable | Linux/macOS |
-| Raw paste | `just raw-paste-smoke` | Multiline paste into an unbracketed shell proceeds; macOS restores its clipboard, other hosts need isolation | Linux/macOS |
-| Program keys | `just program-keys-smoke` | Client-owned Shift+Left reaches Kitty client, then returns to split resize | Linux/macOS |
+| Raw paste | `just raw-paste-smoke` | Cancel a multiline paste in an unbracketed shell, then check both lines with protection off | Linux/macOS |
+| Program keys | `just program-keys-smoke` | After a click, the program keeps Shift+Home, Shift+End and Shift+Left. Shift+Left resizes again when the program releases the keyboard | Linux/macOS |
 | Search selection | `just search-selection-smoke --isolated-clipboard` | Open search bar preserves grid selection, copy, menus, focus, shortcuts, and Esc | Linux/macOS |
 | Bell flash | `just bell-flash-smoke` | Only ringing pane brightens, then pixels return to baseline. Needs motion allowed: `reduce-motion = off`, or the system's Reduce Motion off under `auto` | Linux/macOS |
 | Default window size | `just default-window-size-smoke` | Monitor-fitted defaults and explicit sizing; needs a sufficiently wide monitor | Linux/macOS |
@@ -154,17 +154,14 @@ acceptance. The viewer helper uses native X11 input.
 
 ## Read the result
 
-The helper's `all` case does not include every scenario.
-Dock, clipboard receipt, selection-autoscroll, hover-wheel, and window-isolation
-cases have explicit opt-ins. Use the table instead of treating `all` as a gate.
-
-Clipboard-replacing cases require `--isolated-clipboard`: `interaction`,
-`search-selection`, image/video paste receipts, `all`, and `raw-paste` outside
-macOS. Use it only on a disposable desktop, such as a separate Xvfb server;
-it does not create isolation. For example, with a built binary:
+Use the table to select individual scenarios. Run `interaction`,
+`search-selection`, image/video paste receipts and, outside macOS, `raw-paste`
+with `--isolated-clipboard` only on a disposable desktop. The flag does not
+create isolation. On Linux, expose only that desktop. Unset `DISPLAY` for
+Wayland or clear both Wayland variables for Xvfb.
 
 ```sh
-xvfb-run -a python3 scripts/check-live-ui-smoke.py --kettle target/release/kettle --isolated-clipboard raw-paste
+env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a python3 scripts/check-live-ui-smoke.py --kettle target/release/kettle --isolated-clipboard raw-paste
 ```
 
 The corresponding `just` recipes forward this option. On macOS, `raw-paste`

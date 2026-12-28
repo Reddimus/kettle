@@ -1,6 +1,6 @@
 use super::{
-    ImageSourceCrop, ImageSourceRect, Placement, PlacementParams, PtyGeometry,
-    kitty_cursor_movement, recompute_kitty_placements, resolve_kitty_placement,
+    ImageSourceCrop, ImageSourceRect, Placement, PlacementGeometry, PlacementParams, PtyGeometry,
+    kitty_cursor_movement, recompute_image_placements, resolve_kitty_placement,
 };
 use crate::ImageData;
 
@@ -118,6 +118,7 @@ fn fractional_cells_keep_exact_kitty_edges() {
             ..PlacementParams::default()
         };
         let p = resolve_kitty_placement(&img, params, grid).unwrap();
+        assert_eq!(p.natural_size, (columns, rows) == (0, 0));
         assert_eq!(p.x_offset_cells + p.display_cols, 3.0);
         assert_eq!(p.y_offset_cells + p.display_rows, 3.0);
     }
@@ -146,13 +147,15 @@ fn natural_size_recomputes_after_a_monitor_pixel_geometry_change() {
         display_rows: first.display_rows,
         img,
         source_rect: first.source_rect,
+        natural_size: first.natural_size,
         source_crop: None,
         id: Some(7),
         placement_id: 9,
-        kitty_params: Some(params),
+        raster_grid: None,
+        resize_geometry: Some(PlacementGeometry::Kitty(params)),
         z: 0,
     }];
-    recompute_kitty_placements(&mut placements, PtyGeometry::new(100, 40, 1200, 800));
+    recompute_image_placements(&mut placements, PtyGeometry::new(100, 40, 1200, 800));
     assert_eq!(
         (placements[0].cell_cols, placements[0].cell_rows),
         (8, 2),
@@ -183,19 +186,24 @@ fn cropped_natural_size_recomputes_without_restoring_discarded_source_rows() {
         display_rows: crop.height,
         img,
         source_rect: initial.source_rect,
+        natural_size: initial.natural_size,
         source_crop: Some(crop),
         id: Some(7),
         placement_id: 9,
-        kitty_params: Some(params),
+        raster_grid: None,
+        resize_geometry: Some(PlacementGeometry::Kitty(params)),
         z: 0,
     }];
 
-    recompute_kitty_placements(&mut placements, PtyGeometry::new(100, 40, 1200, 1000));
+    recompute_image_placements(&mut placements, PtyGeometry::new(100, 40, 1200, 1000));
 
     let retained = &placements[0];
     assert_eq!((retained.abs_line, retained.col), (77, 4));
     assert_eq!(retained.source_crop, Some(crop));
-    assert_eq!(retained.kitty_params, Some(params));
+    assert_eq!(
+        retained.resize_geometry,
+        Some(PlacementGeometry::Kitty(params))
+    );
     assert_eq!((retained.cell_cols, retained.cell_rows), (8, 1));
     close(retained.display_cols, 8.0);
     close(retained.display_rows, 0.8);
@@ -233,14 +241,16 @@ fn cropped_one_axis_auto_recomputes_width_but_preserves_scrolled_y_offset() {
         display_rows: crop.height,
         img,
         source_rect: initial.source_rect,
+        natural_size: initial.natural_size,
         source_crop: Some(crop),
         id: Some(8),
         placement_id: 10,
-        kitty_params: Some(params),
+        raster_grid: None,
+        resize_geometry: Some(PlacementGeometry::Kitty(params)),
         z: 0,
     }];
 
-    recompute_kitty_placements(&mut placements, PtyGeometry::new(100, 40, 1200, 1000));
+    recompute_image_placements(&mut placements, PtyGeometry::new(100, 40, 1200, 1000));
 
     let retained = &placements[0];
     assert_eq!((retained.abs_line, retained.col), (121, 6));
@@ -254,7 +264,10 @@ fn cropped_one_axis_auto_recomputes_width_but_preserves_scrolled_y_offset() {
         })
     );
     assert_eq!(retained.source_crop, Some(crop));
-    assert_eq!(retained.kitty_params, Some(params));
+    assert_eq!(
+        retained.resize_geometry,
+        Some(PlacementGeometry::Kitty(params))
+    );
     assert_eq!((retained.cell_cols, retained.cell_rows), (4, 1));
     close(retained.x_offset_cells, 0.25);
     close(retained.y_offset_cells, preserved_y_offset);

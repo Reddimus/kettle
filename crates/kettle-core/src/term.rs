@@ -39,8 +39,8 @@ use portable_pty::{CommandBuilder, PtySize};
 use crate::event::{EventProxy, OutputWakeGate, TermEvent, Waker};
 use crate::images::{
     AnimEntry, Animations, ImageSourceCrop, ImageSourceRect, Images, Placement, PlacementParams,
-    RelEntry, RelativeResolver, Relatives, VirtualEntry, Virtuals, WeakPlacement,
-    cascade_removed_relatives, prune, relative_origin,
+    RasterGrid, RelEntry, RelativeResolver, Relatives, VirtualEntry, Virtuals, WeakPlacement,
+    cascade_removed_relatives, prune_and_report_non_empty, relative_origin,
 };
 use crate::persistence::{AsyncFileWriter, AsyncWriterStatus};
 use crate::shell_startup::ShellStartup;
@@ -1596,6 +1596,10 @@ impl PtyGeometry {
             clamp_pty_dim(cell_height.max(1), rows),
         )
     }
+
+    fn row_height(self) -> f32 {
+        f32::from(self.pixel_height) / self.rows.max(1) as f32
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1605,15 +1609,16 @@ struct VersionedPtyGeometry {
 }
 
 // Reserve whole cells for text flow, but paint only the raster's fractional extent.
-fn image_cells_for_pixels(pixels: u32, cells: usize, total_pixels: u16) -> (usize, f32) {
+fn image_cells_for_pixels(pixels: u32, cells: usize, total_pixels: u16) -> (usize, f64) {
     let numerator = u64::from(pixels).saturating_mul(cells as u64);
     let denominator = u64::from(total_pixels.max(1));
     let occupied = usize::try_from(numerator.div_ceil(denominator)).unwrap_or(usize::MAX);
-    (occupied, (numerator as f64 / denominator as f64) as f32)
+    (occupied, numerator as f64 / denominator as f64)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct ResolvedPlacement {
+    natural_size: bool,
     source_rect: Option<ImageSourceRect>,
     cell_cols: usize,
     cell_rows: usize,
@@ -1625,6 +1630,23 @@ struct ResolvedPlacement {
 
 // Bound the number of line advances a single image can request.
 const MAX_IMAGE_LINE_ADVANCE: usize = 256;
+
+fn resolve_natural_placement(image: &crate::ImageData, geometry: PtyGeometry) -> ResolvedPlacement {
+    let (cell_cols, display_cols) =
+        image_cells_for_pixels(image.width, geometry.columns, geometry.pixel_width);
+    let (cell_rows, display_rows) =
+        image_cells_for_pixels(image.height, geometry.rows, geometry.pixel_height);
+    ResolvedPlacement {
+        natural_size: true,
+        source_rect: None,
+        cell_cols,
+        cell_rows,
+        x_offset_cells: 0.0,
+        y_offset_cells: 0.0,
+        display_cols,
+        display_rows,
+    }
+}
 
 fn resolve_iterm_placement(
     image: &crate::ImageData,
@@ -1640,6 +1662,15 @@ fn resolve_iterm_placement(
         || geometry.pixel_height == 0
     {
         return None;
+    }
+    let available_cols = geometry.columns.saturating_sub(column).max(1);
+    let automatic = size.width == Dimension::Auto && size.height == Dimension::Auto;
+    if automatic {
+        // Compare whole-cell reservations before a rounded ratio can shrink an exact fit.
+        let natural = resolve_natural_placement(image, geometry);
+        if natural.cell_cols <= available_cols && natural.cell_rows <= MAX_IMAGE_LINE_ADVANCE {
+            return Some(natural);
+        }
     }
     let cells_per_x = geometry.columns as f64 / f64::from(geometry.pixel_width);
     let cells_per_y = geometry.rows as f64 / f64::from(geometry.pixel_height);
@@ -1663,7 +1694,7 @@ fn resolve_iterm_placement(
 
     // Fit the box on this line and within the row reservation before deriving
     // the painted rectangle. Only the original image owns pixel storage.
-    let available_cols = geometry.columns.saturating_sub(column).max(1) as f64;
+    let available_cols = available_cols as f64;
     let scale = 1.0_f64
         .min(available_cols / cols)
         .min(MAX_IMAGE_LINE_ADVANCE as f64 / rows);
@@ -1678,14 +1709,21 @@ fn resolve_iterm_placement(
 
     // Round to the renderer's cell precision before counting lines. A ratio
     // such as 100px * 12/30 can otherwise land just above a whole-cell edge.
+    let cell_rows = (rows as f32).ceil() as usize;
     Some(ResolvedPlacement {
+        natural_size: false,
         source_rect: None,
         cell_cols: (cols as f32).ceil() as usize,
-        cell_rows: (rows as f32).ceil() as usize,
+        cell_rows,
         x_offset_cells: 0.0,
         y_offset_cells: 0.0,
         display_cols: f64::from(display_cols as f32),
-        display_rows: f64::from(display_rows as f32),
+        // A refit must scale a prior margin crop before rounding its height.
+        display_rows: if automatic {
+            display_rows.min(cell_rows as f64)
+        } else {
+            f64::from(display_rows as f32)
+        },
     })
 }
 
@@ -1798,6 +1836,7 @@ fn resolve_kitty_placement(
             height: source_height as f32,
         });
     Some(ResolvedPlacement {
+        natural_size: params.columns == 0 && params.rows == 0,
         source_rect,
         cell_cols,
         cell_rows,
@@ -1829,17 +1868,142 @@ fn kitty_cursor_movement(
         .then_some((cell_cols.min(max), cell_rows.saturating_sub(1).min(max)))
 }
 
-fn recompute_kitty_placements(placements: &mut Vec<Placement>, geometry: PtyGeometry) {
+fn resolve_placement(
+    image: &crate::ImageData,
+    request: PlacementGeometry,
+    geometry: PtyGeometry,
+    column: usize,
+) -> Option<ResolvedPlacement> {
+    match request {
+        PlacementGeometry::Kitty(params) => resolve_kitty_placement(image, params, geometry),
+        PlacementGeometry::Iterm(size) => resolve_iterm_placement(image, size, geometry, column),
+        PlacementGeometry::Natural => Some(resolve_natural_placement(image, geometry)),
+    }
+}
+
+fn crop_evicted_rows(p: &mut Placement, oldest: u64, (top, cell_height): (f32, f32)) -> bool {
+    let skipped = oldest - p.abs_line;
+    let pixels = f64::from(p.img.height);
+    let (cut, bottom) = p.source_crop.map_or((0.0, 0.0), |crop| {
+        let scale = pixels / crop.full_height();
+        (crop.top * scale, crop.bottom * scale)
+    });
+    // The first surviving pixel center depends on the old grid, before
+    // the PTY rounds its height. A tall raster can differ by several rows.
+    let start = if p.natural_size {
+        let offset = -(skipped as f32) * cell_height;
+        let (origin, span) = p.natural_pixel_rows(top, offset);
+        let first = (top - 0.5).ceil();
+        if origin + span <= first + 0.5
+            || (bottom > 0.0 && top + offset + p.display_rows as f32 * cell_height <= first + 0.5)
+        {
+            return false;
+        }
+        (cut + f64::from(first - origin)).round()
+    } else {
+        cut + skipped as f64 * (pixels - cut - bottom) / p.display_rows
+    };
+    let height = pixels - start - bottom;
+    if height <= 0.0 {
+        return false;
+    }
+    p.abs_line = oldest;
+    p.source_crop = Some(ImageSourceCrop {
+        top: start,
+        height,
+        bottom,
+    });
+    true
+}
+
+fn resize_image_placements(
+    term: &SharedTerm,
+    images: &Images,
+    inactive: &InactiveGraphics,
+    old_grid: (f32, f32),
+    current: PtyGeometry,
+    desired: PtyGeometry,
+    grid: (f32, f32),
+) {
+    let (active_origin, inactive_origin) = {
+        let term = term.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        (term.grid().history_origin(), term.inactive_history_origin())
+    };
+    let refit = |placements: &mut Vec<Placement>, oldest| {
+        refit_images(placements, desired, oldest, old_grid, grid, current);
+    };
+    if let Ok(mut placements) = images.lock() {
+        refit(&mut placements, active_origin);
+    }
+    let mut inactive = inactive
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    refit(&mut inactive.placements, inactive_origin);
+}
+
+#[cfg(test)]
+fn recompute_image_placements(placements: &mut Vec<Placement>, geometry: PtyGeometry) {
+    refit_images(
+        placements,
+        geometry,
+        0,
+        (0.0, 0.0),
+        (0.0, geometry.row_height()),
+        geometry,
+    );
+}
+
+fn refit_images(
+    placements: &mut Vec<Placement>,
+    desired: PtyGeometry,
+    oldest: u64,
+    old_grid: (f32, f32),
+    grid: (f32, f32),
+    current: PtyGeometry,
+) {
     placements.retain_mut(|placement| {
-        let Some(params) = placement.kitty_params else {
+        let Some(request) = placement.resize_geometry else {
             return true;
         };
-        let Some(resolved) = resolve_kitty_placement(&placement.img, params, geometry) else {
+        // The PTY rounds the whole viewport. Keep the original row scale
+        // through width refits so a margin cut stays on the same row.
+        let mut geometry = desired;
+        let kitty = placement.is_kitty();
+        let same_height = !kitty && old_grid.1 == grid.1;
+        if same_height {
+            let reference = placement.raster_grid.get_or_insert(RasterGrid {
+                top: old_grid.0,
+                cell_height: old_grid.1,
+                rows: current.rows,
+                pixel_height: current.pixel_height,
+            });
+            if current.pixel_width == geometry.pixel_width {
+                return true;
+            }
+            geometry.rows = reference.rows;
+            geometry.pixel_height = reference.pixel_height;
+        }
+        let Some(resolved) = resolve_placement(&placement.img, request, geometry, placement.col)
+        else {
             return false;
         };
         placement.cell_cols = resolved.cell_cols;
         placement.x_offset_cells = resolved.x_offset_cells;
         placement.display_cols = resolved.display_cols;
+        if !kitty {
+            if same_height && placement.natural_size && resolved.natural_size {
+                return true;
+            }
+            if placement.abs_line < oldest && !crop_evicted_rows(placement, oldest, old_grid) {
+                return false;
+            }
+            if !same_height {
+                placement.raster_grid = None;
+            } else if let Some(reference) = &mut placement.raster_grid {
+                reference.top = grid.0;
+            }
+        }
+        placement.natural_size = resolved.natural_size;
         placement.source_rect = resolved.source_rect;
 
         if let Some(crop) = placement.source_crop {
@@ -1884,36 +2048,53 @@ impl std::io::Write for NullWrite {
     }
 }
 
-/// Avoid rescanning the bounded placement registry while the retained-history
-/// origin is unchanged.
+// Primary and alternate grids reuse origin numbers. The grid height
+// bounds how far a pixel-aligned image can reach beyond those rows.
+type ImageHistoryKey = (bool, u64, usize);
+
 #[derive(Default)]
 struct ImageHistoryPruner {
-    /// Primary and alternate grids advance independent origins which can have
-    /// the same numeric value. Include the active-buffer identity so restoring
-    /// a resized primary registry can never inherit the alternate cache hit.
-    last_key: Option<(bool, u64)>,
+    last_key: Option<ImageHistoryKey>,
 }
 
 impl ImageHistoryPruner {
+    fn key(term: &Term<EventProxy>) -> ImageHistoryKey {
+        (
+            term.mode()
+                .contains(alacritty_terminal::term::TermMode::ALT_SCREEN),
+            term.grid().history_origin(),
+            term.screen_lines(),
+        )
+    }
+
+    fn prune_after_read(
+        &mut self,
+        observed: Option<ImageHistoryKey>,
+        (term, graphics_gate): (&SharedTerm, &Mutex<()>),
+        images: &Images,
+    ) -> bool {
+        // A resize can refit images after a chunk. Its cached grid can
+        // rule out work, but only a fresh grid under the gate can drop images.
+        if observed.is_some() && observed == self.last_key {
+            return true;
+        }
+        let _guard = graphics_gate
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.prune_if_changed(term, images)
+    }
+
     fn prune_if_changed(&mut self, term: &SharedTerm, images: &Images) -> bool {
         let key = {
             let term = term.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            (
-                term.mode()
-                    .contains(alacritty_terminal::term::TermMode::ALT_SCREEN),
-                term.grid().history_origin(),
-            )
+            Self::key(&term)
         };
-        self.prune_if_changed_with_key(key, images).unwrap_or(true)
-    }
-
-    fn prune_if_changed_with_key(&mut self, key: (bool, u64), images: &Images) -> Option<bool> {
         if self.last_key == Some(key) {
-            return None;
+            return true;
         }
-        let non_empty = crate::images::prune_and_report_non_empty(images, key.1);
         self.last_key = Some(key);
-        Some(non_empty)
+        let (_, oldest, screen_lines) = key;
+        prune_and_report_non_empty(images, oldest, screen_lines)
     }
 }
 
@@ -2103,13 +2284,9 @@ fn scroll_regular_placements(images: &Images, scroll: GraphicsScroll) -> bool {
             placement.x_offset_cells,
             placement.display_cols,
         );
-        // History carries the anchor, even for a Kitty image extending below
-        // a full-screen scroll region. Fixed rows follow the new origin.
-        if in_columns
-            && scrolls_into_history
-            && (end <= region_bottom
-                || (bottom == screen_lines && placement.kitty_params.is_some()))
-        {
+        // Only a partial region has fixed rows below it. An image may
+        // extend past the viewport while reserving space or after a resize.
+        if in_columns && scrolls_into_history && (bottom == screen_lines || end <= region_bottom) {
             return true;
         }
         if !in_columns || start < region_top || end > region_bottom {
@@ -3087,7 +3264,7 @@ fn disarm_restore_guard_at_prompt(boundary: &command_marks::Boundary, term: &mut
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct AdvanceOutcome {
-    pruner_key: (bool, u64),
+    pruner_key: ImageHistoryKey,
     graphics_touched: bool,
 }
 
@@ -3139,11 +3316,7 @@ fn advance_terminal_bytes_with_commit_hook(
             term.note_restore_clear_guard_output();
         }
         advance_grid(processor, &mut term, context.hold, bytes);
-        let key = (
-            term.mode()
-                .contains(alacritty_terminal::term::TermMode::ALT_SCREEN),
-            term.grid().history_origin(),
-        );
+        let key = ImageHistoryPruner::key(&term);
         (term.take_graphics_events(), key)
     };
     crate::profile_span!("graphics_apply");
@@ -4002,6 +4175,7 @@ pub struct Terminal {
     /// the next identical UI resize still retries instead of being suppressed
     /// by the already-updated terminal grid.
     applied_pty_geometry: PtyGeometry,
+    image_grid: Option<(f32, f32)>,
     /// What the last resize pushed off the primary screen into its history;
     /// see [`Terminal::history_rows_pushed_by_last_resize`].
     history_pushed_by_last_resize: Option<usize>,
@@ -4276,6 +4450,28 @@ mod local_output_tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         false
+    }
+
+    #[test]
+    fn the_first_layout_keeps_pixels_printed_before_the_window_opened() {
+        let script =
+            r#"printf '\033[?1049h\033Pq"1;1;1;1600~\033\\\033[23S\033[HREADY'; read done"#;
+        let (mut terminal, events) =
+            spawn_terminal(&["/bin/sh".into(), "-c".into(), script.into()]).expect("test PTY");
+        assert!(wait_for(&terminal, &events, |_, text| text.contains("READY")));
+        // 24 rows of 15.98px report 384px. After 100 rows, two pixels remain.
+        for height in [15.98, 10.0] {
+            let grid = PtyGeometry::new(80, 24, 640, (24.0_f32 * height).round() as u16);
+            terminal
+                .try_resize_grid(grid, usize::MAX, 60.0, height)
+                .unwrap();
+            let images = terminal.placements();
+            assert_eq!(images.len(), 1);
+            let tail = &images[0];
+            let offset = -((100 - tail.abs_line) as f32) * height;
+            let (top, span) = tail.natural_pixel_rows(60.0, offset);
+            assert_eq!(top + span, 62.0);
+        }
     }
 
     #[test]
@@ -5868,22 +6064,6 @@ fn row_span_contains(start: u64, rows: usize, row: u64) -> bool {
         && u128::from(row) < u128::from(start) + rows as u128
 }
 
-fn row_spans_intersect(
-    first_start: u64,
-    first_rows: usize,
-    second_start: u64,
-    second_rows: usize,
-) -> bool {
-    if first_rows == 0 || second_rows == 0 {
-        return false;
-    }
-    let first_start = u128::from(first_start);
-    let second_start = u128::from(second_start);
-    let first_end = first_start + first_rows as u128;
-    let second_end = second_start + second_rows as u128;
-    first_start < second_end && second_start < first_end
-}
-
 fn placement_intersects_cell(placement: &Placement, abs_line: u64, col: usize) -> bool {
     placement.cell_cols != 0
         && row_span_contains(placement.abs_line, placement.cell_rows, abs_line)
@@ -5896,21 +6076,20 @@ fn kitty_delete_matches_placement(
     placement: &Placement,
     geometry: KittyDeleteGeometry,
 ) -> bool {
-    let Some(id) = placement.id else {
-        // A kitty command must never delete Sixel or iTerm2 placements.
+    if !placement.is_kitty() {
         return false;
-    };
+    }
     match delete.target {
-        KittyDeleteTarget::Visible => row_spans_intersect(
-            placement.abs_line,
-            placement.painted_rows(),
-            geometry.screen_top,
-            geometry.screen_lines,
-        ),
+        KittyDeleteTarget::Visible => {
+            placement.intersects_rows(geometry.screen_top, geometry.screen_lines)
+        }
         KittyDeleteTarget::Image {
             id: wanted,
             placement_id,
-        } => id == wanted && placement_id.is_none_or(|wanted| wanted == placement.placement_id),
+        } => {
+            placement.id == Some(wanted)
+                && placement_id.is_none_or(|wanted| wanted == placement.placement_id)
+        }
         KittyDeleteTarget::Cursor => {
             placement_intersects_cell(placement, geometry.cursor_abs_line, geometry.cursor_col)
         }
@@ -5937,7 +6116,9 @@ fn kitty_delete_matches_placement(
                         )
                     })
         }
-        KittyDeleteTarget::IdRange { first, last } => first <= id && id <= last,
+        KittyDeleteTarget::IdRange { first, last } => {
+            placement.id.is_some_and(|id| first <= id && id <= last)
+        }
         KittyDeleteTarget::Column { x } => x.checked_sub(1).is_some_and(|col| {
             placement.cell_cols != 0
                 && placement.col <= col as usize
@@ -7120,7 +7301,7 @@ impl Terminal {
                                 // Local output skips the extractor; see below.
                                 let child_bytes: &[u8] =
                                     if from_child { &buffer[..n] } else { &[] };
-                                let mut pruner_key: Option<(bool, u64)> = None;
+                                let mut pruner_key = None;
                                 extractor.set_raw_tap(false);
                                 extractor.feed_with_slices(child_bytes, |extractor, chunk| {
                                     if matches!(chunk, ChunkRef::Raw(_)) {
@@ -7578,16 +7759,12 @@ impl Terminal {
                                         observed_input_reset = reset;
                                     }
                                 }
-                                if images_may_exist
-                                    && let Some(non_empty) = match pruner_key {
-                                        Some(key) => {
-                                            image_pruner.prune_if_changed_with_key(key, &images)
-                                        }
-                                        None => Some(image_pruner.prune_if_changed(&term, &images)),
-                                    }
-                                    && !non_empty
-                                {
-                                    images_may_exist = false;
+                                if images_may_exist {
+                                    images_may_exist = image_pruner.prune_after_read(
+                                        pruner_key,
+                                        (&term, &graphics_gate),
+                                        &images,
+                                    );
                                 }
                                 // Local buffers are not the pump's 64 KiB read
                                 // buffers and were never counted as reads.
@@ -7727,6 +7904,7 @@ impl Terminal {
             output_start_seen: output_start_seen_for_struct,
             geometry: shared_geometry,
             applied_pty_geometry: geometry,
+            image_grid: None,
             history_pushed_by_last_resize: Some(0),
             excluded_output_end: None,
             output_wake,
@@ -9015,7 +9193,9 @@ impl Terminal {
                 source_crop: None,
                 id: Some(*cimg),
                 placement_id: *placement_id,
-                kitty_params: Some(e.params),
+                natural_size: resolved.natural_size,
+                raster_grid: None,
+                resize_geometry: Some(PlacementGeometry::Kitty(e.params)),
                 z: e.z,
             });
         }
@@ -9214,6 +9394,17 @@ impl Terminal {
         desired: PtyGeometry,
         history_pull: usize,
     ) -> Result<()> {
+        self.try_resize_grid(desired, history_pull, 0.0, desired.row_height())
+    }
+
+    /// Resize with the grid's physical top and row height before PTY rounding.
+    pub fn try_resize_grid(
+        &mut self,
+        desired: PtyGeometry,
+        history_pull: usize,
+        grid_top: f32,
+        cell_height: f32,
+    ) -> Result<()> {
         self.history_pushed_by_last_resize = Some(0);
         let current = self
             .geometry
@@ -9222,7 +9413,18 @@ impl Terminal {
             .geometry;
         let grid_changed = (current.columns, current.rows) != (desired.columns, desired.rows);
         let columns_reflowed = current.columns != desired.columns;
-        let local_changed = current != desired;
+        let grid = (grid_top, cell_height);
+        // A child can print before the first layout. Use the measured row
+        // height if it matches the startup PTY after rounding.
+        let old_grid = self.image_grid.replace(grid).unwrap_or_else(|| {
+            let pixels = (f64::from(cell_height) * current.rows as f64).round() as u16;
+            if pixels == current.pixel_height {
+                grid
+            } else {
+                (0.0, current.row_height())
+            }
+        });
+        let local_changed = current != desired || old_grid != grid;
         let resize_native = native_resize_required(self.applied_pty_geometry, desired);
         if !local_changed && !resize_native {
             self.record_startup_resize(desired, false, &Ok(()));
@@ -9267,7 +9469,7 @@ impl Terminal {
             self.sync_hold.end_for_resize();
             let oldest_abs = term.grid().history_origin();
             drop(term);
-            prune(&self.images, oldest_abs);
+            prune_and_report_non_empty(&self.images, oldest_abs, current.rows);
         }
         if columns_reflowed {
             if let Ok(mut marks) = self.command_marks.lock() {
@@ -9281,14 +9483,15 @@ impl Terminal {
             self.graphics_reflow_generation
                 .fetch_add(1, std::sync::atomic::Ordering::Release);
         } else if local_changed {
-            if let Ok(mut placements) = self.images.lock() {
-                recompute_kitty_placements(&mut placements, desired);
-            }
-            let mut inactive = self
-                .inactive_graphics
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            recompute_kitty_placements(&mut inactive.placements, desired);
+            resize_image_placements(
+                &self.term,
+                &self.images,
+                &self.inactive_graphics,
+                old_grid,
+                current,
+                desired,
+                grid,
+            );
         }
         self.cols = desired.columns;
         self.rows = desired.rows;
@@ -10599,7 +10802,9 @@ fn placeholder_tile_placement(
         source_crop: None,
         id: Some(resolved.image_id),
         placement_id: virtual_image.placement_id,
-        kitty_params: None,
+        natural_size: false,
+        raster_grid: None,
+        resize_geometry: None,
         z: virtual_image.z,
     })
 }
@@ -10770,7 +10975,9 @@ fn apply_kitty_delete(
                     source_crop: None,
                     id: Some(id),
                     placement_id,
-                    kitty_params: Some(entry.params),
+                    natural_size: resolved.natural_size,
+                    raster_grid: None,
+                    resize_geometry: Some(PlacementGeometry::Kitty(entry.params)),
                     z: entry.z,
                 },
             ))
@@ -11425,39 +11632,12 @@ fn place_image(
         completion: _,
     } = placed;
     let mut cursor = term.grid().cursor.point;
-    let (resolved, params) = match request {
-        PlacementGeometry::Kitty(params) => (
-            resolve_kitty_placement(&data, params, geometry)
-                .ok_or(GraphicsAdmissionError::InvalidGeometry)?,
-            Some(params),
-        ),
-        PlacementGeometry::Iterm(size) => (
-            resolve_iterm_placement(&data, size, geometry, cursor.column.0)
-                .ok_or(GraphicsAdmissionError::InvalidGeometry)?,
-            None,
-        ),
-        PlacementGeometry::Natural => {
-            let (cell_cols, display_cols) =
-                image_cells_for_pixels(data.width, geometry.columns, geometry.pixel_width);
-            let (cell_rows, display_rows) =
-                image_cells_for_pixels(data.height, geometry.rows, geometry.pixel_height);
-            (
-                ResolvedPlacement {
-                    source_rect: None,
-                    cell_cols,
-                    cell_rows,
-                    x_offset_cells: 0.0,
-                    y_offset_cells: 0.0,
-                    display_cols: f64::from(display_cols),
-                    display_rows: f64::from(display_rows),
-                },
-                None,
-            )
-        }
-    };
+    let resolved = resolve_placement(&data, request, geometry, cursor.column.0)
+        .ok_or(GraphicsAdmissionError::InvalidGeometry)?;
     let cell_cols = resolved.cell_cols;
     let cell_rows = resolved.cell_rows;
-    if let Some((right, down)) = params.and_then(|p| kitty_cursor_movement(p, cell_cols, cell_rows))
+    if let PlacementGeometry::Kitty(params) = request
+        && let Some((right, down)) = kitty_cursor_movement(params, cell_cols, cell_rows)
     {
         if context.registries.images.is_poisoned() {
             return Err(GraphicsAdmissionError::Unavailable);
@@ -11549,7 +11729,12 @@ fn place_image(
             source_crop: None,
             id,
             placement_id,
-            kitty_params: params,
+            natural_size: resolved.natural_size,
+            raster_grid: None,
+            // A fitted or explicitly sized iTerm2 box keeps its original cell extent.
+            resize_geometry: (resolved.natural_size
+                || matches!(request, PlacementGeometry::Kitty(_)))
+            .then_some(request),
             z,
         });
         let limit = kettle_vt::GraphicsLimits::default().placements;
@@ -11586,7 +11771,7 @@ fn place_image(
         id.map(|id| (id, placement_id)),
         PlacementForm::Physical,
     );
-    if params.is_none() {
+    if !matches!(request, PlacementGeometry::Kitty(_)) {
         // iTerm2 and Sixel reserve rows after placement.
         let nl = "\r\n".repeat(cell_rows.clamp(1, MAX_IMAGE_LINE_ADVANCE));
         advance_grid(processor, &mut term, context.hold, nl.as_bytes());
