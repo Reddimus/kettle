@@ -927,7 +927,12 @@ elif name == 'xwininfo':
 elif name == 'sleep':
     if args == ['0.15']: sys.exit(9)
 elif 'events' in args:
+    signal.alarm(20)
+    (root / 'ready').write_text(str(os.getpid()))
     signal.pause()
+elif 'perform_action' in args:
+    signal.alarm(20)
+    (root / 'listener').write_text((root / 'ready').read_text())
 elif 'ui_geometry' in args:
     print(json.dumps({'tab_bar': {'height': 20, 'segments': [
         {'rect': {'x': 0, 'width': 100}}, {'rect': {'x': 100, 'width': 100}}]}}))
@@ -938,6 +943,7 @@ elif 'list_tabs' in args:
                 path = tools / name
                 path.write_text('#!' + sys.executable + '\n' + fake)
                 path.chmod(0o755)
+            os.mkfifo(root / 'ready')
             env = dict(os.environ, DISPLAY=':fixture', WAYLAND_DISPLAY='',
                        TEAR_FIXTURE=str(root), KETTLE_BIN=str(tools / 'kettle'),
                        KETTLE_DIAG_DIR=str(root / 'out'), PATH=str(tools) + os.pathsep + os.environ['PATH'])
@@ -947,6 +953,8 @@ elif 'list_tabs' in args:
             calls = (root / 'calls').read_text().splitlines()
             self.assertIn('mousedown 1', calls)
             self.assertIn('mouseup 1', calls, 'failure left the synthetic button held')
+            with self.assertRaises(ProcessLookupError, msg='event listener survived cleanup'):
+                os.kill(int((root / 'listener').read_text()), 0)
 
     def test_online_installer_skips_darwin_before_probing_tools(self):
         online = load('test-install-online')
