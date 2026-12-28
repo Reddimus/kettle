@@ -40,7 +40,7 @@ use crate::event::{EventProxy, OutputWakeGate, TermEvent, Waker};
 use crate::images::{
     AnimEntry, Animations, ImageSourceCrop, ImageSourceRect, Images, Placement, PlacementParams,
     RelEntry, RelativeResolver, Relatives, VirtualEntry, Virtuals, WeakPlacement,
-    cascade_removed_relatives, prune, relative_origin,
+    cascade_removed_relatives, prune_and_report_non_empty, relative_origin,
 };
 use crate::persistence::{AsyncFileWriter, AsyncWriterStatus};
 use crate::shell_startup::ShellStartup;
@@ -1934,34 +1934,39 @@ impl std::io::Write for NullWrite {
     }
 }
 
-/// Avoid rescanning the bounded placement registry while the retained-history
-/// origin is unchanged.
+// Primary and alternate grids reuse origin numbers. The grid height
+// bounds how far a pixel-aligned image can reach beyond those rows.
+type ImageHistoryKey = (bool, u64, usize);
+
 #[derive(Default)]
 struct ImageHistoryPruner {
-    /// Primary and alternate grids advance independent origins which can have
-    /// the same numeric value. Include the active-buffer identity so restoring
-    /// a resized primary registry can never inherit the alternate cache hit.
-    last_key: Option<(bool, u64)>,
+    last_key: Option<ImageHistoryKey>,
 }
 
 impl ImageHistoryPruner {
+    fn key(term: &Term<EventProxy>) -> ImageHistoryKey {
+        (
+            term.mode()
+                .contains(alacritty_terminal::term::TermMode::ALT_SCREEN),
+            term.grid().history_origin(),
+            term.screen_lines(),
+        )
+    }
+
     fn prune_if_changed(&mut self, term: &SharedTerm, images: &Images) -> bool {
         let key = {
             let term = term.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            (
-                term.mode()
-                    .contains(alacritty_terminal::term::TermMode::ALT_SCREEN),
-                term.grid().history_origin(),
-            )
+            Self::key(&term)
         };
         self.prune_if_changed_with_key(key, images).unwrap_or(true)
     }
 
-    fn prune_if_changed_with_key(&mut self, key: (bool, u64), images: &Images) -> Option<bool> {
+    fn prune_if_changed_with_key(&mut self, key: ImageHistoryKey, images: &Images) -> Option<bool> {
         if self.last_key == Some(key) {
             return None;
         }
-        let non_empty = crate::images::prune_and_report_non_empty(images, key.1);
+        let (_, oldest, screen_lines) = key;
+        let non_empty = prune_and_report_non_empty(images, oldest, screen_lines);
         self.last_key = Some(key);
         Some(non_empty)
     }
@@ -3133,7 +3138,7 @@ fn disarm_restore_guard_at_prompt(boundary: &command_marks::Boundary, term: &mut
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct AdvanceOutcome {
-    pruner_key: (bool, u64),
+    pruner_key: ImageHistoryKey,
     graphics_touched: bool,
 }
 
@@ -3185,11 +3190,7 @@ fn advance_terminal_bytes_with_commit_hook(
             term.note_restore_clear_guard_output();
         }
         advance_grid(processor, &mut term, context.hold, bytes);
-        let key = (
-            term.mode()
-                .contains(alacritty_terminal::term::TermMode::ALT_SCREEN),
-            term.grid().history_origin(),
-        );
+        let key = ImageHistoryPruner::key(&term);
         (term.take_graphics_events(), key)
     };
     crate::profile_span!("graphics_apply");
@@ -7151,7 +7152,7 @@ impl Terminal {
                                 // Local output skips the extractor; see below.
                                 let child_bytes: &[u8] =
                                     if from_child { &buffer[..n] } else { &[] };
-                                let mut pruner_key: Option<(bool, u64)> = None;
+                                let mut pruner_key = None;
                                 extractor.set_raw_tap(false);
                                 extractor.feed_with_slices(child_bytes, |extractor, chunk| {
                                     if matches!(chunk, ChunkRef::Raw(_)) {
@@ -9299,7 +9300,7 @@ impl Terminal {
             self.sync_hold.end_for_resize();
             let oldest_abs = term.grid().history_origin();
             drop(term);
-            prune(&self.images, oldest_abs);
+            prune_and_report_non_empty(&self.images, oldest_abs, current.rows);
         }
         if columns_reflowed {
             if let Ok(mut marks) = self.command_marks.lock() {

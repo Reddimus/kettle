@@ -281,7 +281,7 @@ impl SyncGraphicsHarness {
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .grid()
                 .history_origin();
-            crate::images::prune(&self.images, oldest);
+            crate::images::prune_and_report_non_empty(&self.images, oldest, current.rows);
         }
         if current.columns != desired.columns {
             clear_reflowed_regular_placements(&self.images, &self.relatives, &self.inactive);

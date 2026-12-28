@@ -94,6 +94,28 @@ impl Placement {
         (self.y_offset_cells + self.display_rows).ceil() as usize
     }
 
+    fn reaches_history(&self, oldest: u64, screen_lines: usize) -> bool {
+        let skipped = oldest.saturating_sub(self.abs_line);
+        // A later Kitty deletion can address cells beyond the painted rows.
+        if self.cell_rows.max(self.painted_rows()) as u64 > skipped {
+            return true;
+        }
+        if !self.natural_size || self.is_kitty() {
+            return false;
+        }
+        let fraction = match self.source_crop {
+            // The renderer clips a cut bottom edge to the cell boundary.
+            Some(crop) if crop.bottom > 0.0 => return false,
+            Some(crop) => crop.height / crop.full_height(),
+            None => 1.0,
+        };
+        // The PTY rounds the whole grid to a pixel. At the smallest possible
+        // row height, snapping the raster origin can add another half pixel.
+        let pixels = f64::from(self.img.height) * fraction;
+        let min_cell = (pixels / self.display_rows - 0.5 / screen_lines as f64).max(1.0);
+        (skipped as f64 - self.y_offset_cells) * min_cell < pixels + 0.5
+    }
+
     /// Whether the painted rows overlap a viewport in document coordinates.
     pub fn intersects_rows(&self, top: u64, lines: usize) -> bool {
         let rows = self.painted_rows();
@@ -429,18 +451,19 @@ pub type Animations = Arc<Mutex<HashMap<u32, AnimEntry>>>;
 
 /// Drop placements that have scrolled far above the retained history.
 pub fn prune(images: &Images, oldest_abs: u64) {
-    let _ = prune_and_report_non_empty(images, oldest_abs);
+    // Without a grid size, allow the full rounding error in each row.
+    prune_and_report_non_empty(images, oldest_abs, 1);
 }
 
 /// Drop placements that have scrolled far above the retained history and report
 /// whether any placements remain (conservative `true` if the lock is poisoned).
-pub(crate) fn prune_and_report_non_empty(images: &Images, oldest_abs: u64) -> bool {
+pub(crate) fn prune_and_report_non_empty(
+    images: &Images,
+    oldest_abs: u64,
+    screen_lines: usize,
+) -> bool {
     if let Ok(mut v) = images.lock() {
-        // Pruning runs between reads. A later deletion can still address
-        // the effective cell span even after the last painted row is gone.
-        v.retain(|p| {
-            p.cell_rows.max(p.painted_rows()) as u64 > oldest_abs.saturating_sub(p.abs_line)
-        });
+        v.retain(|p| p.reaches_history(oldest_abs, screen_lines));
         let limit = kettle_vt::GraphicsLimits::default().placements;
         if v.len() > limit {
             let drop = v.len() - limit;

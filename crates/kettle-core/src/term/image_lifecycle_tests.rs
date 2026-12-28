@@ -856,6 +856,20 @@ fn cropped_kitty_image_still_scrolls_after_a_pixel_resize() {
 }
 
 #[test]
+fn alternate_screen_keeps_the_last_pixels_of_a_tall_sixel_between_reads() {
+    let mut pane = SyncGraphicsHarness::sized(20, 5, TermConfig::default(), true);
+    // Five 17.5px rows report 88px. The raster reserves 200 rows but paints into row 202.
+    pane.geometry.lock().unwrap().geometry = PtyGeometry::new(20, 5, 160, 88);
+    pane.feed(b"\x1b[?1049h\x1bPq\"1;1;1;3520~\x1b\\");
+    let mut pruner = ImageHistoryPruner::default();
+    for (scroll, origin, visible) in [("4S", 200, true), ("S", 201, true), ("S", 202, false)] {
+        pane.feed(format!("\x1b[{scroll}").as_bytes());
+        assert_eq!(pane.term.lock().unwrap().grid().history_origin(), origin);
+        assert_eq!(pruner.prune_if_changed(&pane.term, &pane.images), visible);
+    }
+}
+
+#[test]
 fn history_keeps_the_visible_tail_of_a_one_axis_kitty_image() {
     let mut harness = SyncGraphicsHarness::new();
     harness.feed(b"\x1b[?1049h\x1b[1;3r\x1b_Ga=T,i=1,f=32,s=1,v=1,c=1,Y=5,C=1;AQIDBA==\x1b\\");
@@ -2749,12 +2763,12 @@ fn history_pruning_cache_distinguishes_equal_origins_in_each_buffer() {
     let mut pruner = ImageHistoryPruner {
         // A primary-buffer cache entry with the same numeric origin must
         // not suppress pruning after a screen transition.
-        last_key: Some((false, origin)),
+        last_key: Some((false, origin, 2)),
     };
     pruner.prune_if_changed(&term, &images);
 
     assert!(images.lock().unwrap().is_empty());
-    assert_eq!(pruner.last_key, Some((true, origin)));
+    assert_eq!(pruner.last_key, Some((true, origin, 2)));
 }
 
 #[test]
@@ -2764,24 +2778,27 @@ fn image_history_pruner_keyed_path_reports_empty_registry_when_origin_changes() 
 
     // At origin 0, both placements survive.
     assert_eq!(
-        pruner.prune_if_changed_with_key((false, 0), &images),
+        pruner.prune_if_changed_with_key((false, 0, 2), &images),
         Some(true)
     );
     assert_eq!(images.lock().unwrap().len(), 2);
 
     // Unchanged key skips locking/pruning and leaves state undecided (None).
-    assert_eq!(pruner.prune_if_changed_with_key((false, 0), &images), None);
+    assert_eq!(
+        pruner.prune_if_changed_with_key((false, 0, 2), &images),
+        None
+    );
 
     // Advancing origin past placement(0) keeps placement(5).
     assert_eq!(
-        pruner.prune_if_changed_with_key((false, 2), &images),
+        pruner.prune_if_changed_with_key((false, 2, 2), &images),
         Some(true)
     );
     assert_eq!(images.lock().unwrap().len(), 1);
 
     // Advancing origin past placement(5) empties the registry and reports false.
     assert_eq!(
-        pruner.prune_if_changed_with_key((false, 6), &images),
+        pruner.prune_if_changed_with_key((false, 6, 2), &images),
         Some(false)
     );
     assert!(images.lock().unwrap().is_empty());
