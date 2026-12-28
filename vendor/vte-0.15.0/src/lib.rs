@@ -728,56 +728,31 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
         }
     }
 
-    /// Advance the parser while processing a partial utf8 codepoint.
     #[inline]
     fn advance_partial_utf8<P: Perform>(&mut self, performer: &mut P, bytes: &[u8]) -> usize {
-        // Try to copy up to 3 more characters, to ensure the codepoint is complete.
+        // Only a valid, incomplete prefix is buffered. Reading past its
+        // scalar boundary could swallow a following space or control byte.
+        let width = self.partial_utf8[0].leading_ones() as usize;
         let old_bytes = self.partial_utf8_len;
-        let to_copy = bytes.len().min(self.partial_utf8.len() - old_bytes);
+        let to_copy = bytes.len().min(width - old_bytes);
         self.partial_utf8[old_bytes..old_bytes + to_copy].copy_from_slice(&bytes[..to_copy]);
         self.partial_utf8_len += to_copy;
 
-        // Parse the unicode character.
-        match str::from_utf8(&self.partial_utf8[..self.partial_utf8_len]) {
-            // If the entire buffer is valid, use the first character and continue parsing.
+        let consumed = match str::from_utf8(&self.partial_utf8[..self.partial_utf8_len]) {
             Ok(parsed) => {
-                let c = unsafe { parsed.chars().next().unwrap_unchecked() };
-                performer.print(c);
-
-                self.partial_utf8_len = 0;
-                c.len_utf8() - old_bytes
+                Self::ground_dispatch(performer, parsed);
+                to_copy
             },
-            Err(err) => {
-                let valid_bytes = err.valid_up_to();
-                // If we have any valid bytes, that means we partially copied another
-                // utf8 character into `partial_utf8`. Since we only care about the
-                // first character, we just ignore the rest.
-                if valid_bytes > 0 {
-                    let c = unsafe {
-                        let parsed = str::from_utf8_unchecked(&self.partial_utf8[..valid_bytes]);
-                        parsed.chars().next().unwrap_unchecked()
-                    };
-
-                    performer.print(c);
-
-                    self.partial_utf8_len = 0;
-                    return valid_bytes - old_bytes;
-                }
-
-                match err.error_len() {
-                    // If the partial character was also invalid, emit the replacement
-                    // character.
-                    Some(invalid_len) => {
-                        performer.print('�');
-
-                        self.partial_utf8_len = 0;
-                        invalid_len - old_bytes
-                    },
-                    // If the character still isn't complete, wait for more data.
-                    None => to_copy,
-                }
+            Err(err) => match err.error_len() {
+                Some(invalid_len) => {
+                    performer.print('�');
+                    invalid_len - old_bytes
+                },
+                None => return to_copy,
             },
-        }
+        };
+        self.partial_utf8_len = 0;
+        consumed
     }
 
     /// Handle ground dispatch of print/execute for all characters in a string.
@@ -1591,23 +1566,18 @@ mod tests {
     }
 
     #[test]
-    fn partial_utf8_separating_utf8() {
-        // This is different from the `partial_utf8` test since it has a multi-byte UTF8
-        // character after the partial UTF8 state, causing a partial byte to be present
-        // in the `partial_utf8` buffer after the 2-byte codepoint.
+    fn split_utf8_preserves_text_and_controls() {
+        use Sequence::{Execute, Print};
 
-        // "ĸ🎉"
-        const INPUT: &[u8] = b"\xC4\xB8\xF0\x9F\x8E\x89";
-
-        let mut dispatcher = Dispatcher::default();
-        let mut parser = Parser::new();
-
-        parser.advance(&mut dispatcher, &INPUT[..1]);
-        parser.advance(&mut dispatcher, &INPUT[1..]);
-
-        assert_eq!(dispatcher.dispatched.len(), 2);
-        assert_eq!(dispatcher.dispatched[0], Sequence::Print('ĸ'));
-        assert_eq!(dispatcher.dispatched[1], Sequence::Print('🎉'));
+        let input = "ĸ🎉é é\u{85}".as_bytes();
+        let expected = [Print('ĸ'), Print('🎉'), Print('é'), Print(' '), Print('é'), Execute(0x85)];
+        for split in 1..input.len() {
+            let mut dispatcher = Dispatcher::default();
+            let mut parser = Parser::new();
+            parser.advance(&mut dispatcher, &input[..split]);
+            parser.advance(&mut dispatcher, &input[split..]);
+            assert_eq!(dispatcher.dispatched, expected, "split at {split}");
+        }
     }
 
     #[test]

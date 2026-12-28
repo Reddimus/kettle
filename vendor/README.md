@@ -812,6 +812,8 @@ replacement for Kettle's `set_ltr_override` and `fallback_coverage` changes.
   and `Handler::input_ascii` takes it
   from the ANSI performer. Both default to the old character-at-a-time
   `print`/`input`, so other performers and handlers see no change.
+  A split UTF-8 character consumes only its own bytes and follows the same
+  text and control dispatch as a character received in one read.
   SGR 53 and 55 dispatch explicit Overline and CancelOverline attributes.
   Semicolon-delimited RGB colors consume all three channels before validation.
   XTMODKEYS tells restore from disable. Upstream's `ModifyOtherKeys::Reset` is

@@ -9,6 +9,8 @@ condensed to user-visible changes; for the full original notes, run
 
 ### Fixed
 
+- A UTF-8 character split across terminal reads no longer swallows a following
+  letter, space or newline.
 - Undoing a numeric Settings edit now preserves values reloaded from disk.
   Screen readers can still set the original value after a reload.
   Theme picker labels for screen readers omit the decorative dot and colon.
