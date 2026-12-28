@@ -175,6 +175,7 @@ jobs:
             cpu_present::proto_tests::x11::pixels_another_window_uncovered_are_sent_again
           )
           log="$RUNNER_TEMP/render-tests.log"
+          # shellcheck disable=SC2016 # Expand DISPLAY only after xvfb-run sets it.
           xvfb-run -a -s '-screen 0 640x480x24 -noreset' \
             sh -c 'exec env -u DISPLAY KETTLE_TEST_X11_DISPLAY="${DISPLAY:?}" "$@"' sh \
             cargo test --locked --workspace --lib --config .github/ci-build.toml -- \
