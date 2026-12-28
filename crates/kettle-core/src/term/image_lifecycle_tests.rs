@@ -870,6 +870,31 @@ fn alternate_screen_keeps_the_last_pixels_of_a_tall_sixel_between_reads() {
 }
 
 #[test]
+fn a_resize_between_read_and_pruning_keeps_visible_pixels() {
+    let mut pane = SyncGraphicsHarness::sized(20, 10, TermConfig::default(), true);
+    pane.geometry.lock().unwrap().geometry = PtyGeometry::new(20, 10, 160, 175);
+    pane.feed(b"\x1b[?1049h\x1bPq\"1;1;1;1752~\x1b\\\x1b[8S\x1b[H");
+    let observed = ImageHistoryPruner::key(&pane.term.lock().unwrap());
+    assert_eq!(observed, (true, 100, 10));
+
+    // Both grids have 17.5px cells. Only the five-row PTY rounds up.
+    let resized = PtyGeometry::new(20, 5, 160, 88);
+    commit_local_geometry(
+        &pane.term,
+        &pane.geometry,
+        resized,
+        Some(TermConfig::default()),
+    );
+    recompute_image_placements(&mut pane.images.lock().unwrap(), resized);
+    let gate = Mutex::new(());
+    let mut pruner = ImageHistoryPruner::default();
+    assert!(pruner.prune_after_read(Some(observed), (&pane.term, &gate), &pane.images));
+    assert_eq!(pane.images.lock().unwrap().len(), 1);
+    pane.feed(b"\x1b[S");
+    assert!(!pruner.prune_after_read(None, (&pane.term, &gate), &pane.images));
+}
+
+#[test]
 fn history_keeps_the_visible_tail_of_a_one_axis_kitty_image() {
     let mut harness = SyncGraphicsHarness::new();
     harness.feed(b"\x1b[?1049h\x1b[1;3r\x1b_Ga=T,i=1,f=32,s=1,v=1,c=1,Y=5,C=1;AQIDBA==\x1b\\");
@@ -2773,35 +2798,22 @@ fn history_pruning_cache_distinguishes_equal_origins_in_each_buffer() {
 
 #[test]
 fn image_history_pruner_keyed_path_reports_empty_registry_when_origin_changes() {
+    let mut pane = SyncGraphicsHarness::new();
+    pane.feed(b"\x1b[?1049h");
+    let gate = Mutex::new(());
     let images: Images = Arc::new(Mutex::new(vec![placement(0), placement(5)]));
     let mut pruner = ImageHistoryPruner::default();
-
-    // At origin 0, both placements survive.
-    assert_eq!(
-        pruner.prune_if_changed_with_key((false, 0, 2), &images),
-        Some(true)
-    );
-    assert_eq!(images.lock().unwrap().len(), 2);
-
-    // Unchanged key skips locking/pruning and leaves state undecided (None).
-    assert_eq!(
-        pruner.prune_if_changed_with_key((false, 0, 2), &images),
-        None
-    );
-
-    // Advancing origin past placement(0) keeps placement(5).
-    assert_eq!(
-        pruner.prune_if_changed_with_key((false, 2, 2), &images),
-        Some(true)
-    );
-    assert_eq!(images.lock().unwrap().len(), 1);
-
-    // Advancing origin past placement(5) empties the registry and reports false.
-    assert_eq!(
-        pruner.prune_if_changed_with_key((false, 6, 2), &images),
-        Some(false)
-    );
-    assert!(images.lock().unwrap().is_empty());
+    for (scroll, expected) in [(0, 2), (2, 1), (4, 0)] {
+        if scroll != 0 {
+            pane.feed(format!("\x1b[{scroll}S").as_bytes());
+        }
+        let observed = ImageHistoryPruner::key(&pane.term.lock().unwrap());
+        let remaining = pruner.prune_after_read(Some(observed), (&pane.term, &gate), &images);
+        assert_eq!(remaining, expected != 0);
+        assert_eq!(images.lock().unwrap().len(), expected);
+    }
+    // An unchanged key skips the scan, so the reader must assume images remain.
+    assert!(pruner.prune_after_read(pruner.last_key, (&pane.term, &gate), &images));
 }
 
 #[test]

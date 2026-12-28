@@ -1953,22 +1953,34 @@ impl ImageHistoryPruner {
         )
     }
 
+    fn prune_after_read(
+        &mut self,
+        observed: Option<ImageHistoryKey>,
+        (term, graphics_gate): (&SharedTerm, &Mutex<()>),
+        images: &Images,
+    ) -> bool {
+        // A resize can refit images after a chunk. Its cached grid can
+        // rule out work, but only a fresh grid under the gate can drop images.
+        if observed.is_some() && observed == self.last_key {
+            return true;
+        }
+        let _guard = graphics_gate
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.prune_if_changed(term, images)
+    }
+
     fn prune_if_changed(&mut self, term: &SharedTerm, images: &Images) -> bool {
         let key = {
             let term = term.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             Self::key(&term)
         };
-        self.prune_if_changed_with_key(key, images).unwrap_or(true)
-    }
-
-    fn prune_if_changed_with_key(&mut self, key: ImageHistoryKey, images: &Images) -> Option<bool> {
         if self.last_key == Some(key) {
-            return None;
+            return true;
         }
-        let (_, oldest, screen_lines) = key;
-        let non_empty = prune_and_report_non_empty(images, oldest, screen_lines);
         self.last_key = Some(key);
-        Some(non_empty)
+        let (_, oldest, screen_lines) = key;
+        prune_and_report_non_empty(images, oldest, screen_lines)
     }
 }
 
@@ -7610,16 +7622,12 @@ impl Terminal {
                                         observed_input_reset = reset;
                                     }
                                 }
-                                if images_may_exist
-                                    && let Some(non_empty) = match pruner_key {
-                                        Some(key) => {
-                                            image_pruner.prune_if_changed_with_key(key, &images)
-                                        }
-                                        None => Some(image_pruner.prune_if_changed(&term, &images)),
-                                    }
-                                    && !non_empty
-                                {
-                                    images_may_exist = false;
+                                if images_may_exist {
+                                    images_may_exist = image_pruner.prune_after_read(
+                                        pruner_key,
+                                        (&term, &graphics_gate),
+                                        &images,
+                                    );
                                 }
                                 // Local buffers are not the pump's 64 KiB read
                                 // buffers and were never counted as reads.
