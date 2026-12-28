@@ -1146,20 +1146,16 @@ null before dereferencing it.
 The product workspace exercises the patch in
 `kettle-render`'s `gl_capture_renders_grid_and_tab_text` test.
 
-## `zbus` 5.19.0
+## `zbus` 5.19.1
 
-Linux accessibility requires zbus 5. As of 2026-12-27 only zbus 6.9.0
-has the [upstream fix](https://github.com/z-galaxy/zbus/pull/2251)
-for RUSTSEC-2026-0724. The backport in `message/field_code.rs` and
-`message/fields.rs` skips unknown header fields and still rejects code zero.
-In `message/header.rs`, zbus 5 drops unknown flag bits while preserving known
-ones. The Linux `dbus_bound` tests check both rules through the public API.
-`connection/socket/unix.rs` checks that the user lookup succeeded before
-reading the name from the caller's `passwd` record.
+Linux accessibility requires zbus 5. This release includes the
+[header extension fix](https://github.com/z-galaxy/zbus/pull/2251) for
+RUSTSEC-2026-0724. As of 2026-12-28, `connection/socket/unix.rs` still needs
+a local check that the user lookup succeeded and returned a name. Remove the
+patch when upstream checks the result or [the accessibility stack upgrades](../docs/AUDIT-DEFERRED.md#security-and-boundaries).
 
-The crates.io archive `zbus-5.19.0.crate` has SHA-256
-`5db4be7c075cb421e4b7ee645541604239bd243ba7c357511f4ff3a74b555907`.
+The crates.io archive `zbus-5.19.1.crate` has SHA-256
+`2da099b19fd41254aef284ef9072100ec53f8f456bad64bd819155c333253b0b`.
 It supplies the library, MIT license, README, manifests and revision.
 Examples, integration tests, benches, their manifest entries and the package
-lockfile are omitted. Remove the patch when a compatible fixed release ships
-or [the accessibility stack upgrades](../docs/AUDIT-DEFERRED.md#security-and-boundaries).
+lockfile are omitted.

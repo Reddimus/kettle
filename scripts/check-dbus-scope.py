@@ -12,7 +12,7 @@ from pathlib import Path
 from dependency_scope import metadata_command
 from dependency_scope import scope_errors as check_scope
 
-ZBUS_MANIFEST = Path(__file__).resolve().parents[1] / "vendor/zbus-5.19.0/Cargo.toml"
+ZBUS_MANIFEST = Path(__file__).resolve().parents[1] / "vendor/zbus-5.19.1/Cargo.toml"
 SEEDS = {"zvariant", "zbus_names", "zvariant_derive"}
 EXPECTED_EDGES = {
     ("atspi", "atspi-proxies"),
@@ -58,9 +58,9 @@ REVIEWED_VERSIONS = {
     "atspi-common": {"0.13.0"},
     "accesskit_unix": {"0.24.2"},
     "zbus-lockstep-macros": {"0.5.2"},
-    "zbus_macros": {"5.19.0"},
+    "zbus_macros": {"5.19.1"},
     "accesskit_winit": {"0.34.3"},
-    "zbus": {"5.19.0"},
+    "zbus": {"5.19.1"},
     "zbus_xml": {"5.2.1"},
     "zbus-lockstep": {"0.5.2"},
 }
@@ -101,7 +101,7 @@ def scope_errors(metadata):
             if p.get("name") == "zbus" and p.get("source") is None
         ]
         if manifests != [str(ZBUS_MANIFEST)]:
-            errors.append("zbus must use the reviewed copy in vendor/zbus-5.19.0")
+            errors.append("zbus must use the reviewed copy in vendor/zbus-5.19.1")
     return errors
 
 

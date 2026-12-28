@@ -13,7 +13,7 @@
 edition = "2024"
 rust-version = "1.87"
 name = "zbus"
-version = "5.19.0"
+version = "5.19.1"
 authors = ["Zeeshan Ali Khan <zeeshanak@gnome.org>"]
 build = false
 autolib = false
@@ -182,13 +182,13 @@ features = ["serde"]
 version = "1.0"
 
 [dependencies.zbus_macros]
-version = "5.19.0"
+version = "5.19.1"
 
 [dependencies.zbus_names]
 version = "4.3.4"
 
 [dependencies.zvariant]
-version = "5.14.0"
+version = "5.15.0"
 features = ["enumflags2"]
 
 [dev-dependencies.criterion]
