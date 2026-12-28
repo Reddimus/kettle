@@ -880,10 +880,30 @@ fn kitty_row_deletion_survives_pruning_between_reads() {
 
 #[test]
 fn kitty_visible_delete_reaches_the_last_painted_row() {
+    for id in ["i=1,", ""] {
+        let mut harness = SyncGraphicsHarness::new();
+        harness.feed(
+            format!(
+                "\x1b[?1049h\x1b[1;3r\x1b_Ga=T,{id}f=32,s=1,v=1,c=1,Y=5,C=1;AQIDBA==\x1b\\\x1b[S"
+            )
+            .as_bytes(),
+        );
+        assert_eq!(harness.images.lock().unwrap().len(), 1);
+        harness.feed(b"\x1b_Ga=d,d=a\x1b\\");
+        assert!(harness.images.lock().unwrap().is_empty(), "{id:?}");
+    }
+}
+
+#[test]
+fn anonymous_kitty_images_match_cell_deletion_but_not_id_ranges() {
     let mut harness = SyncGraphicsHarness::new();
-    harness.feed(b"\x1b[?1049h\x1b[1;3r\x1b_Ga=T,i=1,f=32,s=1,v=1,c=1,Y=5,C=1;AQIDBA==\x1b\\");
-    harness.feed(b"\x1b[S\x1b_Ga=d,d=a\x1b\\");
-    assert!(harness.active_ids().is_empty());
+    harness.feed(b"\x1bPq~\x1b\\\x1b[H\x1b_Ga=T,f=32,s=1,v=1,C=1;AQIDBA==\x1b\\");
+    harness.feed(b"\x1b_Ga=d,d=R,x=0,y=1\x1b\\");
+    assert_eq!(harness.images.lock().unwrap().len(), 2);
+    harness.feed(b"\x1b_Ga=d,d=P,x=1,y=1\x1b\\");
+    let images = harness.images.lock().unwrap();
+    assert_eq!(images.len(), 1);
+    assert_eq!(images[0].img.height, 6);
 }
 
 #[test]

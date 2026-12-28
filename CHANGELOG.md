@@ -13,6 +13,8 @@ condensed to user-visible changes; for the full original notes, run
   again, including in scrollback.
 - Sixel and iTerm2 images scroll with the text when they extend below the
   window. Natural-size images keep fine detail on fractional cell grids.
+- Kitty graphics commands can delete anonymous images by visibility, position
+  or z-index.
 - A UTF-8 character split across terminal reads no longer swallows a following
   letter, space or newline.
 - Undoing a numeric Settings edit now preserves values reloaded from disk.

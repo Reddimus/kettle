@@ -64,7 +64,7 @@ pub struct Placement<I = ImageData> {
     /// Permanent vertical crop within `source_rect` (or the full
     /// image when `source_rect` is `None`).
     pub source_crop: Option<ImageSourceCrop>,
-    /// kitty image id (for deletion); `None` for Sixel/iTerm2.
+    /// Kitty image id. Anonymous Kitty uploads, Sixel and iTerm2 have none.
     pub id: Option<u32>,
     /// Kitty placement id (`p=`); zero is anonymous.
     pub placement_id: u32,
@@ -84,6 +84,11 @@ pub type Images = Arc<Mutex<Vec<Placement>>>;
 pub type WeakPlacement = Placement<(u32, u32, Weak<PixelBuffer>)>;
 
 impl Placement {
+    /// Whether this placement uses Kitty graphics, including anonymous uploads.
+    pub fn is_kitty(&self) -> bool {
+        self.id.is_some() || self.img.kitty_creation_order().is_some()
+    }
+
     pub(crate) fn painted_rows(&self) -> usize {
         // A one-axis Kitty placement can paint below its cursor advance.
         (self.y_offset_cells + self.display_rows).ceil() as usize

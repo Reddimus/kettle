@@ -79,7 +79,7 @@ pub(crate) fn placement_intersects_clip(
     // Kitty's visible-delete selector uses rows even when a snapped pixel
     // could extend into the viewport from scrollback.
     if snap.screen_lines == 0
-        || (placement.id.is_some()
+        || (placement.is_kitty()
             && !placement.intersects_rows(snapshot_viewport_top(snap), snap.screen_lines))
     {
         return false;

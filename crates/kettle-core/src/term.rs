@@ -5919,10 +5919,9 @@ fn kitty_delete_matches_placement(
     placement: &Placement,
     geometry: KittyDeleteGeometry,
 ) -> bool {
-    let Some(id) = placement.id else {
-        // A kitty command must never delete Sixel or iTerm2 placements.
+    if !placement.is_kitty() {
         return false;
-    };
+    }
     match delete.target {
         KittyDeleteTarget::Visible => {
             placement.intersects_rows(geometry.screen_top, geometry.screen_lines)
@@ -5930,7 +5929,10 @@ fn kitty_delete_matches_placement(
         KittyDeleteTarget::Image {
             id: wanted,
             placement_id,
-        } => id == wanted && placement_id.is_none_or(|wanted| wanted == placement.placement_id),
+        } => {
+            placement.id == Some(wanted)
+                && placement_id.is_none_or(|wanted| wanted == placement.placement_id)
+        }
         KittyDeleteTarget::Cursor => {
             placement_intersects_cell(placement, geometry.cursor_abs_line, geometry.cursor_col)
         }
@@ -5957,7 +5959,9 @@ fn kitty_delete_matches_placement(
                         )
                     })
         }
-        KittyDeleteTarget::IdRange { first, last } => first <= id && id <= last,
+        KittyDeleteTarget::IdRange { first, last } => {
+            placement.id.is_some_and(|id| first <= id && id <= last)
+        }
         KittyDeleteTarget::Column { x } => x.checked_sub(1).is_some_and(|col| {
             placement.cell_cols != 0
                 && placement.col <= col as usize

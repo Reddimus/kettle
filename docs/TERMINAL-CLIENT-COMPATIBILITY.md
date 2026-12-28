@@ -168,9 +168,12 @@ nonzero image id (`i`) or image number (`I`) receive one completion reply.
 Transmit-only success means the image was stored; display success follows actual
 placement admission. Replies include the image id, the original image number
 when supplied, and a nonzero placement id (`p`). Anonymous images remain silent
-and do not receive placement ids. Chunked uploads retain the first chunk's
-identity and respond only on completion. A later nonzero `q` updates suppression;
-`q=0` does not reset it. `q=1` suppresses success and `q=2` suppresses all replies.
+and do not receive placement ids. Delete them by visibility, position or z-index.
+Image ids, numbers and id ranges select only named images.
+
+Chunked uploads retain the first chunk's identity and reply only on completion.
+A later nonzero `q` updates suppression. `q=0` does not reset it. `q=1` suppresses
+success and `q=2` suppresses all replies.
 
 Errors distinguish invalid data or geometry (`EINVAL`), unsupported transmission
 media (`ENOTSUP`), a missing image (`ENOENT`), a missing parent placement
