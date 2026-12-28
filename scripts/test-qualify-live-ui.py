@@ -2,7 +2,7 @@
 """Qualification must reject short, failed, stale or unclosed runs."""
 
 import importlib.util
-from contextlib import redirect_stdout
+from contextlib import ExitStack, redirect_stdout
 from io import StringIO
 import json
 import os
@@ -120,18 +120,20 @@ class CaseSupervision(unittest.TestCase):
                 closed=True, processes=[dict(pid=pid) for pid in (123, 124, 125)]))
         with patch.object(qualification, 'load_live', return_value=live), \
                 patch.object(qualification, 'invoke_case', side_effect=invoke), \
+                patch.object(signal, 'SIGKILL', object(), create=True) as kill, \
                 patch.object(subprocess, 'Popen', side_effect=spawn):
             self.exercise_forced_timeout()
         for replacement in replacements:
             replacement.signal.assert_not_called()
         self.assertEqual(set(owned), {123, 124, 125})
         for handle in owned.values():
-            handle.signal.assert_called_once_with(signal.SIGKILL)
+            handle.signal.assert_called_once_with(kill)
             handle.close.assert_called_once()
 
     @unittest.skipUnless(os.name == "posix", "Unix wait events")
     def test_only_terminal_wait_events_are_exits(self):
         live = qualification.load_live()
+        live.require_waitid()
         process = SimpleNamespace(pid=42, returncode=None)
         for code, expected in [
             (None, False),
@@ -152,6 +154,7 @@ class CaseSupervision(unittest.TestCase):
     @unittest.skipUnless(os.name == "posix", "native Unix termination witness")
     def test_normal_teardown_witnesses_the_signal_to_a_live_stopped_root(self):
         live = qualification.load_live()
+        live.require_waitid()
         with tempfile.TemporaryDirectory() as scratch:
             root = Path(scratch)
             ready = root / "ready"
@@ -187,7 +190,7 @@ class CaseSupervision(unittest.TestCase):
                     self.assertLess(time.monotonic(), deadline)
                     time.sleep(0.01)
                 self.assertFalse(live.process_exited_without_reaping(target))
-                receipt = live.terminate_owned_process_group(target, grace_s=0.05)
+                receipt = live.terminate_owned_process_group(target, grace_s=0)
                 self.assertEqual(receipt["pid"], target.pid)
                 self.assertIn(
                     {"signal": -target.returncode, "root_alive": True},
@@ -204,6 +207,7 @@ class CaseSupervision(unittest.TestCase):
     @unittest.skipUnless(os.name == "posix", "native Unix termination witness")
     def test_already_exited_root_has_no_live_signal_witness(self):
         live = qualification.load_live()
+        live.require_waitid()
         target = subprocess.Popen(
             [sys.executable, "-c", "raise SystemExit(7)"], start_new_session=True
         )
@@ -547,16 +551,17 @@ def run_program_keys(binary, out):
             "from pathlib import Path;import sys;assert Path(sys.argv[1]).read_text() == 'fixture'",
             str(artifact)], cwd=foreign, check=True, capture_output=True)
 """
-        with tempfile.TemporaryDirectory() as scratch:
-            root = Path(scratch)
+        with tempfile.TemporaryDirectory() as scratch, ExitStack() as stack:
+            root = Path(scratch).resolve()
             out = root / "case"
             out.mkdir()
             helper = root / "helper.py"
             helper.write_text(source, encoding="utf-8")
-            relative = Path(os.path.relpath(out, Path.cwd()))
+            stack.callback(os.chdir, Path.cwd())
+            os.chdir(root)
             with patch.object(qualification, "HELPER", helper):
                 self.assertEqual(
-                    qualification.run_case("program-keys", Path("binary"), relative),
+                    qualification.run_case("program-keys", Path("binary"), Path("case")),
                     0,
                 )
             receipt = json.loads((out / "case.json").read_text(encoding="utf-8"))
@@ -849,20 +854,25 @@ class CampaignAdmission(unittest.TestCase):
 
 
 class LiveSessionPreconditions(unittest.TestCase):
-    def test_a_python_without_waitid_refuses_before_launching_kettle(self):
+    def test_a_python_without_waitid_refuses_before_starting_any_fixture(self):
         live = qualification.load_live()
-        saved = getattr(live.os, "waitid", None)
-        if saved is not None:
-            del live.os.waitid
-        try:
-            with patch.object(live.platform, "system", return_value="Darwin"), patch.object(
-                live.subprocess, "run"
-            ) as run:
-                reason = live.live_session_failure_reason()
-        finally:
-            if saved is not None:
-                live.os.waitid = saved
-        self.assertIn("has no os.waitid", reason)
+        with (
+            patch.object(live, "os", SimpleNamespace(name="posix", environ={})),
+            patch.object(live, "isolate_ctl_registry", side_effect=AssertionError),
+            patch.object(live, "live_helper_selftest") as fixtures,
+            patch.object(live.subprocess, "run") as run,
+        ):
+            for case in ("self-test", "session-check"):
+                with (
+                    self.subTest(case=case),
+                    patch.object(sys, "argv", ["smoke", case]),
+                    self.assertRaisesRegex(SystemExit, "has no os.waitid"),
+                ):
+                    live.main()
+            with self.assertRaisesRegex(SystemExit, "has no os.waitid"):
+                with live.LiveKettle("unused", Path("unused"), Path("unused")):
+                    self.fail("started a fixture without waitid")
+        fixtures.assert_not_called()
         run.assert_not_called()
 
 

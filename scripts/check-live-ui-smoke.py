@@ -225,7 +225,7 @@ def remaining_before(deadline: float, action: str, *, cap: float) -> float:
 
 
 def terminate_owned_process_group(
-    process: subprocess.Popen, *, grace_s: float = 0.5
+    process: subprocess.Popen, *, grace_s: float
 ) -> Dict[str, object]:
     """Terminate one Unix process group created by this helper.
 
@@ -261,7 +261,8 @@ def terminate_owned_process_group(
             pass
         else:
             sent.append({"signal": int(signal.SIGTERM), "root_alive": alive})
-        time.sleep(grace_s)
+        if grace_s:
+            time.sleep(grace_s)
         alive = root_alive()
         try:
             os.killpg(group, signal.SIGKILL)
@@ -5626,7 +5627,8 @@ class LiveKettle:
         # Keep the original basename so Kettle's shell-integration selection
         # still recognizes zsh/bash/fish; only the path is a wrapper.
         wrapper = root / shell_name
-        sessions = root / "sessions"
+        # A space cannot occur in the wrapper basename above.
+        sessions = root / "pty sessions"
         wrapper.write_text(
             isolated_python_shebang()
             + """
@@ -6255,6 +6257,7 @@ while True:
         return probe.stdout if probe.returncode == 0 else None
 
     def __enter__(self) -> "LiveKettle":
+        require_waitid()
         isolate_ctl_registry()
         # Machine-local escape hatch. Each scenario writes a minimal config
         # without the developer's settings, such as a pinned
@@ -6399,7 +6402,10 @@ while True:
                 )
                 self._tracker_sessions.clear()
                 try:
-                    self._termination_receipt = terminate_owned_process_group(self.proc)
+                    # A frozen group cannot handle SIGTERM until resumed.
+                    self._termination_receipt = terminate_owned_process_group(
+                        self.proc, grace_s=0.5 if session_errors else 0
+                    )
                 except Exception as error:
                     session_errors.append(error)
             if session_errors:
@@ -10978,9 +10984,12 @@ def live_helper_selftest() -> None:
             globals()["terminate_owned_pty_session"] = (
                 lambda handle: terminated_race_sessions.append(handle.pid)
             )
-            globals()["terminate_owned_process_group"] = (
-                lambda _process: race_events.append("outer")
-            )
+
+            def terminate_race_group(_process: object, *, grace_s: float = 0.5) -> None:
+                assert grace_s == 0, "a stopped group cannot act on SIGTERM"
+                race_events.append("outer")
+
+            globals()["terminate_owned_process_group"] = terminate_race_group
             try:
                 race_probe._terminate_process()
             finally:
@@ -20543,6 +20552,15 @@ def macos_session_locked(ioreg_plist: bytes) -> Optional[bool]:
     return False if observed_unlocked else None
 
 
+def require_waitid() -> None:
+    # Reaping a child before group cleanup would release its PID for reuse.
+    if os.name != "nt" and not hasattr(os, "waitid"):
+        raise SystemExit(
+            f"live-ui smoke: Python {platform.python_version()} has no os.waitid. "
+            "On macOS, use Python 3.13 or newer."
+        )
+
+
 def live_session_failure_reason() -> Optional[str]:
     """Return why the live-UI smoke cannot run here, or None if it can.
 
@@ -20555,15 +20573,6 @@ def live_session_failure_reason() -> Optional[str]:
     system = platform.system()
     if system == "Windows":
         return None
-    if not hasattr(os, "waitid"):
-        # Watching a launched Kettle exit without reaping it needs os.waitid,
-        # which macOS Pythons before 3.13 lack. Without it the startup probe and
-        # the cleanup both fail and leave the launched Kettle running, so refuse
-        # before launching anything.
-        return (
-            f"Python {platform.python_version()} has no os.waitid, "
-            "which watching the launched Kettle needs (use Python 3.13 or newer)"
-        )
     if system == "Darwin":
         try:
             manager = subprocess.run(
@@ -20754,7 +20763,7 @@ def main() -> int:
     if args.case in clipboard_cases:
         require_isolated_clipboard(args.case, args.isolated_clipboard)
 
-
+    require_waitid()
     if args.case == "self-test":
         live_helper_selftest()
         print("live-ui helper self-test: OK")

@@ -5,7 +5,6 @@ import ast
 import contextlib
 import importlib.util
 import io
-import inspect
 import json
 import os
 import re
@@ -15,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
@@ -1058,36 +1058,39 @@ class ControlRegistryIsolationTests(unittest.TestCase):
 
     def test_the_live_harness_isolates_the_registry_before_it_launches(self):
         live = load('check-live-ui-smoke')
-        enter = inspect.getsource(live.LiveKettle.__enter__)
-        body = [line.strip() for line in enter.splitlines()[1:]
-                if line.strip() and not line.strip().startswith('#')]
-        self.assertEqual(body[0], 'isolate_ctl_registry()')
         name = live.CTL_OS_DIR_ENV
         self.assertEqual(name, 'KETTLE_TEST_OS_CTL_DIR')
-        prefix = 'kettle-smoke-os-ctl-'
-        with patch.dict(os.environ, {name: ''}), \
-             patch.object(live.atexit, 'register') as at_exit:
+        made = []
+
+        def register(remove, root, ignore_errors):
+            # Never remove a path taken from the environment.
+            self.assertIs(remove, shutil.rmtree)
+            self.assertTrue(root.is_absolute() and root.name.startswith('kettle-smoke-os-ctl-'))
+            self.addCleanup(shutil.rmtree, root)
+            self.assertIs(ignore_errors, True)
+            made.append(root)
+
+        with (
+            patch.dict(os.environ, {name: '', 'KETTLE_SMOKE_EXTRA_CONFIG': '', 'SHELL': '/bin/sessions'}),
+            patch.object(live, 'atexit', SimpleNamespace(register=register)),
+            patch.object(live, 'subprocess', SimpleNamespace(**vars(subprocess))),
+            patch.object(live.subprocess, 'Popen', side_effect=FileNotFoundError) as launch,
+            patch.object(live.os, 'waitid', create=True),
+        ):
+            app = live.LiveKettle('unused', Mock(), Mock(), extra_env={'TERM': 'xterm'})
+            with self.assertRaises(FileNotFoundError):
+                app.__enter__()
+            self.assertEqual(len(made), 1)
+            root = made[0]
+            self.assertEqual(os.environ[name], str(root / 'ctl'))
+            launch.assert_called_once()
+            self.assertEqual(launch.call_args.kwargs['env'][name], os.environ[name])
+            self.assertTrue(root.is_dir())
+            if os.name != 'nt':
+                self.assertEqual(root.stat().st_mode & 0o777, 0o700)
             live.isolate_ctl_registry()
-            # Clean up only a directory the harness made and named, never one
-            # derived from the variable: a broken harness could name the
-            # working directory.
-            made = [Path(call.args[1]) for call in at_exit.call_args_list
-                    if call.args[:1] == (shutil.rmtree,)]
-            made = [path for path in made
-                    if path.is_absolute() and path.name.startswith(prefix)]
-            try:
-                self.assertEqual(len(made), 1, at_exit.call_args_list)
-                at_exit.assert_called_once_with(shutil.rmtree, made[0], True)
-                self.assertEqual(os.environ[name], str(made[0] / 'ctl'))
-                self.assertTrue(made[0].is_dir())
-                if os.name != 'nt':
-                    self.assertEqual(made[0].stat().st_mode & 0o777, 0o700)
-                live.isolate_ctl_registry()
-                self.assertEqual(os.environ[name], str(made[0] / 'ctl'),
-                                 'a second call moved it')
-            finally:
-                for path in made:
-                    shutil.rmtree(path, ignore_errors=True)
+            self.assertEqual(os.environ[name], str(root / 'ctl'), 'a second call moved it')
+            self.assertEqual(made, [root])
         with patch.dict(os.environ, {name: 'none'}):
             live.isolate_ctl_registry()
             self.assertEqual(os.environ[name], 'none', 'a value already set must win')

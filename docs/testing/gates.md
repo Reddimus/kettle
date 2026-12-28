@@ -29,7 +29,11 @@ Part of the [Testing overview](../TESTING.md). What each `just` gate runs, the f
   Run after diagram changes; needs Python, npx, and Chrome/Chromium on Unix.
   Missing rendering tools skip locally unless required mode is enabled.
 
-The strict gate uses Python 3.11 or newer for `tomllib`. It also requires
+On macOS, all three gates need Python 3.13 or newer. Even the headless live
+UI tests use `os.waitid` to observe child exits without reaping them. On other
+platforms, the strict gate needs Python 3.11 or newer for `tomllib`.
+
+The strict gate also requires
 `cargo-deny`, `cargo-audit`, `cargo-shear`, `zizmor`,
 `lychee`, `shellcheck`, `ruff`, and `typos`. Missing tools fail their commands. The audit recipe fetches the advisory database
 into `target/advisory-db`. Supply-chain scans can need network access.
