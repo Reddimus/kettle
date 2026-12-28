@@ -66,21 +66,6 @@ pub(crate) fn fair_placement_quotas(counts: &[usize], limit: usize) -> Vec<usize
     quotas
 }
 
-pub(crate) fn placement_is_visible(
-    snap: &PaneSnapshot,
-    placement: &kettle_core::Placement,
-) -> bool {
-    let row = i128::from(placement.abs_line) - i128::from(snapshot_viewport_top(snap));
-    let start = row as f64 + placement.y_offset_cells;
-    let height = placement.display_rows;
-    snap.screen_lines != 0
-        && start.is_finite()
-        && height.is_finite()
-        && height > 0.0
-        && start < snap.screen_lines as f64
-        && 0.0 < start + height
-}
-
 pub(crate) fn placement_intersects_clip(
     snap: &PaneSnapshot,
     placement: &kettle_core::Placement,
@@ -95,7 +80,8 @@ pub(crate) fn placement_intersects_clip(
         return false;
     };
     let (rect, clip) = inline_placement_geometry(origin, row, cell, placement, clip);
-    placement_is_visible(snap, placement)
+    // Only the snapped pixel rectangle knows whether the last texel is visible.
+    snap.screen_lines != 0
         && [rect.0, rect.1, rect.2, rect.3]
             .into_iter()
             .all(f32::is_finite)

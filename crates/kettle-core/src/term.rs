@@ -1857,18 +1857,29 @@ fn kitty_cursor_movement(
         .then_some((cell_cols.min(max), cell_rows.saturating_sub(1).min(max)))
 }
 
+fn resolve_placement(
+    image: &crate::ImageData,
+    request: PlacementGeometry,
+    geometry: PtyGeometry,
+    column: usize,
+) -> Option<ResolvedPlacement> {
+    match request {
+        PlacementGeometry::Kitty(params) => resolve_kitty_placement(image, params, geometry),
+        PlacementGeometry::Iterm(size) => resolve_iterm_placement(image, size, geometry, column),
+        PlacementGeometry::Natural => Some(resolve_natural_placement(image, geometry)),
+    }
+}
+
 fn recompute_image_placements(placements: &mut Vec<Placement>, geometry: PtyGeometry) {
     placements.retain_mut(|placement| {
-        let resolved = if let Some(params) = placement.kitty_params {
-            let Some(resolved) = resolve_kitty_placement(&placement.img, params, geometry) else {
-                return false;
-            };
-            resolved
-        } else if placement.natural_size {
-            resolve_natural_placement(&placement.img, geometry)
-        } else {
+        let Some(request) = placement.resize_geometry else {
             return true;
         };
+        let Some(resolved) = resolve_placement(&placement.img, request, geometry, placement.col)
+        else {
+            return false;
+        };
+        placement.natural_size = resolved.natural_size;
         placement.cell_cols = resolved.cell_cols;
         placement.x_offset_cells = resolved.x_offset_cells;
         placement.display_cols = resolved.display_cols;
@@ -2140,7 +2151,8 @@ fn scroll_regular_placements(images: &Images, scroll: GraphicsScroll) -> bool {
         if in_columns
             && scrolls_into_history
             && (end <= region_bottom
-                || (bottom == screen_lines && placement.kitty_params.is_some()))
+                || (bottom == screen_lines
+                    && matches!(placement.resize_geometry, Some(PlacementGeometry::Kitty(_)))))
         {
             return true;
         }
@@ -9048,7 +9060,7 @@ impl Terminal {
                 id: Some(*cimg),
                 placement_id: *placement_id,
                 natural_size: resolved.natural_size,
-                kitty_params: Some(e.params),
+                resize_geometry: Some(PlacementGeometry::Kitty(e.params)),
                 z: e.z,
             });
         }
@@ -10633,7 +10645,7 @@ fn placeholder_tile_placement(
         id: Some(resolved.image_id),
         placement_id: virtual_image.placement_id,
         natural_size: false,
-        kitty_params: None,
+        resize_geometry: None,
         z: virtual_image.z,
     })
 }
@@ -10805,7 +10817,7 @@ fn apply_kitty_delete(
                     id: Some(id),
                     placement_id,
                     natural_size: resolved.natural_size,
-                    kitty_params: Some(entry.params),
+                    resize_geometry: Some(PlacementGeometry::Kitty(entry.params)),
                     z: entry.z,
                 },
             ))
@@ -11460,22 +11472,12 @@ fn place_image(
         completion: _,
     } = placed;
     let mut cursor = term.grid().cursor.point;
-    let (resolved, params) = match request {
-        PlacementGeometry::Kitty(params) => (
-            resolve_kitty_placement(&data, params, geometry)
-                .ok_or(GraphicsAdmissionError::InvalidGeometry)?,
-            Some(params),
-        ),
-        PlacementGeometry::Iterm(size) => (
-            resolve_iterm_placement(&data, size, geometry, cursor.column.0)
-                .ok_or(GraphicsAdmissionError::InvalidGeometry)?,
-            None,
-        ),
-        PlacementGeometry::Natural => (resolve_natural_placement(&data, geometry), None),
-    };
+    let resolved = resolve_placement(&data, request, geometry, cursor.column.0)
+        .ok_or(GraphicsAdmissionError::InvalidGeometry)?;
     let cell_cols = resolved.cell_cols;
     let cell_rows = resolved.cell_rows;
-    if let Some((right, down)) = params.and_then(|p| kitty_cursor_movement(p, cell_cols, cell_rows))
+    if let PlacementGeometry::Kitty(params) = request
+        && let Some((right, down)) = kitty_cursor_movement(params, cell_cols, cell_rows)
     {
         if context.registries.images.is_poisoned() {
             return Err(GraphicsAdmissionError::Unavailable);
@@ -11568,7 +11570,10 @@ fn place_image(
             id,
             placement_id,
             natural_size: resolved.natural_size,
-            kitty_params: params,
+            // A fitted or explicitly sized iTerm2 box keeps its original cell extent.
+            resize_geometry: (resolved.natural_size
+                || matches!(request, PlacementGeometry::Kitty(_)))
+            .then_some(request),
             z,
         });
         let limit = kettle_vt::GraphicsLimits::default().placements;
@@ -11605,7 +11610,7 @@ fn place_image(
         id.map(|id| (id, placement_id)),
         PlacementForm::Physical,
     );
-    if params.is_none() {
+    if !matches!(request, PlacementGeometry::Kitty(_)) {
         // iTerm2 and Sixel reserve rows after placement.
         let nl = "\r\n".repeat(cell_rows.clamp(1, MAX_IMAGE_LINE_ADVANCE));
         advance_grid(processor, &mut term, context.hold, nl.as_bytes());

@@ -107,7 +107,7 @@ fn red_image() -> kettle_core::Placement {
         id: Some(7),
         placement_id: 0,
         natural_size: false,
-        kitty_params: None,
+        resize_geometry: None,
         z: 0,
     }
 }

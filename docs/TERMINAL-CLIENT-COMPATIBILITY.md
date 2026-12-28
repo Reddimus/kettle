@@ -155,10 +155,11 @@ image's aspect ratio. Two automatic axes use the original pixel size.
 With two explicit axes, the image fits inside the box at its top left.
 `preserveAspectRatio=0` stretches it to fill the box.
 
-Kettle resolves the box at placement time and scales it down to fit between
-the cursor and the right edge and within 256 rows. Text resumes in the first
-column on the row below the reserved box. The renderer draws fractional cells
-from the original image pixels. Invalid or zero dimensions discard the placement.
+Kettle scales the box down to fit between the cursor and the right edge and
+within 256 rows. Text resumes in the first column below the reserved box.
+When the cell size changes, an image placed at its original pixel size with
+two automatic axes fits those limits again. Other boxes keep their cell size.
+Invalid or zero dimensions discard the placement.
 [iTerm2 inline image protocol](https://iterm2.com/documentation-images.html)
 
 Direct Kitty graphics uploads accept Base64 with or without final padding.

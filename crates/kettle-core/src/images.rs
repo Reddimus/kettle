@@ -70,9 +70,8 @@ pub struct Placement<I = ImageData> {
     pub placement_id: u32,
     /// Paint source pixels one to one, even on a fractional cell grid.
     pub natural_size: bool,
-    /// Raw Kitty placement geometry. Retained so display/DPI changes can
-    /// recompute crop, offsets, and destination size from protocol intent.
-    pub kitty_params: Option<PlacementParams>,
+    /// Protocol request for placements that track changes to cell pixel size.
+    pub resize_geometry: Option<kettle_vt::PlacementGeometry>,
     /// z-index; images are drawn in ascending z order.
     pub z: i32,
 }
@@ -130,7 +129,7 @@ impl<I> Placement<I> {
             id: self.id,
             placement_id: self.placement_id,
             natural_size: self.natural_size,
-            kitty_params: self.kitty_params,
+            resize_geometry: self.resize_geometry,
             z: self.z,
         }
     }
@@ -661,7 +660,7 @@ mod tests {
                     id: None,
                     placement_id: 0,
                     natural_size: false,
-                    kitty_params: None,
+                    resize_geometry: None,
                     z: 0,
                 })
                 .collect(),
@@ -691,7 +690,7 @@ mod tests {
                 id: Some(1),
                 placement_id: 0,
                 natural_size: false,
-                kitty_params: None,
+                resize_geometry: None,
                 z: 0,
             },
             Placement {
@@ -709,7 +708,7 @@ mod tests {
                 id: Some(2),
                 placement_id: 0,
                 natural_size: false,
-                kitty_params: None,
+                resize_geometry: None,
                 z: 0,
             },
             Placement {
@@ -727,7 +726,7 @@ mod tests {
                 id: Some(3),
                 placement_id: 0,
                 natural_size: false,
-                kitty_params: None,
+                resize_geometry: None,
                 z: 0,
             },
         ]));

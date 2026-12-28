@@ -1078,7 +1078,7 @@ fn a_builtin_block_cursor_preserves_inline_images_and_pane_outlines() {
         id: None,
         placement_id: 0,
         natural_size: false,
-        kitty_params: None,
+        resize_geometry: None,
         z: 0,
     }];
     for outline in [false, true] {

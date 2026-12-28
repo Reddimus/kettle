@@ -1,4 +1,3 @@
-use super::geometry::placement_is_visible;
 use super::{
     PaneSnapshot, fair_placement_quotas, inline_image_clip, inline_placement_geometry,
     pane_backdrop_rect, pane_grid_origin, placement_viewport_row,
@@ -23,7 +22,7 @@ fn placement_at(abs_line: u64) -> Placement {
         id: Some(1),
         placement_id: 0,
         natural_size: false,
-        kitty_params: None,
+        resize_geometry: None,
         z: 0,
     }
 }
@@ -92,6 +91,31 @@ fn natural_size_keeps_source_pixels_on_a_fractional_grid() {
     placement.display_cols = 29.0;
     placement.display_rows = 8.0;
     assert_eq!(rect(&placement), (12.0, 12.0, 29.0 * 8.4, 140.0));
+}
+
+#[test]
+fn a_snapped_pixel_can_reach_the_viewport_beyond_the_reserved_rows() {
+    let snap = PaneSnapshot {
+        history_size: 10,
+        screen_lines: 5,
+        ..PaneSnapshot::default()
+    };
+    let mut p = placement_at(0);
+    p.natural_size = true;
+    p.img = ImageData::new(1, 106, vec![0; 106 * 4]).unwrap();
+    p.cell_rows = 10;
+    p.display_rows = 10.0;
+    let intersects = |cell_height| {
+        super::geometry::placement_intersects_clip(
+            &snap,
+            &p,
+            (0.0, 0.0),
+            (10.0, cell_height),
+            Some([0.0, 0.0, 100.0, 50.0]),
+        )
+    };
+    assert!(intersects(10.51));
+    assert!(!intersects(10.59));
 }
 
 #[test]
@@ -171,13 +195,23 @@ fn kitty_offsets_and_fractional_extent_reach_the_gpu_destination() {
         id: Some(1),
         placement_id: 2,
         natural_size: false,
-        kitty_params: None,
+        resize_geometry: None,
         z: 0,
     };
     assert_eq!(
         inline_placement_geometry((100.0, 200.0), 2, (10.0, 20.0), &placement, CLIP).0,
         (132.5, 250.0, 27.5, 30.0)
     );
+}
+
+fn placement_is_visible(snap: &PaneSnapshot, p: &Placement) -> bool {
+    super::geometry::placement_intersects_clip(
+        snap,
+        p,
+        (0.0, 0.0),
+        (10.0, 20.0),
+        Some([0.0, 0.0, 100.0, snap.screen_lines as f32 * 20.0]),
+    )
 }
 
 #[test]
@@ -217,6 +251,7 @@ fn empty_viewport_never_admits_an_image_placement() {
     };
     let mut spanning = placement_at(100);
     spanning.cell_rows = 10;
+    spanning.display_rows = 10.0;
     assert!(!placement_is_visible(&snap, &spanning));
 }
 

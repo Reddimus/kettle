@@ -50,7 +50,7 @@ use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line, Point};
 use alacritty_terminal::term::Config as TermConfig;
 use alacritty_terminal::vte::ansi::Processor;
-use kettle_vt::{Chunk, Extractor, PlacementParams};
+use kettle_vt::{Chunk, Extractor, PlacementGeometry, PlacementParams};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -74,7 +74,7 @@ fn placement(id: u32) -> Placement {
         id: Some(id),
         placement_id: 1,
         natural_size: true,
-        kitty_params: Some(PlacementParams::default()),
+        resize_geometry: Some(PlacementGeometry::Kitty(PlacementParams::default())),
         z: 0,
     }
 }
@@ -327,7 +327,9 @@ fn ordinary_graphics_rejected_crop_preserves_an_existing_physical_placement() {
         assert_eq!(images.len(), 1);
         let previous = &images[0];
         assert_eq!((previous.id, previous.placement_id), (Some(392), 18));
-        let params = previous.kitty_params.expect("original geometry");
+        let Some(PlacementGeometry::Kitty(params)) = previous.resize_geometry else {
+            panic!("lost original Kitty geometry")
+        };
         assert_eq!((params.source_x, params.columns, params.rows), (0, 2, 1));
     }
 }
@@ -750,15 +752,33 @@ fn one_axis_kitty_placements_advance_only_past_real_cell_edges() {
     }
 }
 
+const AUTO_ITERM_691X50: &str = "\x1b]1337;File=inline=1:iVBORw0KGgoAAAANSUhEUgAAArMAAAAyAQAAAABn727iAAAAG0lEQVR4nO3BMQEAAADCoPVP7WsIoAAAAAB4AxEwAAF4bzj0AAAAAElFTkSuQmCC\x07";
+
+#[test]
+fn auto_iterm_fits_again_when_cells_shrink_and_recovers_its_pixel_size() {
+    let mut pane = SyncGraphicsHarness::sized(96, 6, TermConfig::default(), true);
+    pane.geometry.lock().unwrap().geometry = PtyGeometry::new(96, 6, 960, 144);
+    pane.feed(format!("\x1b[21G{AUTO_ITERM_691X50}").as_bytes());
+    let mut images = pane.images.lock().unwrap();
+    for (width, height, natural, cols, rows) in [
+        (480, 144, false, 76, 2),
+        (960, 1, false, 59, 256),
+        (960, 144, true, 70, 3),
+    ] {
+        recompute_image_placements(&mut images, PtyGeometry::new(96, 6, width, height));
+        let p = &images[0];
+        assert_eq!(
+            (p.natural_size, p.cell_cols, p.cell_rows),
+            (natural, cols, rows)
+        );
+    }
+}
+
 #[test]
 fn a_natural_image_cropped_to_the_margin_still_scrolls_after_a_pixel_resize() {
     // Both rasters exactly fill the 691px line. The bottom margin cuts
     // 50px to two 24px rows, which must fit three 16px rows after resize.
-    let results = [
-        "\x1bPq\"1;1;691;50~\x1b\\",
-        "\x1b]1337;File=inline=1:iVBORw0KGgoAAAANSUhEUgAAArMAAAAyAQAAAABn727iAAAAG0lEQVR4nO3BMQEAAADCoPVP7WsIoAAAAAB4AxEwAAF4bzj0AAAAAElFTkSuQmCC\x07",
-    ]
-    .map(|raster| {
+    let results = ["\x1bPq\"1;1;691;50~\x1b\\", AUTO_ITERM_691X50].map(|raster| {
         let mut pane = SyncGraphicsHarness::sized(96, 6, TermConfig::default(), true);
         pane.geometry.lock().unwrap().geometry = PtyGeometry::new(96, 6, 691, 144);
         pane.feed(format!("\x1b[2;1H{raster}\x1b[2;4r\x1b[T").as_bytes());
@@ -2268,8 +2288,8 @@ fn partial_scroll_up_moves_wholly_contained_images_and_crops_at_top_margin() {
     let crop = clipped.source_crop.expect("top crop");
     assert_eq!(crop.normalized(), Some((0.5, 0.5)));
     assert_eq!(
-        clipped.kitty_params,
-        Some(PlacementParams::default()),
+        clipped.resize_geometry,
+        Some(PlacementGeometry::Kitty(PlacementParams::default())),
         "partial scrolling must retain Kitty intent for a later DPI recompute"
     );
     assert_eq!(find(2).abs_line, 100, "image above the page stays fixed");
