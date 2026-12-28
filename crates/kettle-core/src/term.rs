@@ -1605,11 +1605,11 @@ struct VersionedPtyGeometry {
 }
 
 // Reserve whole cells for text flow, but paint only the raster's fractional extent.
-fn image_cells_for_pixels(pixels: u32, cells: usize, total_pixels: u16) -> (usize, f32) {
+fn image_cells_for_pixels(pixels: u32, cells: usize, total_pixels: u16) -> (usize, f64) {
     let numerator = u64::from(pixels).saturating_mul(cells as u64);
     let denominator = u64::from(total_pixels.max(1));
     let occupied = usize::try_from(numerator.div_ceil(denominator)).unwrap_or(usize::MAX);
-    (occupied, (numerator as f64 / denominator as f64) as f32)
+    (occupied, numerator as f64 / denominator as f64)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1639,8 +1639,8 @@ fn resolve_natural_placement(image: &crate::ImageData, geometry: PtyGeometry) ->
         cell_rows,
         x_offset_cells: 0.0,
         y_offset_cells: 0.0,
-        display_cols: f64::from(display_cols),
-        display_rows: f64::from(display_rows),
+        display_cols,
+        display_rows,
     }
 }
 
@@ -1658,6 +1658,14 @@ fn resolve_iterm_placement(
         || geometry.pixel_height == 0
     {
         return None;
+    }
+    let available_cols = geometry.columns.saturating_sub(column).max(1);
+    if size.width == Dimension::Auto && size.height == Dimension::Auto {
+        // Compare whole-cell reservations before a rounded ratio can shrink an exact fit.
+        let natural = resolve_natural_placement(image, geometry);
+        if natural.cell_cols <= available_cols && natural.cell_rows <= MAX_IMAGE_LINE_ADVANCE {
+            return Some(natural);
+        }
     }
     let cells_per_x = geometry.columns as f64 / f64::from(geometry.pixel_width);
     let cells_per_y = geometry.rows as f64 / f64::from(geometry.pixel_height);
@@ -1681,7 +1689,7 @@ fn resolve_iterm_placement(
 
     // Fit the box on this line and within the row reservation before deriving
     // the painted rectangle. Only the original image owns pixel storage.
-    let available_cols = geometry.columns.saturating_sub(column).max(1) as f64;
+    let available_cols = available_cols as f64;
     let scale = 1.0_f64
         .min(available_cols / cols)
         .min(MAX_IMAGE_LINE_ADVANCE as f64 / rows);
@@ -1697,9 +1705,7 @@ fn resolve_iterm_placement(
     // Round to the renderer's cell precision before counting lines. A ratio
     // such as 100px * 12/30 can otherwise land just above a whole-cell edge.
     Some(ResolvedPlacement {
-        natural_size: scale == 1.0
-            && size.width == Dimension::Auto
-            && size.height == Dimension::Auto,
+        natural_size: false,
         source_rect: None,
         cell_cols: (cols as f32).ceil() as usize,
         cell_rows: (rows as f32).ceil() as usize,

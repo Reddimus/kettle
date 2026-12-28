@@ -751,6 +751,29 @@ fn one_axis_kitty_placements_advance_only_past_real_cell_edges() {
 }
 
 #[test]
+fn a_natural_image_cropped_to_the_margin_still_scrolls_after_a_pixel_resize() {
+    // Both rasters exactly fill the 691px line. The bottom margin cuts
+    // 50px to two 24px rows, which must fit three 16px rows after resize.
+    let results = [
+        "\x1bPq\"1;1;691;50~\x1b\\",
+        "\x1b]1337;File=inline=1:iVBORw0KGgoAAAANSUhEUgAAArMAAAAyAQAAAABn727iAAAAG0lEQVR4nO3BMQEAAADCoPVP7WsIoAAAAAB4AxEwAAF4bzj0AAAAAElFTkSuQmCC\x07",
+    ]
+    .map(|raster| {
+        let mut pane = SyncGraphicsHarness::sized(96, 6, TermConfig::default(), true);
+        pane.geometry.lock().unwrap().geometry = PtyGeometry::new(96, 6, 691, 144);
+        pane.feed(format!("\x1b[2;1H{raster}\x1b[2;4r\x1b[T").as_bytes());
+        let resized = PtyGeometry::new(96, 6, 691, 96);
+        commit_local_geometry(&pane.term, &pane.geometry, resized, None);
+        recompute_image_placements(&mut pane.images.lock().unwrap(), resized);
+        pane.feed(b"\x1b[2;5r\x1b[S");
+        let images = pane.images.lock().unwrap();
+        let placed = &images[0];
+        (placed.natural_size, placed.cell_rows, placed.abs_line)
+    });
+    assert_eq!(results, [(true, 3, 1); 2]);
+}
+
+#[test]
 fn cropped_kitty_image_still_scrolls_after_a_pixel_resize() {
     for (cut, scroll, offset) in [("2T", "S", 0), ("2S", "T", 3), ("S\x1b[S", "T", 8)] {
         let mut harness = SyncGraphicsHarness::new();
