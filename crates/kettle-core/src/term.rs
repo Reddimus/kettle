@@ -4129,7 +4129,7 @@ pub struct Terminal {
     /// the next identical UI resize still retries instead of being suppressed
     /// by the already-updated terminal grid.
     applied_pty_geometry: PtyGeometry,
-    image_grid: (f32, f32),
+    image_grid: Option<(f32, f32)>,
     /// What the last resize pushed off the primary screen into its history;
     /// see [`Terminal::history_rows_pushed_by_last_resize`].
     history_pushed_by_last_resize: Option<usize>,
@@ -4404,6 +4404,28 @@ mod local_output_tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         false
+    }
+
+    #[test]
+    fn the_first_layout_keeps_pixels_printed_before_the_window_opened() {
+        let script =
+            r#"printf '\033[?1049h\033Pq"1;1;1;1600~\033\\\033[23S\033[HREADY'; read done"#;
+        let (mut terminal, events) =
+            spawn_terminal(&["/bin/sh".into(), "-c".into(), script.into()]).expect("test PTY");
+        assert!(wait_for(&terminal, &events, |_, text| text.contains("READY")));
+        // 24 rows of 15.98px report 384px. After 100 rows, two pixels remain.
+        for height in [15.98, 10.0] {
+            let grid = PtyGeometry::new(80, 24, 640, (24.0_f32 * height).round() as u16);
+            terminal
+                .try_resize_grid(grid, usize::MAX, 60.0, height)
+                .unwrap();
+            let images = terminal.placements();
+            assert_eq!(images.len(), 1);
+            let tail = &images[0];
+            let y = 60.0 - (100 - tail.abs_line) as f32 * height;
+            let (top, span) = tail.natural_pixel_rows(y);
+            assert_eq!(top + span, 62.0);
+        }
     }
 
     #[test]
@@ -7836,7 +7858,7 @@ impl Terminal {
             output_start_seen: output_start_seen_for_struct,
             geometry: shared_geometry,
             applied_pty_geometry: geometry,
-            image_grid: (0.0, geometry.row_height()),
+            image_grid: None,
             history_pushed_by_last_resize: Some(0),
             excluded_output_end: None,
             output_wake,
@@ -9344,8 +9366,18 @@ impl Terminal {
             .geometry;
         let grid_changed = (current.columns, current.rows) != (desired.columns, desired.rows);
         let columns_reflowed = current.columns != desired.columns;
-        let old_grid = std::mem::replace(&mut self.image_grid, (grid_top, cell_height));
-        let local_changed = current != desired || old_grid != self.image_grid;
+        let grid = (grid_top, cell_height);
+        // A child can print before the first layout. Use the measured row
+        // height if it matches the startup PTY after rounding.
+        let old_grid = self.image_grid.replace(grid).unwrap_or_else(|| {
+            let pixels = (f64::from(cell_height) * current.rows as f64).round() as u16;
+            if pixels == current.pixel_height {
+                grid
+            } else {
+                (0.0, current.row_height())
+            }
+        });
+        let local_changed = current != desired || old_grid != grid;
         let resize_native = native_resize_required(self.applied_pty_geometry, desired);
         if !local_changed && !resize_native {
             self.record_startup_resize(desired, false, &Ok(()));
