@@ -28,7 +28,11 @@ backtraces. These workflow overrides apply to the dev and test profiles.
 | `aarch64-linux` | Ubuntu latest | ARM64 GNU cross-build; nonblocking early warning |
 
 The `build` matrix runs formatting, locked workspace build, warnings-denied
-Clippy, and tests. For build bottlenecks, open `cargo-timing.html` from the
+Clippy, and tests. The stable workspace build and tests [disable optimization
+for the renderer and UI](../../.github/ci-build.toml) to shorten compilation.
+Release builds and local Cargo defaults stay unchanged.
+
+For build bottlenecks, open `cargo-timing.html` from the
 host's `cargo-timings` artifact within seven days. It shows crate build times
 and parallelism. The matrix checks the media stub separately. Fault tests reuse
 workspace dependencies and run every media worker test target. Clippy checks
@@ -47,9 +51,10 @@ release build. All mandatory PTY, JSON and MCP probes remain enabled.
 
 Linux adds these checks inside `build`:
 
-- Vendored parser tests and Clippy, plus live X11 clipboard tests under Xvfb.
-  The paste and OpenGL 3.3 glyph checks reuse workspace binaries and require
-  their named tests to pass.
+- Vendored parser tests and Clippy, plus live clipboard tests on private X
+  servers. CI requires Xvfb and xclip. The paste, OpenGL 3.3 glyph and
+  [X11 presentation](gates.md#renderer-backends) checks reuse workspace
+  binaries. Every named live test must run and pass.
 - Tracked-file audit, required Mermaid rendering, and generated icons.
 - Package templates, update-manifest, draft-asset, release-script, package/media
   installation, and online-installer fixtures.

@@ -126,11 +126,15 @@ for the backend and raster tests. Use `cpu_present::` for the Linux presenter te
   optimized build.
 - **Linux presenter** (`cpu_present::tests`, `cpu_present::proto_tests`) runs
   against an in-process Wayland compositor that needs libwayland-client at run
-  time and skips without it. The X11 tests need an X server named by
-  `KETTLE_TEST_X11_DISPLAY` with no compositing manager (for example
-  `Xvfb :91 -screen 0 640x480x24` and `KETTLE_TEST_X11_DISPLAY=:91`) and skip
-  when it is unset; the depth-32 test also needs the Composite extension. They
-  never read `DISPLAY`, so they cannot draw on a desktop session.
+  time and skips without it. The X11 tests skip when `KETTLE_TEST_X11_DISPLAY`
+  is unset. Run them on a private X server with Composite and no compositing
+  manager. CI uses `-noreset` so Xvfb stays ready between connections.
+
+  ```sh
+  xvfb-run -a -s '-screen 0 640x480x24 -noreset' \
+    sh -c 'exec env -u DISPLAY KETTLE_TEST_X11_DISPLAY="${DISPLAY:?}" "$@"' sh \
+    cargo test -p kettle-render --lib cpu_present::proto_tests::x11
+  ```
 
 On Linux, `gl_capture_renders_grid_and_tab_text` compares OpenGL and CPU
 screenshots, and CI also runs it under desktop GLSL 330. To repeat that check
@@ -148,7 +152,7 @@ On Linux the `--screenshot` integration tests (`bell_visual`, `menu_visual`,
 
 Use a non-root account. Root can bypass the permission checks under test.
 Use an init process for container runs so killed fixture children get reaped.
-Linux portal tests require `dbus-daemon`.
+Linux portal tests need `dbus-daemon` and an account entry for the test UID.
 
 Native PTY tests need permission to create Unix PTYs or Windows ConPTYs.
 Restricted sandboxes can skip those tests. ConPTY interprets child output and

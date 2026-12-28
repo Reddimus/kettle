@@ -204,7 +204,6 @@ struct Harness {
     thread: Option<std::thread::JoinHandle<zbus::Result<()>>>,
     fake: Arc<Fake>,
     wakes: Arc<AtomicUsize>,
-    _dir: tempfile::TempDir,
     record: Arc<MemoryStore>,
 }
 impl Harness {
@@ -220,10 +219,6 @@ impl Harness {
         peer: bool,
         gate: Option<Arc<dyn Fn(bool) + Send + Sync>>,
     ) -> Self {
-        let dir = tempfile::Builder::new()
-            .prefix("kettle-portal-test-")
-            .tempdir_in(".")
-            .unwrap();
         let record = Arc::new(MemoryStore::default());
         let (a, b) = zbus::connection::socket::Channel::pair();
         let guid = zbus::Guid::generate();
@@ -284,7 +279,6 @@ impl Harness {
             thread: Some(thread),
             fake,
             wakes,
-            _dir: dir,
             record,
         }
     }
@@ -575,10 +569,7 @@ fn portal_two_build_processes_share_one_owner_and_take_over_after_exit() {
             let _ = self.0.wait();
         }
     }
-    let dir = tempfile::Builder::new()
-        .prefix("kettle-portal-test-")
-        .tempdir_in(".")
-        .unwrap();
+    let dir = kettle_test_support::private_tempdir("kettle-portal-test-");
     let start = |build| {
         let mut child = ChildGuard(
             Command::new(std::env::current_exe().unwrap())
@@ -587,13 +578,10 @@ fn portal_two_build_processes_share_one_owner_and_take_over_after_exit() {
                     "quick_terminal::portal::linux::tests::portal_ownership_child",
                     "--ignored",
                     "--nocapture",
+                    // A single-threaded harness otherwise prefixes the first lock event.
+                    "--quiet",
                 ])
-                .env(
-                    "KETTLE_PORTAL_TEST_ROOT",
-                    dir.path()
-                        .strip_prefix(std::env::current_dir().unwrap())
-                        .unwrap_or(dir.path()),
-                )
+                .env("KETTLE_PORTAL_TEST_ROOT", dir.path())
                 .env("KETTLE_PORTAL_TEST_BUILD", build)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())

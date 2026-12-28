@@ -347,7 +347,6 @@ mod tests {
             "nothing beside it"
         );
 
-        std::thread::sleep(std::time::Duration::from_millis(5));
         std::fs::write(cellar.join("ffmpeg"), b"#!/bin/sh\n# replaced\n").unwrap();
         assert_eq!(tool.check().unwrap_err(), Refusal::Changed);
     }
@@ -374,6 +373,16 @@ mod tests {
         let bin = root.join("bin");
         std::fs::create_dir(&bin).unwrap();
         chmod(&bin, 0o755);
+        #[cfg(target_os = "macos")]
+        {
+            // macOS clears setgid outside our groups and trusts group writes by admin.
+            use rustix::process::{getegid, getgroups};
+            let group = std::iter::once(getegid())
+                .chain(getgroups().unwrap())
+                .find(|group| Some(group.as_raw()) != ROOT_EQUIVALENT_GROUP)
+                .expect("a non-admin group for the writable path test");
+            std::os::unix::fs::chown(&bin, None, Some(group.as_raw())).unwrap();
+        }
         let tool = bin.join("ffmpeg");
         executable(&tool);
         trust(&tool).unwrap();

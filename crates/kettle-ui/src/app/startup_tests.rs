@@ -1076,62 +1076,53 @@ fn remote_spool_watch_creates_its_private_parent_but_not_the_spool() {
 #[cfg(unix)]
 #[test]
 fn review_regression_relative_remote_watch_resolves_parent_symlinks() {
-    let root = tempfile::Builder::new()
-        .prefix("kettle-remote-alias-")
-        .tempdir_in(".")
-        .unwrap();
-    let real = root.path().join("real");
-    std::fs::create_dir(&real).unwrap();
-    let alias = root.path().join("alias");
-    std::os::unix::fs::symlink("real", &alias).unwrap();
-    let relative = std::path::Path::new(".")
-        .join(root.path().file_name().unwrap())
-        .join("alias/spool/remote.cmd");
-    let watched = super::remote_watch_path(&relative).unwrap();
-    let event_path = std::fs::canonicalize(real.join("spool"))
-        .unwrap()
-        .join("remote.cmd");
-    assert!(!event_path.exists());
-    let event = notify::Event::new(notify::EventKind::Modify(notify::event::ModifyKind::Any))
-        .add_path(event_path);
-    assert!(super::watcher_event_matches(&event, &watched));
+    kettle_test_support::run_alone_in_child(
+        "app::tests::review_regression_relative_remote_watch_resolves_parent_symlinks",
+        || {
+            let root = kettle_test_support::private_tempdir("kettle-remote-alias-");
+            std::env::set_current_dir(root.path()).unwrap();
+            kettle_test_support::create_private_dir_all("real".as_ref()).unwrap();
+            std::os::unix::fs::symlink("real", "alias").unwrap();
+            let watched = super::remote_watch_path("./alias/spool/remote.cmd".as_ref()).unwrap();
+            let event_path = std::fs::canonicalize("real/spool")
+                .unwrap()
+                .join("remote.cmd");
+            assert!(!event_path.exists());
+            let event =
+                notify::Event::new(notify::EventKind::Modify(notify::event::ModifyKind::Any))
+                    .add_path(event_path);
+            assert!(super::watcher_event_matches(&event, &watched));
+        },
+    );
 }
 
 #[cfg(target_os = "macos")]
 #[test]
 fn review_regression_remote_watch_matches_macos_tmp_alias() {
-    const CHILD: &str = "KETTLE_REMOTE_NATIVE_WATCH_CHILD";
-    if std::env::var_os(CHILD).is_none() {
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "app::tests::review_regression_remote_watch_matches_macos_tmp_alias",
-                "--nocapture",
-            ])
-            .current_dir("/")
-            .env(CHILD, "1")
-            .status()
-            .unwrap();
-        assert!(status.success());
-        return;
-    }
-    let root = tempfile::Builder::new()
-        .prefix("kettle-remote-native-")
-        .tempdir_in("/tmp")
-        .unwrap();
-    let relative = root
-        .path()
-        .strip_prefix("/")
-        .unwrap()
-        .join("spool/remote.cmd");
-    let watched = super::remote_watch_path(&relative).unwrap();
-    let spool = root.path().join("spool/remote.cmd");
-    std::fs::write(&spool, b"new-tab\n").unwrap();
-    let event_path = std::fs::canonicalize(spool).unwrap();
-    assert!(event_path.starts_with("/private/tmp"));
-    let event = notify::Event::new(notify::EventKind::Create(notify::event::CreateKind::File))
-        .add_path(event_path);
-    assert!(super::watcher_event_matches(&event, &watched));
+    kettle_test_support::run_alone_in_child(
+        "app::tests::review_regression_remote_watch_matches_macos_tmp_alias",
+        || {
+            std::env::set_current_dir("/").unwrap();
+            let root = tempfile::Builder::new()
+                .prefix("kettle-remote-native-")
+                .tempdir_in("/tmp")
+                .unwrap();
+            let relative = root
+                .path()
+                .strip_prefix("/")
+                .unwrap()
+                .join("spool/remote.cmd");
+            let watched = super::remote_watch_path(&relative).unwrap();
+            let spool = root.path().join("spool/remote.cmd");
+            std::fs::write(&spool, b"new-tab\n").unwrap();
+            let event_path = std::fs::canonicalize(spool).unwrap();
+            assert!(event_path.starts_with("/private/tmp"));
+            let event =
+                notify::Event::new(notify::EventKind::Create(notify::event::CreateKind::File))
+                    .add_path(event_path);
+            assert!(super::watcher_event_matches(&event, &watched));
+        },
+    );
 }
 
 #[test]
