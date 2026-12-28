@@ -11,8 +11,8 @@ condensed to user-visible changes; for the full original notes, run
 
 - Shift+click and Shift+Home or End extend a plain click's selection anchor
   again, including in scrollback.
-- Natural-size Sixel and iTerm2 images keep fine detail on fractional cell
-  grids.
+- Sixel and iTerm2 images scroll with the text when they extend below the
+  window. Natural-size images keep fine detail on fractional cell grids.
 - A UTF-8 character split across terminal reads no longer swallows a following
   letter, space or newline.
 - Undoing a numeric Settings edit now preserves values reloaded from disk.

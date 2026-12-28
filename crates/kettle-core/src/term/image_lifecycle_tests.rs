@@ -754,6 +754,8 @@ fn one_axis_kitty_placements_advance_only_past_real_cell_edges() {
 
 const AUTO_ITERM_691X50: &str = "\x1b]1337;File=inline=1:iVBORw0KGgoAAAANSUhEUgAAArMAAAAyAQAAAABn727iAAAAG0lEQVR4nO3BMQEAAADCoPVP7WsIoAAAAAB4AxEwAAF4bzj0AAAAAElFTkSuQmCC\x07";
 
+const SIXEL_691X50: &str = "\x1bPq\"1;1;691;50~\x1b\\";
+
 #[test]
 fn auto_iterm_fits_again_when_cells_shrink_and_recovers_its_pixel_size() {
     let mut pane = SyncGraphicsHarness::sized(96, 6, TermConfig::default(), true);
@@ -775,10 +777,37 @@ fn auto_iterm_fits_again_when_cells_shrink_and_recovers_its_pixel_size() {
 }
 
 #[test]
+fn a_fitted_iterm_box_on_the_last_row_scrolls_as_it_reserves_lines() {
+    let mut pane = SyncGraphicsHarness::sized(64, 6, TermConfig::default(), true);
+    pane.feed(format!("\x1b[6;1H{AUTO_ITERM_691X50}").as_bytes());
+    assert_eq!(pane.term.lock().unwrap().grid().history_size(), 5);
+    assert_eq!(pane.images.lock().unwrap()[0].abs_line, 5);
+}
+
+#[test]
+fn resized_images_crossing_the_bottom_follow_full_screen_history() {
+    for (raster, cols) in [
+        (SIXEL_691X50, 96),
+        (AUTO_ITERM_691X50, 96),
+        (AUTO_ITERM_691X50, 64),
+    ] {
+        let mut pane = SyncGraphicsHarness::sized(cols, 6, TermConfig::default(), true);
+        pane.geometry.lock().unwrap().geometry = PtyGeometry::new(cols, 6, 691, 144);
+        pane.feed(format!("\x1b[3;1H{raster}").as_bytes());
+        pane.resize(cols, 6, 0);
+        pane.feed(b"\x1b[1;5r\x1b[S");
+        assert_eq!(pane.images.lock().unwrap()[0].abs_line, 3);
+        pane.feed(b"\x1b[r\x1b[2S");
+        assert_eq!(pane.term.lock().unwrap().grid().history_size(), 3);
+        assert_eq!(pane.images.lock().unwrap()[0].abs_line, 3);
+    }
+}
+
+#[test]
 fn a_natural_image_cropped_to_the_margin_still_scrolls_after_a_pixel_resize() {
     // Both rasters exactly fill the 691px line. The bottom margin cuts
     // 50px to two 24px rows, which must fit three 16px rows after resize.
-    let results = ["\x1bPq\"1;1;691;50~\x1b\\", AUTO_ITERM_691X50].map(|raster| {
+    let results = [SIXEL_691X50, AUTO_ITERM_691X50].map(|raster| {
         let mut pane = SyncGraphicsHarness::sized(96, 6, TermConfig::default(), true);
         pane.geometry.lock().unwrap().geometry = PtyGeometry::new(96, 6, 691, 144);
         pane.feed(format!("\x1b[2;1H{raster}\x1b[2;4r\x1b[T").as_bytes());

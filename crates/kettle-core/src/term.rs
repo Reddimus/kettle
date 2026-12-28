@@ -2146,14 +2146,9 @@ fn scroll_regular_placements(images: &Images, scroll: GraphicsScroll) -> bool {
             placement.x_offset_cells,
             placement.display_cols,
         );
-        // History carries the anchor, even for a Kitty image extending below
-        // a full-screen scroll region. Fixed rows follow the new origin.
-        if in_columns
-            && scrolls_into_history
-            && (end <= region_bottom
-                || (bottom == screen_lines
-                    && matches!(placement.resize_geometry, Some(PlacementGeometry::Kitty(_)))))
-        {
+        // Only a partial region has fixed rows below it. An image may
+        // extend past the viewport while reserving space or after a resize.
+        if in_columns && scrolls_into_history && (bottom == screen_lines || end <= region_bottom) {
             return true;
         }
         if !in_columns || start < region_top || end > region_bottom {
