@@ -28,7 +28,11 @@ backtraces. These workflow overrides apply to the dev and test profiles.
 | `aarch64-linux` | Ubuntu latest | ARM64 GNU cross-build; nonblocking early warning |
 
 The `build` matrix runs formatting, locked workspace build, warnings-denied
-Clippy, and tests. For build bottlenecks, open `cargo-timing.html` from the
+Clippy, and tests. The stable workspace build and tests [disable optimization
+for the renderer and UI](../../.github/ci-build.toml) to shorten compilation.
+Release builds and local Cargo defaults stay unchanged.
+
+For build bottlenecks, open `cargo-timing.html` from the
 host's `cargo-timings` artifact within seven days. It shows crate build times
 and parallelism. The matrix checks the media stub separately. Fault tests reuse
 workspace dependencies and run every media worker test target. Clippy checks

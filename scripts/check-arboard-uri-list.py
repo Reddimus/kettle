@@ -5,6 +5,7 @@ The URI-list parser tests need no display. The live X11 tests run under
 `xvfb-run` when both it and xclip are installed.
 """
 
+import os
 import platform
 from pathlib import Path
 import shutil
@@ -37,8 +38,10 @@ def main():
             cwd=ROOT, check=True, timeout=600,
         )
         name = "default_paste_times_out_on_unterminated_x11_media"
+        # Match the stable workspace build so this replay reuses its test binary.
+        profile = ["--config", ".github/ci-build.toml"] if os.getenv("GITHUB_ACTIONS") == "true" else []
         result = subprocess.run(
-            [*x11, "--locked", "--workspace", "--test", "clipboard_transfer", name,
+            [*x11, "--locked", "--workspace", *profile, "--test", "clipboard_transfer", name,
              "--", "--exact", "--nocapture", "--color", "never"],
             cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=600,
         )
