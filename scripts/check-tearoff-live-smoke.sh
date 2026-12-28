@@ -47,12 +47,15 @@ cleanup() {
     xdotool mouseup 1 2>/dev/null || true
     button_down=0
   fi
-  if [ -n "$events_pid" ] && kill -0 "$events_pid" 2>/dev/null; then
-    kill "$events_pid" 2>/dev/null || true
+  if [ -n "$events_pid" ]; then
+    kill -KILL "$events_pid" 2>/dev/null || true
+    wait "$events_pid" 2>/dev/null || true
+    events_pid=""
   fi
-  if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+  if [ -n "$pid" ]; then
     kill "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
+    pid=""
   fi
 }
 trap cleanup EXIT
@@ -131,7 +134,8 @@ gesture_pass() {
     fi
     sleep 0.1
   done
-  ctl events >"$out/events-$label.ndjson" 2>/dev/null &
+  # Background the client directly so $! names the listener itself.
+  "$KETTLE" ctl --pid "$pid" events >"$out/events-$label.ndjson" 2>/dev/null &
   events_pid="$!"
 
   ctl perform_action --json '{"action":"new_tab"}' >/dev/null
@@ -275,11 +279,7 @@ print(int(r["x"] + r["width"] / 2))
     exit 1
   fi
 
-  kill "$events_pid" 2>/dev/null || true
-  events_pid=""
-  kill "$pid" 2>/dev/null || true
-  wait "$pid" 2>/dev/null || true
-  pid=""
+  cleanup
   echo "tearoff live smoke [$label]: pass"
 }
 

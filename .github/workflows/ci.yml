@@ -783,6 +783,27 @@ jobs:
           path: target/diagnostics/live-ui-steady-uploads
           if-no-files-found: warn
           retention-days: 7
+      - name: Live UI selection and paste (Linux, required)
+        if: runner.os == 'Linux'
+        timeout-minutes: 5
+        env:
+          LIBGL_ALWAYS_SOFTWARE: "1"
+        run: |
+          out=target/diagnostics/live-ui-selection-paste
+          env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a \
+            python3 scripts/qualify-live-ui.py case --scenario selection-autoscroll \
+            --kettle ./target/release/kettle --out "$out/selection-autoscroll"
+          env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a \
+            python3 scripts/qualify-live-ui.py case --scenario raw-paste --isolated-clipboard \
+            --kettle ./target/release/kettle --out "$out/raw-paste"
+      - name: Upload live UI selection and paste diagnostics
+        if: runner.os == 'Linux' && failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: live-ui-selection-paste-${{ github.run_id }}-${{ github.run_attempt }}
+          path: target/diagnostics/live-ui-selection-paste
+          if-no-files-found: warn
+          retention-days: 7
       - name: UI states (Linux)
         if: runner.os == 'Linux'
         # Every Kettle UI state (palette, Settings, Search, tabs, splits, theme

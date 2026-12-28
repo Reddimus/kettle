@@ -60,6 +60,7 @@ import argparse
 import base64
 import contextlib
 import datetime
+import functools
 import hashlib
 import importlib.util
 import json
@@ -3197,6 +3198,7 @@ def t_cdf(t: float, df: int) -> float:
     return 1.0 - tail if t >= 0 else tail
 
 
+@functools.lru_cache()
 def t_quantile(p: float, df: int) -> float:
     """The p-quantile of Student's t with `df` degrees of freedom, for p in
     (0.5, 1), by bisection on the CDF."""
