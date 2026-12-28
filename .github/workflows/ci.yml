@@ -84,12 +84,7 @@ jobs:
   build:
     name: build (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    # Per-job timeout. GitHub Actions defaults each job to 360 min, so a
-    # hung test or runaway loop would burn six hours before failing.
-    # macOS also runs native helper suites and builds both optimized binaries.
-    # A cold-cache run reached the final CLI smoke at the old 60-minute limit.
-    # Linux took 29.5-52.3 min (median 38.4), with two cancellations at 60 min.
-    # Windows takes about 28-29 min and keeps its 60-minute budget.
+    # Cold macOS runs also build native helpers and two optimized binaries.
     timeout-minutes: ${{ matrix.os == 'macos-latest' && 90 || matrix.os == 'windows-latest' && 60 || 75 }}
     strategy:
       fail-fast: false
@@ -115,6 +110,8 @@ jobs:
             libxcb1-dev mesa-vulkan-drivers libvulkan1 xvfb xauth fonts-dejavu-core fish xclip x11-utils xdotool libxtst6 dbus-daemon ffmpeg \
             weston fontconfig fonts-symbola libgl1-mesa-dri libegl-mesa0 python3-pil
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # Validate this host's recipe graph before expensive Rust builds. Run on
       # all matrix hosts: a common recipe cannot depend on a Unix-only recipe.
       - name: Install just
@@ -138,7 +135,14 @@ jobs:
         if: runner.os == 'Windows'
         run: just lru-scope dbus-scope
       - run: cargo fmt --all --check
-      - run: cargo build --locked --workspace --all-targets
+      - run: cargo build --locked --workspace --all-targets --timings
+      - name: Upload Cargo timings
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cargo-timings-${{ matrix.os }}-${{ github.run_attempt }}
+          path: target/cargo-timings/cargo-timing.html
+          if-no-files-found: error
+          retention-days: 7
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Core crate clippy without workspace feature unification
         if: runner.os == 'Linux'
@@ -154,7 +158,12 @@ jobs:
           MESA_GL_VERSION_OVERRIDE: "3.3"
           MESA_GLSL_VERSION_OVERRIDE: "330"
           KETTLE_REQUIRE_GPU: "1"
-        run: cargo test --locked -p kettle-render --lib capture::gl_capture_renders_grid_and_tab_text -- --exact --nocapture
+        shell: bash
+        run: |
+          # Reuse the workspace binaries. Cargo succeeds even when a filter matches no tests.
+          name=capture::gl_capture_renders_grid_and_tab_text
+          cargo test --locked --workspace --lib "$name" -- --exact --nocapture --color never | tee "$RUNNER_TEMP/gl-test.log"
+          grep -Fx "test $name ... ok" "$RUNNER_TEMP/gl-test.log"
       # The media protocol's stub worker is a feature-gated test fixture, so
       # the workspace commands above neither build nor exercise it. One
       # command per step: Windows runs steps in PowerShell, where a failing
@@ -353,12 +362,12 @@ jobs:
         env:
           RUSTDOCFLAGS: "-D warnings"
         run: cargo doc --locked --workspace --no-deps
-      - name: Build release binaries (Linux/macOS)
+      - name: Build release binaries and run CLI smoke (Linux/macOS)
         # Native smokes use the GUI release build; Linux installer fixtures
         # additionally require the independently built media worker.
         if: runner.os != 'Windows'
         run: |
-          cargo build --locked --release -p kettle
+          python3 scripts/check-cli-smoke.py --release
           cargo build --locked --profile media-worker -p kettle-media-worker
       - name: Pinned Codex image-paste client (Linux/macOS)
         if: runner.os != 'Windows'
@@ -548,9 +557,9 @@ jobs:
           path: ${{ runner.temp }}/kettle-job-control
           if-no-files-found: ignore
           retention-days: 7
-      - name: Build (Windows x86_64 MSVC)
+      - name: Build release binaries and run CLI smoke (Windows x86_64 MSVC)
         if: runner.os == 'Windows'
-        run: cargo build --locked --release -p kettle --bin kettle --bin kettle-console
+        run: python scripts/check-cli-smoke.py --release
       - name: Package (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -850,21 +859,6 @@ jobs:
           test "$size" -gt 10000 \
             || { echo "kettle-ci.png is too small ($size bytes)"; exit 1; }
           echo "screenshot OK ($size bytes)"
-      - name: CLI smoke (all OSes)
-        # This block deliberately uses one POSIX contract on every matrix leg.
-        # GitHub's Windows default is PowerShell, which cannot parse `if [ ... ]`;
-        # select the Git-for-Windows Bash that hosted runners provide.
-        shell: bash
-        run: |
-          # Run the shared cross-platform contract in an isolated scratch dir.
-          # It always performs a locked rebuild and requires the binary's exact
-          # 12-character Git/dirty identity, so a stale artifact cannot pass.
-          if [ "$RUNNER_OS" = "Windows" ]; then
-            python scripts/check-cli-smoke.py
-          else
-            python3 scripts/check-cli-smoke.py
-          fi
-
 
   # Verify the declared workspace MSRV (`rust-version = "1.95"` in
   # Cargo.toml) actually still builds. Without this job we
@@ -903,6 +897,7 @@ jobs:
             libxcb1-dev mesa-vulkan-drivers libvulkan1 xvfb xauth fonts-dejavu-core dbus-daemon
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           key: msrv-1.95
       - run: cargo build --locked --workspace --all-targets
       - run: cargo test --locked --workspace --no-fail-fast
@@ -936,6 +931,7 @@ jobs:
             libxcb1-dev mesa-vulkan-drivers libvulkan1 xvfb xauth fonts-dejavu-core dbus-daemon
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           key: nightly
       - run: cargo build --locked --workspace --all-targets
       - run: cargo test --locked --workspace --no-fail-fast
@@ -968,5 +964,6 @@ jobs:
         run: scripts/install-ci-linux-deps.sh gcc-aarch64-linux-gnu libc6-dev-arm64-cross
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           key: aarch64-linux
       - run: cargo build --locked --workspace --target aarch64-unknown-linux-gnu

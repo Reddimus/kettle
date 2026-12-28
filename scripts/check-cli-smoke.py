@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import argparse
 import contextlib
 import json
 import os
@@ -46,7 +47,7 @@ def require(condition: bool, message: str) -> None:
 
 
 def expected_git_identity() -> str:
-    """Return the exact identity the just-built development binary must report."""
+    """Return the exact identity the just-built binary must report."""
     sha = subprocess.run(
         ["git", "rev-parse", "--short=12", "HEAD"],
         cwd=ROOT,
@@ -125,12 +126,20 @@ def private_scratch() -> object:
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--release", action="store_true", help="Build and test the release binary")
+    command = [
+        "cargo", "build", "--locked", "-p", "kettle",
+        "--message-format=json-render-diagnostics",
+    ]
+    if parser.parse_args().release:
+        command.extend(["--release", "--bin", "kettle", "--bin", "kettle-console"])
+
     # A previous checkout's binary is worse than no binary: every assertion can
     # pass while measuring code other than the tree named in `--version`.
     identity = expected_git_identity()
     build = subprocess.run(
-        ["cargo", "build", "--locked", "-p", "kettle",
-         "--message-format=json-render-diagnostics"],
+        command,
         cwd=ROOT,
         check=True,
         stdout=subprocess.PIPE,

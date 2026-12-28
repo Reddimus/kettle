@@ -641,9 +641,7 @@ gpu-render-smoke: release
     echo "screenshot OK ($size bytes)"
     echo "gpu-render-smoke PASSED (gpu-info + screenshot-menu + screenshot)"
 
-# Faithful local mirror of ci.yml's "CLI smoke (all OSes)" step: drives
-# every introspection and CLI contract flag in an isolated scratch dir via
-# `scripts/check-cli-smoke.py`.
+# Run CI's CLI checks on a debug build. CI uses the release build.
 [unix]
 cli-smoke:
     python3 scripts/check-cli-smoke.py

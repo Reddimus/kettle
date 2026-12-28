@@ -6,3 +6,6 @@ members = [
     "portable-pty-0.9.0",
     "vte-0.15.0",
 ]
+
+[profile.test.package.alacritty_terminal]
+opt-level = 1

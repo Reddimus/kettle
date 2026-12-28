@@ -15,6 +15,7 @@ import subprocess
 import sys
 import time
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -682,6 +683,8 @@ class GhosttyFrame(unittest.TestCase):
         self.assertEqual(keeper.returncode, 0, "no fallback kill for a restore the keeper made")
 
     def test_a_keeper_that_ends_mid_clear_leaves_the_clear_to_the_harness(self) -> None:
+        from unittest.mock import ANY, patch
+
         saved = [8.0, 6.0, 4.0, 2.0]
         standing.write_default(self.domain, self.KEY, saved)
         # Reads the request, then ends before clearing.
@@ -691,7 +694,10 @@ class GhosttyFrame(unittest.TestCase):
         frame.saved, frame.active, frame.keeper = saved, True, keeper
         frame.clear(1)
         self.assertIsNone(self.value())
-        frame._restore()
+        with patch.object(standing, "PROBE_STOP_GRACE", 0.1), \
+             patch.object(standing, "wait_for_round", wraps=standing.wait_for_round) as wait:
+            frame._restore()
+        wait.assert_called_once_with(None, ANY)
         self.assertEqual(self.value(), saved)
 
     def test_the_recovery_file_says_how_to_restore_until_the_value_is_back(self) -> None:
@@ -3225,10 +3231,6 @@ class Latency(unittest.TestCase):
         metrics = standing.analyze(results, ["kettle"], False)["latency"]["metrics"]
         self.assertEqual(metrics["p99_ms"]["terminals"]["kettle"]["estimate"], 500.0)
         self.assertEqual(metrics["median_ms"]["terminals"]["kettle"]["estimate"], 20.0)
-
-    def test_the_harness_waits_past_the_probe_deadline(self) -> None:
-        CursorLatency().test_quiet_gaps_budget_and_selection()
-        CursorLatency().test_handshake_hidden_calibration_and_guard_order()
 
     def test_keys_outside_the_arrival_window_unrank_a_row(self) -> None:
         probe = {"vsync": {"period_ns": 16_666_667}, "display": {"refresh_hz": 60}}
@@ -7983,6 +7985,15 @@ class PublicationFreeze(unittest.TestCase):
         with self.assertRaises(ValueError):standing.publication.strict_json(overflow)
 
 class ObserverPilot(unittest.TestCase):
+    @contextmanager
+    def pilot_pauses(self, count):
+        from unittest.mock import call, patch
+
+        with patch.object(standing, "time", wraps=time) as clock:
+            clock.sleep.return_value = None
+            yield
+        self.assertEqual(clock.sleep.call_args_list, [call(1.0)] * count)
+
     def fixture(self, kind='typing', differences=None, names=None):
         differences = [0.] * 10 if differences is None else differences
         names = ['kettle', 'ghostty'] if names is None else names
@@ -8116,7 +8127,8 @@ class ObserverPilot(unittest.TestCase):
                     stack.enter_context(patch.object(standing.Runner,'stop_current'))
                     stack.enter_context(patch.object(standing.subprocess,'Popen',side_effect=AssertionError('no launches')))
                     stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
-                    self.assertEqual(standing.main(),0)
+                    with self.pilot_pauses(4):
+                        self.assertEqual(standing.main(),0)
                 measured=_json.loads((out/'results.json').read_text())
                 self.assertEqual(measured['meta']['kind'],'observer-pilot')
                 self.assertEqual(measured['meta']['observer_pilot'],raw['meta']['observer_pilot'])
@@ -8184,7 +8196,7 @@ class ObserverPilot(unittest.TestCase):
             with tempfile.TemporaryDirectory() as tmp, \
                  patch.object(standing,'round_grid',return_value=((120,36),(120,36))), \
                  contextlib.redirect_stdout(io.StringIO()):
-                with self.assertRaises(type(exception)):
+                with self.pilot_pauses(0), self.assertRaises(type(exception)):
                     standing.run_observer_pilot(raw,['kettle'],2,collect,closure,recorder,Path(tmp),Path(tmp))
             rows=raw['workloads']['latency']['kettle']
             self.assertEqual(len(rows),1)
@@ -8204,7 +8216,7 @@ class ObserverPilot(unittest.TestCase):
                     typing_memory_reason=reason if arm=='on' else 'observer off (pilot arm)')
             with tempfile.TemporaryDirectory() as tmp, \
                  patch.object(standing,'round_grid',return_value=((120,36),(120,36))), \
-                 contextlib.redirect_stdout(io.StringIO()):
+                 contextlib.redirect_stdout(io.StringIO()), self.pilot_pauses(4):
                 standing.run_observer_pilot(raw,['kettle'],2,collect,Mock(),Mock(),Path(tmp),Path(tmp))
             report=self.report(raw)
             metric=report['terminals']['kettle']['metrics']['mean_ms']
@@ -8229,7 +8241,8 @@ class ObserverPilot(unittest.TestCase):
             return {'error': 'calibration failed'}
         with tempfile.TemporaryDirectory() as tmp, patch.object(standing, 'round_grid', return_value=((120, 36), (120, 36))):
             work = Path(tmp)
-            standing.run_observer_pilot(raw, raw['terminals'], 2, collect, closure, recorder, work, work)
+            with self.pilot_pauses(8):
+                standing.run_observer_pilot(raw, raw['terminals'], 2, collect, closure, recorder, work, work)
             saved=list(work.glob('latency-*-p*-on.self.json'))
             self.assertEqual(len(saved),4)
             self.assertFalse(list(work.glob('latency-*-p*-off.self.json')))
@@ -8977,7 +8990,7 @@ class ObserverPilot(unittest.TestCase):
                         self.assertEqual(row['typing_memory_reason'],'typing observer readiness missing')
                         raw=self.fixture('typing',[0.]*2,names=['kettle']);raw['workloads']={}
                         with patch.object(standing,'round_grid',return_value=((120,36),(120,36))),\
-                             contextlib.redirect_stdout(io.StringIO()):
+                             contextlib.redirect_stdout(io.StringIO()), self.pilot_pauses(4):
                             standing.run_observer_pilot(raw,['kettle'],2,lambda *a:dict(row),Mock(),Mock(),work,work)
                         metric=self.report(raw)['terminals']['kettle']['metrics']['mean_ms']
                         self.assertEqual(metric['invalid_pairs_by_reason'],{'failed arm':2})
