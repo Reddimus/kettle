@@ -595,6 +595,9 @@ fn skipping_plain_runs_matches_byte_at_a_time_stripping() {
         assert_eq!(out, reference, "{input:?}");
         assert_eq!(fast.parser, reference_parser, "{input:?}");
         assert_eq!(tracked, fast, "{input:?}");
+        let mut whole = AnsiStripper::new();
+        whole.track(&input);
+        assert_eq!(whole, fast, "{input:?}");
     }
 }
 

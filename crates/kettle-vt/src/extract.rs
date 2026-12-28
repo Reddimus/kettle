@@ -388,21 +388,28 @@ impl PrivateOutputFilter {
                 self.discard_utf8_continuations = 0;
             }
             match self.mode {
-                OutputFilterMode::Ground => match memchr::memchr(0x1b, &input[index..]) {
-                    Some(offset) => {
-                        if capture && offset > 0 {
-                            on_slice(&input[index..index + offset]);
-                        }
-                        index += offset + 1;
-                        self.mode = OutputFilterMode::Escape;
-                    }
-                    None => {
-                        if capture && index < input.len() {
-                            on_slice(&input[index..]);
+                OutputFilterMode::Ground => {
+                    // Borrow public escapes with the text. A split or continued
+                    // prefix may still introduce a private completion.
+                    let rest = &input[index..];
+                    let Some(offset) =
+                        memchr::memchr_iter(0x1b, rest).find(|&offset| match &rest[offset + 1..] {
+                            [] | [b']'] => true,
+                            [b']', next, ..] => *next == completion::PREFIX[0],
+                            [byte, ..] => escape_continues(*byte),
+                        })
+                    else {
+                        if capture {
+                            on_slice(rest);
                         }
                         break;
+                    };
+                    if capture && offset > 0 {
+                        on_slice(&rest[..offset]);
                     }
-                },
+                    index += offset + 1;
+                    self.mode = OutputFilterMode::Escape;
+                }
                 OutputFilterMode::Escape => {
                     let byte = input[index];
                     index += 1;
@@ -3108,6 +3115,36 @@ mod tests {
     }
 
     #[test]
+    fn private_output_filter_borrows_styled_text_in_one_span() {
+        let styled = b"\x1b]0;build\x07\x1b(Bstart\x1b[4mline\x1b[24m \x1b[38;2;180;220;255mcolor\x1b[0m\r\n";
+        let mut spans = 0;
+        PrivateOutputFilter::default().observe(styled, |slice| {
+            assert!(std::ptr::eq(slice, &styled[..]));
+            spans += 1;
+        });
+        assert_eq!(spans, 1);
+    }
+
+    #[test]
+    fn private_output_filter_observe_matches_feed_across_chunk_splits() {
+        let stream = b"\x1b[31mred\x1b]0;public\x07more\x1b]777;kettle-completion;\
+                       secret\x1b[32mhidden\x1b\\after\x1b[0m\x1bP1q#0;2\x1b\\end";
+        let expected_bytes = b"\x1b[31mred\x1b]0;public\x07moreafter\x1b[0m\x1bP1q#0;2\x1b\\end";
+        for chunk_size in 1..=stream.len() {
+            let mut f_feed = PrivateOutputFilter::default();
+            let mut f_obs = PrivateOutputFilter::default();
+            let mut got_feed = Vec::new();
+            let mut got_obs = Vec::new();
+            for chunk in stream.chunks(chunk_size) {
+                got_feed.extend(f_feed.feed(chunk, true));
+                f_obs.observe(chunk, |slice| got_obs.extend_from_slice(slice));
+            }
+            assert_eq!(got_obs, expected_bytes, "chunk_size={chunk_size}");
+            assert_eq!(got_obs, got_feed, "chunk_size={chunk_size}");
+        }
+    }
+
+    #[test]
     fn private_output_filter_is_byte_exact_except_for_completion_metadata() {
         let mut filter = PrivateOutputFilter::default();
         let parts = [
@@ -5792,42 +5829,6 @@ mod animation_graphics_reply_tests {
             &[255, 0, 0, 255, 0, 0, 255, 255],
         );
         assert_eq!(budget.retained_cpu_bytes(), 16);
-    }
-
-    #[test]
-    fn private_output_filter_observe_matches_feed_across_chunk_splits() {
-        use super::PrivateOutputFilter;
-        let mut stream = Vec::from(&b"plain\x1b]0;public\x07more\x1b]"[..]);
-        stream.extend_from_slice(crate::completion::PREFIX);
-        stream.extend_from_slice(b"secret\x1b\\after\x1bP1q#0;2\x1b\\end");
-        let stream = stream.as_slice();
-        let mut expected = PrivateOutputFilter::default();
-        let expected_bytes = expected.feed(stream, true);
-        assert!(
-            !expected_bytes
-                .windows(b"secret".len())
-                .any(|window| window == b"secret"),
-            "private completion payload must be stripped"
-        );
-        assert!(
-            expected_bytes
-                .windows(b"public".len())
-                .any(|window| window == b"public"),
-            "public OSC output must remain visible"
-        );
-
-        for chunk_size in [1, 3, 7, 16, stream.len()] {
-            let mut f_feed = PrivateOutputFilter::default();
-            let mut f_obs = PrivateOutputFilter::default();
-            let mut got_feed = Vec::new();
-            let mut got_obs = Vec::new();
-            for chunk in stream.chunks(chunk_size) {
-                got_feed.extend(f_feed.feed(chunk, true));
-                f_obs.observe(chunk, |slice| got_obs.extend_from_slice(slice));
-            }
-            assert_eq!(got_obs, expected_bytes, "chunk_size={chunk_size}");
-            assert_eq!(got_obs, got_feed, "chunk_size={chunk_size}");
-        }
     }
 
     #[test]
