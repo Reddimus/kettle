@@ -219,7 +219,9 @@ def run_case(case, binary, out, *, isolated_clipboard=False):
         elif case == "raw-paste":
             function(str(binary), out, isolated_clipboard=isolated_clipboard)
         else:
-            function(str(binary), out)
+            result = function(str(binary), out)
+            if case == "text-presentation" and result is None:
+                raise SystemExit("text-presentation requires a monochrome font for U+23FA")
         receipt["status"] = "PASS"
     finally:
         receipt["fixtures"] = []

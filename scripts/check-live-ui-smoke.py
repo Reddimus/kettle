@@ -18827,7 +18827,7 @@ def exercise_update_toast_manual_redock(live: LiveKettle, publish, until):
             xdo("mouseup", 1)
 
 
-def run_text_presentation(kettle: str, root: Path) -> Path:
+def run_text_presentation(kettle: str, root: Path) -> Optional[Path]:
     """A codepoint Unicode renders as text must not come from a colour face.
 
     Claude Code heads every message with `⏺` U+23FA, which is `Emoji=Yes` with
@@ -18906,7 +18906,7 @@ def run_text_presentation(kettle: str, root: Path) -> Path:
                 "U+23FA in a monochrome face, so kettle leaves the platform "
                 "cascade alone here)"
             )
-            return out
+            return None
         width, height, rgba_rows = read_rgba_png(shot)
         panes = geometry.get("panes")
         cell = geometry.get("cell")
@@ -20807,8 +20807,9 @@ def main() -> int:
         out = smokes[args.case](args.kettle, root, isolated_clipboard=args.isolated_clipboard)
     else:
         out = smokes[args.case](args.kettle, root)
-    label = "underline-scroll" if args.case == "underline" else args.case
-    print(f"{label} smoke: OK artifacts={out}")
+    if out is not None:
+        label = "underline-scroll" if args.case == "underline" else args.case
+        print(f"{label} smoke: OK artifacts={out}")
     return 0
 
 

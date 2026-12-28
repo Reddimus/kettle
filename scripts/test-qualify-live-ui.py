@@ -645,6 +645,19 @@ class CampaignAdmission(unittest.TestCase):
             self.assertEqual(sum(receipt["counts"].values()), 0)
             self.assertIn("dirty checkout", receipt["admission_error"])
 
+    def test_a_skipped_glyph_check_cannot_qualify(self):
+        live = qualification.load_live()
+        window = Mock()
+        window.json_ctl.side_effect = [{"text": "\u23fa"}, {"text_presentation_face": None}]
+        with (
+            tempfile.TemporaryDirectory() as scratch,
+            patch.object(live, "LiveKettle", live.LiveKettle),
+            patch.object(live.LiveKettle, "__enter__", return_value=window),
+            patch.object(live.LiveKettle, "__exit__", return_value=False),
+            self.assertRaisesRegex(SystemExit, "monochrome"),
+        ):
+            qualification.run_case("text-presentation", Path("binary"), Path(scratch))
+
     def test_paste_requires_one_explicitly_isolated_desktop(self):
         live = qualification.load_live()
         for isolated, env, reason in [
