@@ -7032,6 +7032,15 @@ def reveal_context_row(live: "LiveKettle", label: str, attempts: int = 40) -> Di
     raise SystemExit(f"interaction smoke: {label!r} never scrolled into view in the context menu")
 
 
+def submenu_row(live: "LiveKettle", group: str, label: str) -> Dict[str, object]:
+    parent = visible_context_row(reveal_context_row(live, group), group)
+    if not parent.get("submenu"):
+        raise SystemExit(f"interaction smoke: {group!r} is not a submenu")
+    x, y = rect_center(parent["rect"])  # type: ignore[index]
+    live.ctl("send_mouse", params={"event": "click", "x": x, "y": y, "button": "left"})
+    return visible_context_row(reveal_context_row(live, label), label)
+
+
 def modal_open(geometry: Dict[str, object], name: str) -> bool:
     modals = geometry.get("modals", {})
     return isinstance(modals, dict) and bool(modals.get(name))
@@ -16299,6 +16308,8 @@ def run_interaction(kettle: str, root: Path, *, isolated_clipboard: bool = False
             "window-padding-y = 8",
             "window-width = 110",
             "window-height = 34",
+            # An unmanaged X11 window may receive its first resize from this test.
+            "resize-overlay = always",
         ],
     )
     extra_args = AgentShellTarget().launch_args()
@@ -16462,9 +16473,7 @@ def run_interaction(kettle: str, root: Path, *, isolated_clipboard: bool = False
         menu = menu_geo.get("context_menu")
         if not menu:
             raise SystemExit("interaction smoke: right-click did not expose context_menu geometry")
-        # The menu is taller than this 34-row window, so Settings… sits below
-        # the fold until the menu is scrolled.
-        settings_row = visible_context_row(reveal_context_row(live, "Settings…"), "Settings…")
+        settings_row = submenu_row(live, "Appearance", "Settings…")
         settings_x, settings_y = rect_center(settings_row["rect"])  # type: ignore[index]
         live.ctl("send_mouse", params={"event": "click", "x": settings_x, "y": settings_y, "button": "left"})
         time.sleep(0.3)
@@ -16494,10 +16503,7 @@ def run_interaction(kettle: str, root: Path, *, isolated_clipboard: bool = False
         )
         live.json_ctl("perform_action", {"action": "open_settings"})
         time.sleep(0.2)
-        # Appearance -> Background -> Behavior, then its final (twelfth) row.
-        live.json_ctl(
-            "dispatch_ui_key", {"keys": ["tab", "tab"] + ["down"] * 11}
-        )
+        live.json_ctl("dispatch_ui_key", {"keys": ["tab", "tab", "tab", "end"]})
         time.sleep(0.2)
         settings_scrolled_geo = live.json_ctl("ui_geometry")
         write_json(out / "settings-scrolled.geometry.json", settings_scrolled_geo)
@@ -16509,7 +16515,10 @@ def run_interaction(kettle: str, root: Path, *, isolated_clipboard: bool = False
         focused_rect = settings_scrolled.get("focused_rect")
         if not isinstance(panel_rect, dict) or not isinstance(focused_rect, dict):
             raise SystemExit("interaction smoke: Settings omitted panel/focus rectangles")
-        if int(settings_scrolled.get("first_line", 0)) <= 0:
+        if (
+            int(settings_scrolled.get("first_line", 0)) <= 0
+            or settings_scrolled.get("focused_row") != int(settings_scrolled["row_count"]) - 1
+        ):
             raise SystemExit(
                 "interaction smoke: short Settings did not scroll to its last Behavior row"
             )
@@ -16525,6 +16534,8 @@ def run_interaction(kettle: str, root: Path, *, isolated_clipboard: bool = False
         settings_scrolled_accessibility = assert_modal_accessibility(
             settings_scrolled_geo, "settings", ("listboxoption",)
         )
+        if settings_scrolled_accessibility["focused"]["label"] != "Clipboard access by programs":
+            raise SystemExit("interaction smoke: Settings missed the Clipboard access row in Behavior")
         live.json_ctl("dispatch_ui_key", {"keys": ["escape"]})
         resized_surface = settings_scrolled_geo["surface"]  # type: ignore[index]
         resized_cells = live.read_cells()
@@ -16548,10 +16559,10 @@ def run_interaction(kettle: str, root: Path, *, isolated_clipboard: bool = False
         time.sleep(0.2)
         menu_geo = live.json_ctl("ui_geometry")
         write_json(out / "menu-reopened.geometry.json", menu_geo)
-        split_rows = [visible_context_row(menu_geo, "Split Right")]
+        split_row = submenu_row(live, "Split", "Split Right")
         panes_before_split = live.json_ctl("list_panes")
         write_json(out / "panes-before-split.json", panes_before_split)
-        split_x, split_y = rect_center(split_rows[0]["rect"])  # type: ignore[index]
+        split_x, split_y = rect_center(split_row["rect"])  # type: ignore[index]
         live.ctl("send_mouse", params={"event": "click", "x": split_x, "y": split_y, "button": "left"})
         time.sleep(0.8)
         panes_after_split = live.json_ctl("list_panes")
@@ -16751,31 +16762,29 @@ def run_interaction(kettle: str, root: Path, *, isolated_clipboard: bool = False
                 }[modal_name],
             )
             if modal_name == "title_edit":
-                title_edit = modal_geo.get("title_edit")
-                content = modal_geo.get("content")
-                if not isinstance(title_edit, dict) or not isinstance(title_edit.get("rect"), dict):
-                    raise SystemExit(f"interaction smoke: {label} has no title_edit rect")
-                if not isinstance(content, dict):
-                    raise SystemExit(f"interaction smoke: {label} has no content rect")
-                if rect_intersects(title_edit["rect"], content):  # type: ignore[index]
-                    raise SystemExit(
-                        f"interaction smoke: {label} title edit overlaps terminal content: "
-                        f"title={title_edit['rect']} content={content}"
-                    )
-                tab_bar = modal_geo.get("tab_bar")
-                if not isinstance(tab_bar, dict):
-                    raise SystemExit(f"interaction smoke: {label} has no tab_bar geometry")
-                if tab_bar.get("segments"):
-                    raise SystemExit(
-                        f"interaction smoke: {label} title edit overlaps tab text: "
-                        f"segments={tab_bar.get('segments')}"
-                    )
-                for button_name in ("new_tab", "new_tab_menu", "settings", "scroll_left", "scroll_right"):
-                    button = tab_bar.get(button_name)
-                    if isinstance(button, dict) and float(button.get("width", 0.0)) > 0.0:
-                        raise SystemExit(
-                            f"interaction smoke: {label} title edit exposes {button_name}: {button}"
-                        )
+                edit = modal_geo.get("title_edit")
+                scope = label.removeprefix("title-edit-")
+                if not isinstance(edit, dict) or edit.get("scope") != scope:
+                    raise SystemExit(f"interaction smoke: {label} opened the wrong editor: {edit}")
+                rect = edit["rect"]
+                tab_bar = modal_geo["tab_bar"]
+                segments = tab_bar["segments"]
+                if scope == "window":
+                    if segments or rect_intersects(rect, modal_geo["content"]):
+                        raise SystemExit("interaction smoke: window title did not replace the tab bar")
+                else:
+                    if scope == "tab":
+                        targets = [tab["rect"] for tab in segments if tab["active"]]
+                    else:
+                        targets = [bar["rect"] for bar in modal_geo["pane_titlebars"] if bar["focused"]]
+                    if targets != [rect]:
+                        raise SystemExit(f"interaction smoke: {label} rect {rect} missed {targets}")
+                if any(rect_intersects(rect, pane["terminal"]) for pane in modal_geo["panes"]):
+                    raise SystemExit(f"interaction smoke: {label} overlaps terminal text")
+                for name in ("new_tab", "new_tab_menu", "settings", "scroll_left", "scroll_right"):
+                    button = tab_bar.get(name)
+                    if button and button["width"] > 0 and (scope == "window" or rect_intersects(rect, button)):
+                        raise SystemExit(f"interaction smoke: {label} conflicts with {name}: {button}")
             changed = len(changed_pixels(previous_shot, modal_shot, 0.0, float(previous_geo["surface"]["height"])))  # type: ignore[index]
             if changed < 100:
                 raise SystemExit(f"interaction smoke: {label} changed too few pixels ({changed})")
@@ -16831,7 +16840,7 @@ def run_interaction(kettle: str, root: Path, *, isolated_clipboard: bool = False
             "search_modal_after_open": search_geo.get("modals"),
             "extra_modal_states": modal_flags,
             "palette_row_rect": palette_row["rect"],
-            "menu_split_right_rect": split_rows[0]["rect"],
+            "menu_split_right_rect": split_row["rect"],
             "notification_event": notification_event,
         },
     )
@@ -16902,9 +16911,8 @@ def run_selection_autoscroll(kettle: str, root: Path) -> Path:
                 f"top so the inert probe crosses the client boundary: {content}"
             )
         cells = live.read_cells()
-        start_x, start_y, end_x, _ = selection_drag_points(cells, content)
-        cell_width = float(content["width"]) / max(1, int(cells.get("cols", 1)))
-        pointer_x = min(start_x + cell_width * 2.0, end_x)
+        # Anchor mid-grid so returning to the bottom cannot collapse the selection.
+        pointer_x, start_y = text_cell_point(cells, geometry, "KETTLE_SELECTION_AUTOSCROLL_017")
         surface = geometry["surface"]
         native_window_frame: Optional[List[float]] = None
         focus_point: Optional[Tuple[float, float]] = None
@@ -16945,9 +16953,7 @@ def run_selection_autoscroll(kettle: str, root: Path) -> Path:
                     live.ctl("send_mouse", params={"event": "move", "x": x, "y": y})
 
             pointer_driver = "ctl-portable"
-        cell_height = (
-            float(content["height"]) / max(1, int(cells.get("rows", 1))) / scale_y
-        )
+        cell_height = float(geometry["cell"]["height"]) / scale_y
         mouse_pressed = False
         last_pointer = (pointer_x, pointer_y)
 
@@ -19571,16 +19577,8 @@ def _run_theme_picker_fixture(kettle: str, out: Path, fixture: Path) -> Path:
         my = float(surface["height"]) / 2  # type: ignore[index]
         live.ctl("send_mouse", params={"event": "click", "x": mx, "y": my, "button": "right"})
         time.sleep(0.3)
-        appearance_row = visible_context_row(reveal_context_row(live, "Appearance"), "Appearance")
-        ax, ay = rect_center(appearance_row["rect"])  # type: ignore[index]
-        live.ctl("send_mouse", params={"event": "click", "x": ax, "y": ay, "button": "left"})
-        time.sleep(0.3)
-        reveal_context_row(live, "Theme…")
-        menu = picker(live, "menu").get("context_menu")
-        rows = menu.get("rows", []) if isinstance(menu, dict) else []
-        labels = [str(row.get("label", "")) for row in rows if isinstance(row, dict)]
-        if "Theme…" not in labels:
-            raise SystemExit(f"theme-picker smoke: the Appearance submenu has no Theme… row: {labels}")
+        submenu_row(live, "Appearance", "Theme…")
+        picker(live, "menu")
 
     write_json(
         out / "analysis.json",
