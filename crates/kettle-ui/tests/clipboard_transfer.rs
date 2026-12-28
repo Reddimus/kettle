@@ -98,7 +98,7 @@ fn default_paste_times_out_on_unterminated_x11_media() {
                     owner
                         .send_event(false, request.requestor, EventMask::NO_EVENT, reply)
                         .unwrap();
-                    transfer = Some((request.requestor, request.property, request.target, false));
+                    transfer = Some((request.requestor, request.property, request.target, 0));
                     owner.flush().unwrap();
                 }
                 Some(Event::PropertyNotify(event)) if event.state == Property::DELETE => {
@@ -108,15 +108,15 @@ fn default_paste_times_out_on_unterminated_x11_media() {
                     if event.window != window || event.atom != property {
                         continue;
                     }
-                    // Each deletion acknowledges the header or the preceding chunk.
-                    // Keep supplying data without sending an end marker.
-                    received[usize::from(target == png)] |= sent;
+                    // Timeout cleanup can delete one unread chunk. Require two
+                    // data acknowledgements so at least one chunk was read.
+                    received[usize::from(target == png)] |= sent >= 2;
                     transfer = owner
                         .change_property8(PropMode::REPLACE, window, property, target, b"x")
                         .unwrap()
                         .check()
                         .ok()
-                        .map(|_| (window, property, target, true));
+                        .map(|_| (window, property, target, sent + 1));
                 }
                 Some(_) => {}
                 None => std::thread::sleep(Duration::from_millis(1)),

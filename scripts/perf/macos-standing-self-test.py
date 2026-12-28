@@ -710,6 +710,8 @@ class GhosttyFrame(unittest.TestCase):
         self.assertEqual(self.value(), saved)
 
     def test_a_late_answer_is_not_taken_for_the_next_request(self) -> None:
+        from unittest.mock import patch
+
         saved = [4.0, 4.0, 2.0, 2.0]
         standing.write_default(self.domain, self.KEY, saved)
         fragment = standing.plist_fragment(saved)
@@ -728,7 +730,11 @@ class GhosttyFrame(unittest.TestCase):
         frame.saved, frame.active, frame.keeper = saved, True, keeper
         self.addCleanup(frame._restore)
         frame.WAIT = 0.05
-        frame.clear()
+        with patch.object(standing, "time", wraps=time) as clock, \
+             patch.object(standing, "select", wraps=standing.select) as poll:
+            clock.monotonic.side_effect = [0.0, frame.WAIT / 2]
+            frame.clear()
+        poll.select.assert_called_once_with([keeper.stdout.fileno()], [], [], frame.WAIT / 2)
         frame.WAIT = 5.0
         self.assertIsNone(self.value())
         self.assertEqual(frame.request("clear", frame.WAIT), "ok")
