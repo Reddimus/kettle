@@ -571,6 +571,12 @@ fn host_emoji_clusters_keep_one_image_or_get_one_replacement() {
         // A font can cover every character but draw the sequence as separate images.
         let plain = buffer(&mut fonts, text, &attrs);
         let joined = visible_images(&plain, &mut fonts, &mut swash) == 1;
+        if matches!(
+            family,
+            "Apple Color Emoji" | "Segoe UI Emoji" | "Noto Color Emoji"
+        ) {
+            assert!(joined, "{family} must draw {text:?} as one image");
+        }
         let mut buf = buffer(&mut fonts, text, &attrs.clone().metadata(cell.metadata()));
         let replaced = replace_unsupported_graphemes(&mut buf, &mut fonts, &mut swash, &[0]);
         assert_eq!(replaced, !joined, "{text:?}");
