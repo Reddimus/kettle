@@ -16367,10 +16367,10 @@ def run_interaction(kettle: str, root: Path, *, isolated_clipboard: bool = False
             "send_mouse",
             params={"event": "click", "x": first_x, "y": first_y, "button": "left"},
         )
-        write_json(
-            out / "selection-after-first-click.screen.json",
-            live.json_ctl("read_screen"),
-        )
+        clicked = live.json_ctl("read_screen")
+        write_json(out / "selection-after-first-click.screen.json", clicked)
+        if clicked["selection_present"] or clicked["selection_range"] is not None:
+            raise SystemExit("interaction smoke: a released click reported a selection")
 
         end = live.json_ctl("dispatch_keybind", {"logical": "end", "mods": "shift"})
         if end.get("action") != "SelectToBottom":

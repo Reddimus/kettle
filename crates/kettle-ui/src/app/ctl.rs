@@ -751,7 +751,10 @@ impl App {
             .then(|| term.selection_to_string())
             .flatten();
         let omitted_selection = include_selection && !selection_fits && range.is_some();
-        let selection_present = term.selection.is_some();
+        // An empty click anchors the next Shift gesture after the button is up.
+        let selection_present = range.is_some()
+            || (term.selection.is_some()
+                && self.all_windows(ws).any(|w| w.selecting_pane == Some(pane)));
         let selection_range = range.as_ref().map(|range| {
             serde_json::json!({
                 "start": [range.start.line.0, range.start.column.0],
