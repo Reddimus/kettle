@@ -97,6 +97,18 @@ jobs:
       - name: CI package setup fixtures
         if: runner.os == 'macOS'
         run: python3 scripts/test-ci-linux-deps.py
+      - name: Native smoke fixture regressions (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          python3 scripts/check-stress-live.py --self-test
+          python3 scripts/test-script-regressions.py
+          python3 scripts/test-qualify-live-ui.py
+      - name: Native smoke fixture regressions (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          python scripts/test-script-regressions.py
+          python scripts/test-qualify-live-ui.py
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
@@ -131,12 +143,6 @@ jobs:
       - name: Script and workflow fixtures
         if: runner.os == 'Linux'
         run: just script-fixture-self-test
-      - name: Native smoke fixture regressions (Windows)
-        if: runner.os == 'Windows'
-        shell: bash
-        run: |
-          python scripts/test-script-regressions.py ControlRegistryIsolationTests
-          python scripts/test-qualify-live-ui.py
       - name: Linux deps
         if: runner.os == 'Linux'
         timeout-minutes: 10
@@ -251,9 +257,6 @@ jobs:
         run: python3 scripts/check-live-ui-smoke.py self-test
       - name: UI regression gate headless fixtures
         run: just ui-states-self-test
-      - name: Qualification supervisor fixtures (macOS)
-        if: runner.os == 'macOS'
-        run: python3 scripts/test-qualify-live-ui.py
       - name: Conformance adapter tests (Windows)
         if: runner.os == 'Windows'
         run: python scripts/test-conformance.py
@@ -378,11 +381,6 @@ jobs:
       - name: Hardened online installer fixtures
         if: runner.os == 'Linux'
         run: python3 scripts/test-install-online.py
-      - name: Native smoke fixture regressions (macOS)
-        if: runner.os == 'macOS'
-        run: |
-          python3 scripts/check-stress-live.py --self-test
-          python3 scripts/test-script-regressions.py
       - name: Rustdoc (Linux, warnings denied)
         # rustdoc has its own warning class (broken intra-doc links, missing
         # docs on public items, malformed code blocks) that

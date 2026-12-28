@@ -86,7 +86,7 @@ class ScriptRegressionTests(unittest.TestCase):
                 self.assertEqual('--release' in command, profile == 'release')
 
     def steady_output_command(self):
-        tree = ast.parse((SCRIPTS / 'check-live-ui-smoke.py').read_text())
+        tree = ast.parse((SCRIPTS / 'check-live-ui-smoke.py').read_bytes())
         function = next(n for n in tree.body if isinstance(n, ast.FunctionDef)
                         and n.name == 'run_steady_uploads')
         commands = [n for n in ast.walk(function) if isinstance(n, ast.Dict)
@@ -99,6 +99,7 @@ class ScriptRegressionTests(unittest.TestCase):
                 return text.rstrip('\r')
         self.fail('missing large-output command')
 
+    @unittest.skipUnless(os.name == 'posix', 'requires /bin/sh and Unix tools')
     def test_steady_output_requires_success_and_output_only_marker(self):
         command = self.steady_output_command()
         self.assertNotIn('KETTLE_STEADY_DONE', command,
@@ -117,7 +118,7 @@ class ScriptRegressionTests(unittest.TestCase):
 
     def test_remote_links_quotes_tmux_executable(self):
         live = load('check-live-ui-smoke')
-        tree = ast.parse((SCRIPTS / 'check-live-ui-smoke.py').read_text())
+        tree = ast.parse((SCRIPTS / 'check-live-ui-smoke.py').read_bytes())
         value = next(n for n in ast.walk(tree) if isinstance(n, ast.JoinedStr)
                      and any(isinstance(v, ast.Constant) and ' -S ' in str(v.value)
                              for v in n.values)
@@ -145,7 +146,7 @@ class ScriptRegressionTests(unittest.TestCase):
             self.assertEqual(os.environ['WAYLAND_SOCKET'], '7')
 
     def test_avsync_readme_describes_current_fixture(self):
-        readme = (SCRIPTS / 'perf/README.md').read_text()
+        readme = (SCRIPTS / 'perf/README.md').read_text(encoding='utf-8')
         section = readme.split('## macOS A/V sync', 1)[1].split('## macOS standing', 1)[0]
         for text in ('70 s of black', 'seeded irregular', 'seed 216', '18 to 77 frames',
                      '14, 28 and 42 s from capture start'):
@@ -324,7 +325,7 @@ class ScriptRegressionTests(unittest.TestCase):
             self.assertEqual(check.at_bare_prompt(screen, "LATE_DONE"), ready)
 
     def test_fish_vi_check_types_escape_only_at_the_prompt(self):
-        tree = ast.parse((SCRIPTS / 'check-command-correlation.py').read_text())
+        tree = ast.parse((SCRIPTS / 'check-command-correlation.py').read_bytes())
         block = next(n for n in ast.walk(tree) if isinstance(n, ast.If)
                      and ast.unparse(n.test) == "label == 'fish'"
                      and 'fish_vi_key_bindings' in ast.unparse(n))
@@ -432,7 +433,7 @@ items.addObject(item);
         self.assertEqual(dict(request('snapshot')['items'][0])['public.utf8-plain-text'], 'Zm9yZWlnbg==')
 
     def assert_english_config(self, name):
-        tree = ast.parse((SCRIPTS / (name + '.py')).read_text())
+        tree = ast.parse((SCRIPTS / (name + '.py')).read_bytes())
         configs = [ast.literal_eval(node.args[0]) for node in ast.walk(tree)
                    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
                    and node.func.attr == 'write_text' and isinstance(node.func.value, ast.Name)
@@ -667,7 +668,7 @@ items.addObject(item);
                 live.ctl.assert_any_call('send_keys', params={'keys': ['ctrl+c']})
 
     def run_pane_drag_block(self, marker, files):
-        script = (SCRIPTS / 'check-pane-drag-smoke.sh').read_text()
+        script = (SCRIPTS / 'check-pane-drag-smoke.sh').read_text(encoding='utf-8')
         blocks = [part.split('\nPY\n', 1)[0]
                   for part in script.split("<<'PY'\n")[1:]]
         block, = [code for code in blocks if marker in code]
@@ -908,6 +909,7 @@ items.addObject(item);
             with self.assertRaises(Configured):
                 live.run_selection_autoscroll('kettle', Path(raw))
 
+    @unittest.skipUnless(os.name == 'posix', 'requires Unix FIFOs and signals')
     def test_tearoff_failure_releases_button(self):
         with tempfile.TemporaryDirectory() as raw:
             root = Path(raw)
@@ -965,6 +967,7 @@ elif 'list_tabs' in args:
                 online.OnlineInstallerTests.setUpClass()
             run.assert_not_called()
 
+    @unittest.skipUnless(os.name == 'posix', 'requires Bash and executable scripts on Unix')
     def test_benchmark_uses_private_cleaned_screenshots(self):
         with tempfile.TemporaryDirectory() as raw:
             root = Path(raw)
