@@ -95,20 +95,12 @@ jobs:
         with:
           persist-credentials: false
       - name: CI package setup fixtures
-        if: runner.os != 'Windows'
+        if: runner.os == 'macOS'
         run: python3 scripts/test-ci-linux-deps.py
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
           components: clippy, rustfmt
-      - name: Linux deps
-        if: runner.os == 'Linux'
-        timeout-minutes: 10
-        run: |
-          scripts/install-ci-linux-deps.sh pkg-config libfontconfig1-dev libfreetype6-dev \
-            libx11-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
-            libxcb1-dev mesa-vulkan-drivers libvulkan1 xvfb xauth fonts-dejavu-core fish xclip x11-utils xdotool libxtst6 dbus-daemon ffmpeg \
-            weston fontconfig fonts-symbola libgl1-mesa-dri libegl-mesa0 python3-pil
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -131,6 +123,17 @@ jobs:
         run: just --summary
       - name: Justfile platform recipe validation
         run: just --list
+      - name: Script and workflow fixtures
+        if: runner.os == 'Linux'
+        run: just script-fixture-self-test
+      - name: Linux deps
+        if: runner.os == 'Linux'
+        timeout-minutes: 10
+        run: |
+          scripts/install-ci-linux-deps.sh pkg-config libfontconfig1-dev libfreetype6-dev \
+            libx11-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+            libxcb1-dev mesa-vulkan-drivers libvulkan1 xvfb xauth fonts-dejavu-core fish xclip x11-utils xdotool libxtst6 dbus-daemon ffmpeg \
+            weston fontconfig fonts-symbola libgl1-mesa-dri libegl-mesa0 python3-pil
       - name: Native Windows advisory scope guards
         if: runner.os == 'Windows'
         run: just lru-scope dbus-scope
@@ -358,9 +361,6 @@ jobs:
       - name: Hardened online installer fixtures
         if: runner.os == 'Linux'
         run: python3 scripts/test-install-online.py
-      - name: Live-probe and menu-screenshot fixtures
-        if: runner.os == 'Linux'
-        run: just script-fixture-self-test
       - name: Native smoke fixture regressions (macOS)
         if: runner.os == 'macOS'
         run: |
