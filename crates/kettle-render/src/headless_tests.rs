@@ -4196,6 +4196,7 @@ fn regression_inactive_images_cards_and_preview_lanes_dim() {
         source_crop: None,
         id: None,
         placement_id: 0,
+        natural_size: false,
         kitty_params: None,
         z: 0,
     }];

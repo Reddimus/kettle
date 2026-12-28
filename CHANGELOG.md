@@ -9,6 +9,8 @@ condensed to user-visible changes; for the full original notes, run
 
 ### Fixed
 
+- Natural-size Sixel and iTerm2 images keep fine detail on fractional cell
+  grids.
 - A UTF-8 character split across terminal reads no longer swallows a following
   letter, space or newline.
 - Undoing a numeric Settings edit now preserves values reloaded from disk.

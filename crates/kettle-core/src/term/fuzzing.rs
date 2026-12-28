@@ -290,13 +290,13 @@ impl SyncGraphicsHarness {
                 .images
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            recompute_kitty_placements(&mut placements, desired);
+            recompute_image_placements(&mut placements, desired);
             drop(placements);
             let mut inactive = self
                 .inactive
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            recompute_kitty_placements(&mut inactive.placements, desired);
+            recompute_image_placements(&mut inactive.placements, desired);
         }
     }
 

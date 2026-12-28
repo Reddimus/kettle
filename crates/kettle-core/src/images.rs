@@ -68,6 +68,8 @@ pub struct Placement<I = ImageData> {
     pub id: Option<u32>,
     /// Kitty placement id (`p=`); zero is anonymous.
     pub placement_id: u32,
+    /// Paint source pixels one to one, even on a fractional cell grid.
+    pub natural_size: bool,
     /// Raw Kitty placement geometry. Retained so display/DPI changes can
     /// recompute crop, offsets, and destination size from protocol intent.
     pub kitty_params: Option<PlacementParams>,
@@ -127,6 +129,7 @@ impl<I> Placement<I> {
             source_crop: self.source_crop,
             id: self.id,
             placement_id: self.placement_id,
+            natural_size: self.natural_size,
             kitty_params: self.kitty_params,
             z: self.z,
         }
@@ -657,6 +660,7 @@ mod tests {
                     source_crop: None,
                     id: None,
                     placement_id: 0,
+                    natural_size: false,
                     kitty_params: None,
                     z: 0,
                 })
@@ -686,6 +690,7 @@ mod tests {
                 source_crop: None,
                 id: Some(1),
                 placement_id: 0,
+                natural_size: false,
                 kitty_params: None,
                 z: 0,
             },
@@ -703,6 +708,7 @@ mod tests {
                 source_crop: None,
                 id: Some(2),
                 placement_id: 0,
+                natural_size: false,
                 kitty_params: None,
                 z: 0,
             },
@@ -720,6 +726,7 @@ mod tests {
                 source_crop: None,
                 id: Some(3),
                 placement_id: 0,
+                natural_size: false,
                 kitty_params: None,
                 z: 0,
             },

@@ -2535,6 +2535,7 @@ mod tests {
             source_crop: None,
             id: Some(1),
             placement_id: 0,
+            natural_size: false,
             kitty_params: None,
             z: 0,
         };

@@ -962,6 +962,7 @@ impl World {
                     source_crop: None,
                     id: Some(id),
                     placement_id: 0,
+                    natural_size: false,
                     kitty_params: None,
                     z: 0,
                 }
@@ -1476,6 +1477,7 @@ fn a_paced_attempt_leaves_the_image_cache_alone() {
         source_crop: None,
         id: Some(7),
         placement_id: 0,
+        natural_size: false,
         kitty_params: None,
         z: 0,
     };

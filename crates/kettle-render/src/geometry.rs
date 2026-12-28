@@ -145,10 +145,7 @@ pub(crate) fn inline_placement_geometry(
 ) -> (Rect4, [f32; 4]) {
     let x = base_x + (placement.col as f32 + placement.x_offset_cells as f32) * cell_width;
     let y = base_y + (row as f32 + placement.y_offset_cells as f32) * cell_height;
-    if placement
-        .kitty_params
-        .is_some_and(|params| params.columns == 0 && params.rows == 0)
-    {
+    if placement.natural_size {
         // Align the original pixel grid before applying a fractional scroll
         // crop. The rounded PTY size cannot recover exact source dimensions.
         let (width, height) = placement.source_rect.map_or(

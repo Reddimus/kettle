@@ -41,7 +41,7 @@ use super::{
     RelEntry, SharedTerm, SyncFlushContext, TermSize, VersionedPtyGeometry, VirtualEntry,
     advance_terminal_bytes_with_commit_hook, apply_graphics_batch, apply_graphics_event,
     chunk_needs_graphics_gate, clear_reflowed_regular_placements, commit_local_geometry,
-    receive_pty_chunk, recompute_kitty_placements, scroll_regular_placements,
+    receive_pty_chunk, recompute_image_placements, scroll_regular_placements,
 };
 use crate::event::{OutputWakeGate, TermEvent};
 use crate::{EventProxy, ImageData, Waker};
@@ -73,6 +73,7 @@ fn placement(id: u32) -> Placement {
         source_crop: None,
         id: Some(id),
         placement_id: 1,
+        natural_size: true,
         kitty_params: Some(PlacementParams::default()),
         z: 0,
     }
@@ -122,10 +123,15 @@ fn sixel_reserves_whole_cells_but_draws_only_the_raster() {
     let images = pane.images.lock().unwrap();
     let placed = &images[0];
     assert_eq!((placed.cell_cols, placed.cell_rows), (2, 1));
+    assert!(placed.natural_size);
     close(placed.display_cols, 1.25);
     close(placed.display_rows, 1.0 / 3.0);
     drop(images);
     assert_eq!(pane.term.lock().unwrap().grid()[Line(1)][Column(0)].c, 'X');
+    pane.resize(20, 12, 0);
+    let images = pane.images.lock().unwrap();
+    close(images[0].display_cols, 1.2);
+    close(images[0].display_rows, 0.6);
 }
 
 #[test]
@@ -154,14 +160,20 @@ fn iterm_inline_box_controls_render_extent_and_following_text() {
         ),
         ("width=15;height=1", (15, 1), (5.0, 1.0)),
         ("width=65px;preserveAspectRatio=0", (7, 2), (6.5, 1.3)),
-        ("width=auto;height=auto", (3, 1), (3.0, 0.6)),
+        ("width=3", (3, 1), (3.0, 0.6)),
+        ("width=auto;height=auto", (1, 1), (1.0, 0.2)),
         ("", (3, 1), (3.0, 0.6)),
     ] {
         for synchronized in [false, true] {
             let rows = 12.max(cells.1 + 1);
             let mut pane = SyncGraphicsHarness::sized(20, rows, TermConfig::default(), true);
             pane.geometry.lock().unwrap().geometry = PtyGeometry::from_cell_size(20, rows, 10, 20);
-            pane.feed(b"  ");
+            let column = if args == "width=auto;height=auto" {
+                19
+            } else {
+                2
+            };
+            pane.feed(&[b' '; 19][..column]);
             let osc = format!("\x1b]1337;File=inline=1;{args}:{png}\x07");
             if synchronized {
                 pane.feed(b"\x1b[?2026h");
@@ -177,8 +189,9 @@ fn iterm_inline_box_controls_render_extent_and_following_text() {
             let [placed] = images.as_slice() else {
                 panic!("expected one image for {args}")
             };
-            assert_eq!((placed.col, placed.abs_line), (2, 0));
+            assert_eq!((placed.col, placed.abs_line), (column, 0));
             assert_eq!((placed.cell_cols, placed.cell_rows), cells, "{args}");
+            assert_eq!(placed.natural_size, args.is_empty(), "{args}");
             close(placed.display_cols, drawn.0);
             close(placed.display_rows, drawn.1);
             assert_eq!(
@@ -751,7 +764,7 @@ fn cropped_kitty_image_still_scrolls_after_a_pixel_resize() {
         for height in [40, 44, 40] {
             let resized = PtyGeometry::new(8, 4, 88, height);
             commit_local_geometry(&harness.term, &harness.geometry, resized, None);
-            recompute_kitty_placements(&mut harness.images.lock().unwrap(), resized);
+            recompute_image_placements(&mut harness.images.lock().unwrap(), resized);
             if height == 40 {
                 assert_eq!(
                     harness.images.lock().unwrap()[0].cell_rows,
@@ -815,7 +828,7 @@ fn resized_natural_crop_uses_its_last_painted_row_for_deletion() {
         harness.feed(b"\x1b[2S");
         let resized = PtyGeometry::new(8, 4, 80, 40);
         commit_local_geometry(&harness.term, &harness.geometry, resized, None);
-        recompute_kitty_placements(&mut harness.images.lock().unwrap(), resized);
+        recompute_image_placements(&mut harness.images.lock().unwrap(), resized);
         assert_eq!(harness.active_ids(), [1]);
         harness.feed(b"\x1b_Ga=d,d=y,y=3\x1b\\");
         assert_eq!(!harness.active_ids().is_empty(), survives, "{height}px");
@@ -1809,7 +1822,7 @@ fn plain_scroll_and_resize_share_one_graphics_order() {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let resized = PtyGeometry::new(8, 4, 160, 40);
         commit_local_geometry(&term, &geometry, resized, None);
-        recompute_kitty_placements(&mut images.lock().unwrap(), resized);
+        recompute_image_placements(&mut images.lock().unwrap(), resized);
         order.lock().unwrap().push("graphics-resize");
     }
     if !graphics_related {

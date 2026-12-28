@@ -1077,6 +1077,7 @@ fn a_builtin_block_cursor_preserves_inline_images_and_pane_outlines() {
         source_crop: None,
         id: None,
         placement_id: 0,
+        natural_size: false,
         kitty_params: None,
         z: 0,
     }];

@@ -31,6 +31,7 @@ fn placement() -> Placement {
         source_crop: None,
         id: Some(10),
         placement_id: 7,
+        natural_size: false,
         kitty_params: None,
         z: -2,
     }

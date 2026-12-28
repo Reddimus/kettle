@@ -1614,6 +1614,7 @@ fn image_cells_for_pixels(pixels: u32, cells: usize, total_pixels: u16) -> (usiz
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct ResolvedPlacement {
+    natural_size: bool,
     source_rect: Option<ImageSourceRect>,
     cell_cols: usize,
     cell_rows: usize,
@@ -1625,6 +1626,23 @@ struct ResolvedPlacement {
 
 // Bound the number of line advances a single image can request.
 const MAX_IMAGE_LINE_ADVANCE: usize = 256;
+
+fn resolve_natural_placement(image: &crate::ImageData, geometry: PtyGeometry) -> ResolvedPlacement {
+    let (cell_cols, display_cols) =
+        image_cells_for_pixels(image.width, geometry.columns, geometry.pixel_width);
+    let (cell_rows, display_rows) =
+        image_cells_for_pixels(image.height, geometry.rows, geometry.pixel_height);
+    ResolvedPlacement {
+        natural_size: true,
+        source_rect: None,
+        cell_cols,
+        cell_rows,
+        x_offset_cells: 0.0,
+        y_offset_cells: 0.0,
+        display_cols: f64::from(display_cols),
+        display_rows: f64::from(display_rows),
+    }
+}
 
 fn resolve_iterm_placement(
     image: &crate::ImageData,
@@ -1679,6 +1697,9 @@ fn resolve_iterm_placement(
     // Round to the renderer's cell precision before counting lines. A ratio
     // such as 100px * 12/30 can otherwise land just above a whole-cell edge.
     Some(ResolvedPlacement {
+        natural_size: scale == 1.0
+            && size.width == Dimension::Auto
+            && size.height == Dimension::Auto,
         source_rect: None,
         cell_cols: (cols as f32).ceil() as usize,
         cell_rows: (rows as f32).ceil() as usize,
@@ -1798,6 +1819,7 @@ fn resolve_kitty_placement(
             height: source_height as f32,
         });
     Some(ResolvedPlacement {
+        natural_size: params.columns == 0 && params.rows == 0,
         source_rect,
         cell_cols,
         cell_rows,
@@ -1829,13 +1851,17 @@ fn kitty_cursor_movement(
         .then_some((cell_cols.min(max), cell_rows.saturating_sub(1).min(max)))
 }
 
-fn recompute_kitty_placements(placements: &mut Vec<Placement>, geometry: PtyGeometry) {
+fn recompute_image_placements(placements: &mut Vec<Placement>, geometry: PtyGeometry) {
     placements.retain_mut(|placement| {
-        let Some(params) = placement.kitty_params else {
+        let resolved = if let Some(params) = placement.kitty_params {
+            let Some(resolved) = resolve_kitty_placement(&placement.img, params, geometry) else {
+                return false;
+            };
+            resolved
+        } else if placement.natural_size {
+            resolve_natural_placement(&placement.img, geometry)
+        } else {
             return true;
-        };
-        let Some(resolved) = resolve_kitty_placement(&placement.img, params, geometry) else {
-            return false;
         };
         placement.cell_cols = resolved.cell_cols;
         placement.x_offset_cells = resolved.x_offset_cells;
@@ -9015,6 +9041,7 @@ impl Terminal {
                 source_crop: None,
                 id: Some(*cimg),
                 placement_id: *placement_id,
+                natural_size: resolved.natural_size,
                 kitty_params: Some(e.params),
                 z: e.z,
             });
@@ -9282,13 +9309,13 @@ impl Terminal {
                 .fetch_add(1, std::sync::atomic::Ordering::Release);
         } else if local_changed {
             if let Ok(mut placements) = self.images.lock() {
-                recompute_kitty_placements(&mut placements, desired);
+                recompute_image_placements(&mut placements, desired);
             }
             let mut inactive = self
                 .inactive_graphics
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            recompute_kitty_placements(&mut inactive.placements, desired);
+            recompute_image_placements(&mut inactive.placements, desired);
         }
         self.cols = desired.columns;
         self.rows = desired.rows;
@@ -10599,6 +10626,7 @@ fn placeholder_tile_placement(
         source_crop: None,
         id: Some(resolved.image_id),
         placement_id: virtual_image.placement_id,
+        natural_size: false,
         kitty_params: None,
         z: virtual_image.z,
     })
@@ -10770,6 +10798,7 @@ fn apply_kitty_delete(
                     source_crop: None,
                     id: Some(id),
                     placement_id,
+                    natural_size: resolved.natural_size,
                     kitty_params: Some(entry.params),
                     z: entry.z,
                 },
@@ -11436,24 +11465,7 @@ fn place_image(
                 .ok_or(GraphicsAdmissionError::InvalidGeometry)?,
             None,
         ),
-        PlacementGeometry::Natural => {
-            let (cell_cols, display_cols) =
-                image_cells_for_pixels(data.width, geometry.columns, geometry.pixel_width);
-            let (cell_rows, display_rows) =
-                image_cells_for_pixels(data.height, geometry.rows, geometry.pixel_height);
-            (
-                ResolvedPlacement {
-                    source_rect: None,
-                    cell_cols,
-                    cell_rows,
-                    x_offset_cells: 0.0,
-                    y_offset_cells: 0.0,
-                    display_cols: f64::from(display_cols),
-                    display_rows: f64::from(display_rows),
-                },
-                None,
-            )
-        }
+        PlacementGeometry::Natural => (resolve_natural_placement(&data, geometry), None),
     };
     let cell_cols = resolved.cell_cols;
     let cell_rows = resolved.cell_rows;
@@ -11549,6 +11561,7 @@ fn place_image(
             source_crop: None,
             id,
             placement_id,
+            natural_size: resolved.natural_size,
             kitty_params: params,
             z,
         });

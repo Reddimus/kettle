@@ -221,6 +221,7 @@ fn image(id: u32) -> kettle_core::Placement {
         source_crop: None,
         id: Some(id),
         placement_id: 0,
+        natural_size: false,
         kitty_params: None,
         z: 0,
     }
