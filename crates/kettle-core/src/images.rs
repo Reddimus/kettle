@@ -70,8 +70,8 @@ pub struct Placement<I = ImageData> {
     pub placement_id: u32,
     /// Paint source pixels one to one, even on a fractional cell grid.
     pub natural_size: bool,
-    /// Grid top used to snap a natural raster across padding changes.
-    pub raster_grid_top: Option<f32>,
+    /// Original grid top and physical cell height for a translated raster.
+    pub raster_grid: Option<(f32, f32)>,
     /// Protocol request for placements that track changes to cell pixel size.
     pub resize_geometry: Option<kettle_vt::PlacementGeometry>,
     /// z-index; images are drawn in ascending z order.
@@ -100,7 +100,7 @@ impl Placement {
     pub fn natural_pixel_rows(&self, grid_top: f32, offset: f32) -> (f32, f32) {
         // Rounding a half pixel changes direction across zero. Snap on the
         // original grid, then translate by whole pixels at every scroll depth.
-        let reference = self.raster_grid_top.unwrap_or(grid_top);
+        let reference = self.raster_grid.map_or(grid_top, |(top, _)| top);
         let shift = (grid_top - 0.5).ceil() - (reference - 0.5).ceil();
         let y = reference + offset;
         let height = self
@@ -135,7 +135,10 @@ impl Placement {
         // The PTY rounds the whole grid to a pixel. At the smallest possible
         // row height, snapping the raster origin can add another half pixel.
         let pixels = f64::from(self.img.height) * fraction;
-        let min_cell = (pixels / self.display_rows - 0.5 / screen_lines as f64).max(1.0);
+        let min_cell = self.raster_grid.map_or_else(
+            || (pixels / self.display_rows - 0.5 / screen_lines as f64).max(1.0),
+            |(_, height)| f64::from(height),
+        );
         (skipped as f64 - self.y_offset_cells) * min_cell < pixels + 0.5
     }
 
@@ -187,7 +190,7 @@ impl<I> Placement<I> {
             id: self.id,
             placement_id: self.placement_id,
             natural_size: self.natural_size,
-            raster_grid_top: self.raster_grid_top,
+            raster_grid: self.raster_grid,
             resize_geometry: self.resize_geometry,
             z: self.z,
         }
@@ -720,7 +723,7 @@ mod tests {
                     id: None,
                     placement_id: 0,
                     natural_size: false,
-                    raster_grid_top: None,
+                    raster_grid: None,
                     resize_geometry: None,
                     z: 0,
                 })
@@ -751,7 +754,7 @@ mod tests {
                 id: Some(1),
                 placement_id: 0,
                 natural_size: false,
-                raster_grid_top: None,
+                raster_grid: None,
                 resize_geometry: None,
                 z: 0,
             },
@@ -770,7 +773,7 @@ mod tests {
                 id: Some(2),
                 placement_id: 0,
                 natural_size: false,
-                raster_grid_top: None,
+                raster_grid: None,
                 resize_geometry: None,
                 z: 0,
             },
@@ -789,7 +792,7 @@ mod tests {
                 id: Some(3),
                 placement_id: 0,
                 natural_size: false,
-                raster_grid_top: None,
+                raster_grid: None,
                 resize_geometry: None,
                 z: 0,
             },

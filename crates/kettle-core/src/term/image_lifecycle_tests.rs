@@ -74,7 +74,7 @@ fn placement(id: u32) -> Placement {
         id: Some(id),
         placement_id: 1,
         natural_size: true,
-        raster_grid_top: None,
+        raster_grid: None,
         resize_geometry: Some(PlacementGeometry::Kitty(PlacementParams::default())),
         z: 0,
     }
@@ -827,6 +827,45 @@ fn a_natural_image_cropped_to_the_margin_still_scrolls_after_a_pixel_resize() {
     assert_eq!(results, [(true, 3, 1), (true, 3, 1), (false, 3, 1)]);
 }
 
+fn resize_rows(pane: &SyncGraphicsHarness, desired: PtyGeometry, cell_height: f32) {
+    commit_local_geometry(
+        &pane.term,
+        &pane.geometry,
+        desired,
+        Some(TermConfig::default()),
+    );
+    let grid = (60.0, cell_height);
+    super::resize_image_placements(
+        &pane.term,
+        &pane.images,
+        &pane.inactive,
+        grid,
+        desired,
+        grid,
+    );
+}
+
+#[test]
+fn changing_the_row_count_preserves_a_scroll_margin_cut() {
+    // At 16.6px per row the PTY rounds six rows up and seven down.
+    for raster in [SIXEL_691X50, AUTO_ITERM_691X50] {
+        for (cut, scroll, expected) in [
+            ("\x1b[T", "2;4r\x1b[S", (1, 2)),
+            ("\x1b[S", "2;3r\x1b[T", (2, 1)),
+            ("", "2;4r\x1b[S", (1, 2)),
+        ] {
+            let mut pane = SyncGraphicsHarness::sized(96, 6, TermConfig::default(), true);
+            pane.geometry.lock().unwrap().geometry = PtyGeometry::new(96, 6, 691, 100);
+            pane.feed(format!("\x1b[2;1H{raster}\x1b[2;4r{cut}").as_bytes());
+            resize_rows(&pane, PtyGeometry::new(96, 7, 691, 116), 16.6);
+            pane.feed(format!("\x1b[{scroll}").as_bytes());
+            let images = pane.images.lock().unwrap();
+            let placed = &images[0];
+            assert_eq!((placed.abs_line, placed.cell_rows), expected, "{cut:?}");
+        }
+    }
+}
+
 #[test]
 fn cropped_kitty_image_still_scrolls_after_a_pixel_resize() {
     for (cut, scroll, offset) in [("2T", "S", 0), ("2S", "T", 3), ("S\x1b[S", "T", 8)] {
@@ -867,6 +906,10 @@ fn alternate_screen_keeps_the_last_pixels_of_a_tall_sixel_between_reads() {
         pane.feed(format!("\x1b[{scroll}").as_bytes());
         assert_eq!(pane.term.lock().unwrap().grid().history_origin(), origin);
         assert_eq!(pruner.prune_if_changed(&pane.term, &pane.images), visible);
+        if origin == 201 {
+            resize_rows(&pane, PtyGeometry::new(20, 10, 160, 175), 17.5);
+            assert!(pruner.prune_if_changed(&pane.term, &pane.images));
+        }
     }
 }
 
@@ -949,21 +992,7 @@ fn a_shorter_viewport_keeps_the_last_pixel_below_retained_history() {
     let mut pane = SyncGraphicsHarness::sized(20, 10, TermConfig::default(), true);
     pane.geometry.lock().unwrap().geometry = PtyGeometry::new(20, 10, 160, 175);
     pane.feed(b"\x1bPq\"1;1;1;141~\x1b\\\x1b[7S\x1b[3J\x1b[S\x1b[H");
-    let desired = PtyGeometry::new(20, 8, 160, 140);
-    commit_local_geometry(
-        &pane.term,
-        &pane.geometry,
-        desired,
-        Some(TermConfig::default()),
-    );
-    super::resize_image_placements(
-        &pane.term,
-        &pane.images,
-        &pane.inactive,
-        (60.0, 17.5),
-        desired,
-        (60.0, 17.5),
-    );
+    resize_rows(&pane, PtyGeometry::new(20, 8, 160, 140), 17.5);
     let term = pane.term.lock().unwrap();
     let view = term.grid().history_origin() + term.grid().history_size() as u64;
     let images = pane.images.lock().unwrap();

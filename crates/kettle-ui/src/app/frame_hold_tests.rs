@@ -222,7 +222,7 @@ fn image(id: u32) -> kettle_core::Placement {
         id: Some(id),
         placement_id: 0,
         natural_size: false,
-        raster_grid_top: None,
+        raster_grid: None,
         resize_geometry: None,
         z: 0,
     }

@@ -2536,7 +2536,7 @@ mod tests {
             id: Some(1),
             placement_id: 0,
             natural_size: false,
-            raster_grid_top: None,
+            raster_grid: None,
             resize_geometry: None,
             z: 0,
         };

@@ -32,7 +32,7 @@ fn placement() -> Placement {
         id: Some(10),
         placement_id: 7,
         natural_size: false,
-        raster_grid_top: None,
+        raster_grid: None,
         resize_geometry: None,
         z: -2,
     }

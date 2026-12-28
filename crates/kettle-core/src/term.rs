@@ -1966,20 +1966,22 @@ fn refit_images(
         else {
             return false;
         };
-        if !placement.is_kitty() {
-            if placement.natural_size && resolved.natural_size && old_grid.1 == grid.1 {
-                placement.raster_grid_top.get_or_insert(old_grid.0);
-            } else {
-                if placement.abs_line < oldest && !crop_evicted_rows(placement, oldest, old_grid) {
-                    return false;
-                }
-                placement.raster_grid_top = None;
-            }
-        }
-        placement.natural_size = resolved.natural_size;
         placement.cell_cols = resolved.cell_cols;
         placement.x_offset_cells = resolved.x_offset_cells;
         placement.display_cols = resolved.display_cols;
+        if !placement.is_kitty() {
+            if placement.natural_size && resolved.natural_size && old_grid.1 == grid.1 {
+                // The PTY rounds the entire viewport. Adding a row must
+                // not turn an exact margin fit into a crossing.
+                placement.raster_grid.get_or_insert(old_grid);
+                return true;
+            }
+            if placement.abs_line < oldest && !crop_evicted_rows(placement, oldest, old_grid) {
+                return false;
+            }
+            placement.raster_grid = None;
+        }
+        placement.natural_size = resolved.natural_size;
         placement.source_rect = resolved.source_rect;
 
         if let Some(crop) = placement.source_crop {
@@ -9170,7 +9172,7 @@ impl Terminal {
                 id: Some(*cimg),
                 placement_id: *placement_id,
                 natural_size: resolved.natural_size,
-                raster_grid_top: None,
+                raster_grid: None,
                 resize_geometry: Some(PlacementGeometry::Kitty(e.params)),
                 z: e.z,
             });
@@ -10778,7 +10780,7 @@ fn placeholder_tile_placement(
         id: Some(resolved.image_id),
         placement_id: virtual_image.placement_id,
         natural_size: false,
-        raster_grid_top: None,
+        raster_grid: None,
         resize_geometry: None,
         z: virtual_image.z,
     })
@@ -10951,7 +10953,7 @@ fn apply_kitty_delete(
                     id: Some(id),
                     placement_id,
                     natural_size: resolved.natural_size,
-                    raster_grid_top: None,
+                    raster_grid: None,
                     resize_geometry: Some(PlacementGeometry::Kitty(entry.params)),
                     z: entry.z,
                 },
@@ -11705,8 +11707,8 @@ fn place_image(
             id,
             placement_id,
             natural_size: resolved.natural_size,
+            raster_grid: None,
             // A fitted or explicitly sized iTerm2 box keeps its original cell extent.
-            raster_grid_top: None,
             resize_geometry: (resolved.natural_size
                 || matches!(request, PlacementGeometry::Kitty(_)))
             .then_some(request),

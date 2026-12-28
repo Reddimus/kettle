@@ -22,7 +22,7 @@ fn placement_at(abs_line: u64) -> Placement {
         id: Some(1),
         placement_id: 0,
         natural_size: false,
-        raster_grid_top: None,
+        raster_grid: None,
         resize_geometry: None,
         z: 0,
     }
@@ -201,7 +201,7 @@ fn kitty_offsets_and_fractional_extent_reach_the_gpu_destination() {
         id: Some(1),
         placement_id: 2,
         natural_size: false,
-        raster_grid_top: None,
+        raster_grid: None,
         resize_geometry: None,
         z: 0,
     };
