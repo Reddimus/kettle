@@ -1882,7 +1882,7 @@ fn resolve_placement(
 }
 
 fn crop_evicted_rows(p: &mut Placement, oldest: u64, (top, cell_height): (f32, f32)) -> bool {
-    if p.abs_line >= oldest || p.resize_geometry.is_none() || p.is_kitty() {
+    if p.abs_line >= oldest || p.is_kitty() {
         return true;
     }
     let skipped = oldest - p.abs_line;
@@ -1925,16 +1925,14 @@ fn resize_image_placements(
     inactive: &InactiveGraphics,
     old_grid: (f32, f32),
     desired: PtyGeometry,
+    cell_height: f32,
 ) {
     let (active_origin, inactive_origin) = {
         let term = term.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         (term.grid().history_origin(), term.inactive_history_origin())
     };
     let refit = |placements: &mut Vec<Placement>, oldest| {
-        if oldest != 0 {
-            placements.retain_mut(|p| crop_evicted_rows(p, oldest, old_grid));
-        }
-        recompute_image_placements(placements, desired);
+        refit_images(placements, desired, oldest, old_grid, cell_height);
     };
     if let Ok(mut placements) = images.lock() {
         refit(&mut placements, active_origin);
@@ -1945,7 +1943,18 @@ fn resize_image_placements(
     refit(&mut inactive.placements, inactive_origin);
 }
 
+#[cfg(test)]
 fn recompute_image_placements(placements: &mut Vec<Placement>, geometry: PtyGeometry) {
+    refit_images(placements, geometry, 0, (0.0, 0.0), geometry.row_height());
+}
+
+fn refit_images(
+    placements: &mut Vec<Placement>,
+    geometry: PtyGeometry,
+    oldest: u64,
+    old_grid: (f32, f32),
+    cell_height: f32,
+) {
     placements.retain_mut(|placement| {
         let Some(request) = placement.resize_geometry else {
             return true;
@@ -1954,6 +1963,13 @@ fn recompute_image_placements(placements: &mut Vec<Placement>, geometry: PtyGeom
         else {
             return false;
         };
+        // Keep the original pixel alignment while scrolling through history.
+        // Reanchoring at a fractional row can shift a natural raster by a pixel.
+        let same_raster =
+            placement.natural_size && resolved.natural_size && old_grid.1 == cell_height;
+        if !same_raster && !crop_evicted_rows(placement, oldest, old_grid) {
+            return false;
+        }
         placement.natural_size = resolved.natural_size;
         placement.cell_cols = resolved.cell_cols;
         placement.x_offset_cells = resolved.x_offset_cells;
@@ -9442,6 +9458,7 @@ impl Terminal {
                 &self.inactive_graphics,
                 old_grid,
                 desired,
+                cell_height,
             );
         }
         self.cols = desired.columns;

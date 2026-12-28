@@ -898,6 +898,34 @@ fn resizing_after_history_eviction_preserves_only_the_visible_tail() {
 }
 
 #[test]
+fn a_shorter_viewport_keeps_the_last_pixel_below_retained_history() {
+    let mut pane = SyncGraphicsHarness::sized(20, 10, TermConfig::default(), true);
+    pane.geometry.lock().unwrap().geometry = PtyGeometry::new(20, 10, 160, 175);
+    pane.feed(b"\x1bPq\"1;1;1;141~\x1b\\\x1b[7S\x1b[3J\x1b[S\x1b[H");
+    let desired = PtyGeometry::new(20, 8, 160, 140);
+    commit_local_geometry(
+        &pane.term,
+        &pane.geometry,
+        desired,
+        Some(TermConfig::default()),
+    );
+    super::resize_image_placements(
+        &pane.term,
+        &pane.images,
+        &pane.inactive,
+        (60.0, 17.5),
+        desired,
+        17.5,
+    );
+    let term = pane.term.lock().unwrap();
+    let view = term.grid().history_origin() + term.grid().history_size() as u64;
+    let images = pane.images.lock().unwrap();
+    let p = &images[0];
+    let (y, height) = p.natural_pixel_rows(60.0 - (view - p.abs_line) as f32 * 17.5);
+    assert_eq!(y + height, 61.0);
+}
+
+#[test]
 fn history_eviction_uses_the_snapped_origin_of_a_margin_crop() {
     let mut pane = SyncGraphicsHarness::sized(20, 14, TermConfig::default(), true);
     pane.feed(b"\x1b[2;13r\x1b[2;1H\x1bPq\"1;1;1;100~\x1b\\\x1b[3S\x1b[r");
@@ -913,6 +941,7 @@ fn history_eviction_uses_the_snapped_origin_of_a_margin_crop() {
         &pane.inactive,
         (60.0, 17.5),
         PtyGeometry::from_cell_size(20, 14, 10, 10),
+        10.0,
     );
     let images = pane.images.lock().unwrap();
     assert_eq!(images[0].abs_line, 2);
