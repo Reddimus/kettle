@@ -428,7 +428,7 @@ jobs:
           path: ${{ runner.temp }}/media-viewer
           if-no-files-found: warn
           retention-days: 7
-      - name: Confirmation dialogs and multiline paste (Linux)
+      - name: Centered confirmation dialogs (Linux)
         if: runner.os == 'Linux'
         timeout-minutes: 2
         env:
@@ -436,8 +436,6 @@ jobs:
         run: |
           env -u WAYLAND_DISPLAY xvfb-run -a python3 scripts/check-confirmation-smoke.py \
             --kettle ./target/release/kettle --out "$RUNNER_TEMP/confirmations"
-          env -u WAYLAND_DISPLAY xvfb-run -a python3 scripts/check-live-ui-smoke.py raw-paste \
-            --isolated-clipboard --kettle ./target/release/kettle --out-dir "$RUNNER_TEMP/confirmations/raw-paste"
       - name: Upload confirmation evidence
         if: always() && runner.os == 'Linux'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

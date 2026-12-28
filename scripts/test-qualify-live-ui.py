@@ -39,11 +39,14 @@ class QualificationReceipts(unittest.TestCase):
             for i in range(3)
         ]
 
-    def test_all_seven_need_300_repetitions_across_three_allocations(self):
+    def test_every_scenario_needs_300_repetitions_across_three_allocations(self):
         result = qualification.summarize(self.receipts())
         self.assertEqual(result["counts"], dict.fromkeys(qualification.SCENARIOS, 300))
-        self.assertEqual(len(result["counts"]), 7)
-        self.assertEqual(result["counts"]["window-app-id"], 300)
+        self.assertEqual(
+            set(result["counts"]),
+            {"search-history", "text-presentation", "split-exit-resize", "program-keys",
+             "color-scheme", "steady-uploads", "window-app-id", "raw-paste", "selection-autoscroll"},
+        )
         self.assertEqual(result["allocations"], 3)
         with self.assertRaises(ValueError):
             qualification.summarize(self.receipts()[:2])
@@ -642,6 +645,16 @@ class CampaignAdmission(unittest.TestCase):
             self.assertEqual(sum(receipt["counts"].values()), 0)
             self.assertIn("dirty checkout", receipt["admission_error"])
 
+    def test_paste_requires_explicit_clipboard_isolation(self):
+        live = qualification.load_live()
+        with (
+            tempfile.TemporaryDirectory() as scratch,
+            patch.object(live.platform, "system", return_value="Linux"),
+            patch.object(live, "LiveKettle", object),
+            self.assertRaisesRegex(SystemExit, "isolated-clipboard"),
+        ):
+            qualification.run_case("raw-paste", Path("binary"), Path(scratch))
+
     def test_invalid_manifest_keeps_a_failed_zero_count_receipt(self):
         for kind in ("missing", "malformed", "directory"):
             with self.subTest(kind=kind), tempfile.TemporaryDirectory() as scratch:
@@ -658,6 +671,7 @@ class CampaignAdmission(unittest.TestCase):
                         [
                             "qualify",
                             "run",
+                            "--isolated-clipboard",
                             "--kettle",
                             str(root / "binary"),
                             "--out",
@@ -793,7 +807,7 @@ class CampaignAdmission(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(receipt["status"], "PASS")
         self.assertEqual(receipt["counts"], dict.fromkeys(qualification.SCENARIOS, 100))
-        self.assertEqual(calls, 700)
+        self.assertEqual(calls, 100 * len(qualification.SCENARIOS))
 
     def test_first_failure_stops_without_retries_or_an_earned_pass(self):
         code, receipt, calls = self.campaign({"passed": False})

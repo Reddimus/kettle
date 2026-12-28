@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Repeat the seven Linux UI scenarios against one fixed artifact."""
+"""Repeat Linux UI scenarios against one fixed artifact."""
 
 import argparse
 import hashlib
@@ -21,6 +21,8 @@ SCENARIOS = (
     "color-scheme",
     "steady-uploads",
     "window-app-id",
+    "selection-autoscroll",
+    "raw-paste",
 )
 REPO = Path(__file__).resolve().parents[1]
 HELPER = REPO / "scripts/check-live-ui-smoke.py"
@@ -176,7 +178,7 @@ def stop_owned_tree(live, proc, out, subreaper=None):
     return receipt
 
 
-def run_case(case, binary, out):
+def run_case(case, binary, out, *, isolated_clipboard=False):
     """Keep fixture cleanup and its result observable even on an interrupt."""
     # Scenarios pass artifact paths to programs whose PTY cwd is independent.
     out = out.resolve()
@@ -214,6 +216,8 @@ def run_case(case, binary, out):
         function = getattr(live, "run_" + case.replace("-", "_"))
         if case == "steady-uploads":
             function(str(binary), out, screenshots_only=True)
+        elif case == "raw-paste":
+            function(str(binary), out, isolated_clipboard=isolated_clipboard)
         else:
             function(str(binary), out)
         receipt["status"] = "PASS"
@@ -255,7 +259,7 @@ def run_case(case, binary, out):
     return 0 if receipt["status"] == "PASS" else 1
 
 
-def invoke_case(case, binary, out, timeout=300):
+def invoke_case(case, binary, out, timeout=300, *, isolated_clipboard=False):
     out.mkdir(mode=0o700)
     command = [
         sys.executable,
@@ -268,6 +272,8 @@ def invoke_case(case, binary, out, timeout=300):
         "--out",
         str(out),
     ]
+    if case == "raw-paste" and isolated_clipboard:
+        command.append("--isolated-clipboard")
     started = time.monotonic()
     live = load_live()
     scope = live.LinuxSubreaperScope.acquire() if platform.system() == "Linux" else None
@@ -381,7 +387,7 @@ def identity(binary):
     }
 
 
-def campaign(binary, out, allocation, expected):
+def campaign(binary, out, allocation, expected, *, isolated_clipboard=False):
     out.mkdir(mode=0o700, parents=True, exist_ok=False)
     receipt = {
         "expected_identity": str(expected) if isinstance(expected, Path) else expected,
@@ -411,7 +417,10 @@ def campaign(binary, out, allocation, expected):
         with (out / "runs.jsonl").open("w", encoding="utf-8") as records:
             for repetition in range(1, 101):
                 for case in SCENARIOS:
-                    result = invoke_case(case, binary, out / f"{repetition:03d}-{case}")
+                    result = invoke_case(
+                        case, binary, out / f"{repetition:03d}-{case}",
+                        isolated_clipboard=isolated_clipboard,
+                    )
                     result["repetition"] = repetition
                     records.write(json.dumps(result) + "\n")
                     records.flush()
@@ -443,6 +452,11 @@ def main():
         command = sub.add_parser(name)
         command.add_argument("--kettle", type=Path, required=True)
         command.add_argument("--out", type=Path, required=True)
+        if name in ("run", "case"):
+            command.add_argument(
+                "--isolated-clipboard", action="store_true", required=name == "run",
+                help="allow paste testing on a disposable desktop",
+            )
         if name == "run":
             command.add_argument("--allocation", required=True)
             command.add_argument("--identity", type=Path, required=True)
@@ -453,13 +467,14 @@ def main():
     command.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     if args.command == "case":
-        return run_case(args.scenario, args.kettle, args.out)
+        return run_case(args.scenario, args.kettle, args.out, isolated_clipboard=args.isolated_clipboard)
     if args.command == "run":
         return campaign(
             args.kettle,
             args.out,
             args.allocation,
             args.identity,
+            isolated_clipboard=args.isolated_clipboard,
         )
     if args.command == "manifest":
         save(args.out, identity(args.kettle))
