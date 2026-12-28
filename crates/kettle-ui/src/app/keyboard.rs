@@ -1110,8 +1110,7 @@ pub(super) fn program_key_rule(
 pub(super) struct KettleActionState {
     pub(super) tabs: usize,
     pub(super) current_tab: usize,
-    /// The pane has a Kettle selection (even an empty one a click left), which
-    /// `Shift+Home/End` would extend.
+    /// A held press or selected range keeps Shift+Home/End in Kettle.
     pub(super) selection_exists: bool,
     /// A focus action has a visible pane to move to.
     pub(super) focus_target_exists: bool,
@@ -1765,12 +1764,8 @@ impl App {
             tabs: ws.mux.tabs.len(),
             current_tab: ws.mux.active,
             selection_exists: matches!(action, Action::SelectToTop | Action::SelectToBottom)
-                && pane
-                    .term
-                    .term
-                    .lock()
-                    .ok()
-                    .is_some_and(|t| t.selection.is_some()),
+                && (ws.selecting_pane == ws.mux.active_focus()
+                    || focused_selection_range(ws).is_some()),
             focus_target_exists: self.focus_target_exists(ws, action),
             chord_is_distinct: rule == ProgramKeyRule::WhenKettleIdleAndDistinct
                 && pane

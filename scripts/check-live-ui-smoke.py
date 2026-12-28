@@ -19897,8 +19897,8 @@ def run_program_keys(kettle: str, root: Path) -> Path:
             raise SystemExit(f"program-keys smoke: expected one focused pane: {panes}")
         return hits[0]
 
-    def dispatch(live: LiveKettle, label: str) -> Dict[str, object]:
-        result = live.json_ctl("dispatch_keybind", {"logical": "left", "mods": "shift"})
+    def dispatch(live: LiveKettle, label: str, key: str = "left") -> Dict[str, object]:
+        result = live.json_ctl("dispatch_keybind", {"logical": key, "mods": "shift"})
         write_json(out / f"{label}.dispatch.json", result)
         return result
 
@@ -19929,10 +19929,18 @@ def run_program_keys(kettle: str, root: Path) -> Path:
         log = start_recorder(live, out, PROGRAM_KEYS_RECORDER, pane, "RECORDING-OWNED", "program-keys")
         time.sleep(0.3)
 
-        owned = dispatch(live, "owned")
-        if owned.get("terminal_fallthrough") is not True or owned.get("dispatched") is not False:
-            raise SystemExit(f"program-keys smoke: Shift+Left must go to the owning program: {owned}")
-        analysis["owned_dispatch"] = owned
+        bars = live.json_ctl("ui_geometry")["pane_titlebars"]
+        x, y = rect_center(next(bar["pane_rect"] for bar in bars if bar["pane"] == pane))
+        point = {"x": x, "y": y, "button": "left"}
+        live.ctl("send_mouse", params={"event": "press", **point})
+        if not live.json_ctl("read_screen", {"pane": pane})["selection_present"]:
+            raise SystemExit("program-keys smoke: press missed the program's grid")
+        live.ctl("send_mouse", params={"event": "release", **point})
+        for key, label in [("left", "owned"), ("home", "owned-home"), ("end", "owned-end")]:
+            owned = dispatch(live, label, key)
+            if owned.get("terminal_fallthrough") is not True or owned.get("dispatched") is not False:
+                raise SystemExit(f"program-keys smoke: Shift+{key} must go to the owning program: {owned}")
+            analysis[f"{label}_dispatch"] = owned
         if native:
             require_window_focus(live, "owned")
             before = cols(live)

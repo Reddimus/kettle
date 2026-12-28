@@ -562,8 +562,10 @@ keyboard:
 - Jump to prompt (`Ctrl+Up/Down`, and `Cmd+Up/Down` on macOS), the scroll
   chords, `Shift+Home/End`, tab switching and `Alt+1`-`9` (and `Cmd+1`-`9` and
   `Shift+Cmd+]/[` on macOS) go to the program only when Kettle's action would do nothing: no
-  prompt to jump to, nothing to scroll, one tab, no selection to extend. While
-  the view is scrolled back into history they stay Kettle's, because a key
+  prompt to jump to, nothing to scroll, one tab, no selection to extend.
+  A held press or selected text keeps `Shift+Home/End` in Kettle. A released
+  click alone leaves those keys to the program.
+  While the view is scrolled back into history they stay Kettle's, because a key
   sent to the program would snap the view to the bottom.
 - Pane focus (`Ctrl+Shift+N/P`, and `Cmd+Opt+Arrow` and `Ctrl+Cmd+Arrow` on
   macOS) goes to the program when focus has nowhere to go: a zoomed split,

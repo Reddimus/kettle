@@ -10,7 +10,8 @@ condensed to user-visible changes; for the full original notes, run
 ### Fixed
 
 - Shift+click and Shift+Home or End extend a plain click's selection anchor
-  again, including in scrollback.
+  again, including in scrollback. At the live bottom, programs that own the
+  keyboard keep Shift+Home and Shift+End after a click.
 - Sixel and iTerm2 images scroll with the text when they extend below the
   window. Natural-size images keep fine detail on fractional cell grids.
 - Kitty graphics commands can delete anonymous images by visibility, position
