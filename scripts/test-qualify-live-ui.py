@@ -120,13 +120,14 @@ class CaseSupervision(unittest.TestCase):
                 closed=True, processes=[dict(pid=pid) for pid in (123, 124, 125)]))
         with patch.object(qualification, 'load_live', return_value=live), \
                 patch.object(qualification, 'invoke_case', side_effect=invoke), \
+                patch.object(signal, 'SIGKILL', object(), create=True) as kill, \
                 patch.object(subprocess, 'Popen', side_effect=spawn):
             self.exercise_forced_timeout()
         for replacement in replacements:
             replacement.signal.assert_not_called()
         self.assertEqual(set(owned), {123, 124, 125})
         for handle in owned.values():
-            handle.signal.assert_called_once_with(signal.SIGKILL)
+            handle.signal.assert_called_once_with(kill)
             handle.close.assert_called_once()
 
     @unittest.skipUnless(os.name == "posix", "Unix wait events")

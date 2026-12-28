@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
@@ -1060,11 +1061,11 @@ class ControlRegistryIsolationTests(unittest.TestCase):
         name = live.CTL_OS_DIR_ENV
         self.assertEqual(name, 'KETTLE_TEST_OS_CTL_DIR')
         prefix = 'kettle-smoke-os-ctl-'
-        launch = Mock(side_effect=FileNotFoundError)
         with (
             patch.dict(os.environ, {name: '', 'KETTLE_SMOKE_EXTRA_CONFIG': ''}),
             patch.object(live.atexit, 'register') as at_exit,
-            patch.object(live, 'subprocess', wraps=subprocess, Popen=launch),
+            patch.object(live, 'subprocess', SimpleNamespace(**vars(subprocess))),
+            patch.object(live.subprocess, 'Popen', side_effect=FileNotFoundError) as launch,
             patch.object(live.os, 'waitid', create=True),
         ):
             app = live.LiveKettle('unused', Mock(), Mock(), extra_env={'TERM': 'xterm'})

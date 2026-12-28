@@ -131,6 +131,12 @@ jobs:
       - name: Script and workflow fixtures
         if: runner.os == 'Linux'
         run: just script-fixture-self-test
+      - name: Native smoke fixture regressions (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          python scripts/test-script-regressions.py ControlRegistryIsolationTests
+          python scripts/test-qualify-live-ui.py
       - name: Linux deps
         if: runner.os == 'Linux'
         timeout-minutes: 10
