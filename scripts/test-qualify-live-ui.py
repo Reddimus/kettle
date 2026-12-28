@@ -187,7 +187,7 @@ class CaseSupervision(unittest.TestCase):
                     self.assertLess(time.monotonic(), deadline)
                     time.sleep(0.01)
                 self.assertFalse(live.process_exited_without_reaping(target))
-                receipt = live.terminate_owned_process_group(target, grace_s=0.05)
+                receipt = live.terminate_owned_process_group(target, grace_s=0)
                 self.assertEqual(receipt["pid"], target.pid)
                 self.assertIn(
                     {"signal": -target.returncode, "root_alive": True},

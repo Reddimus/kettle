@@ -225,7 +225,7 @@ def remaining_before(deadline: float, action: str, *, cap: float) -> float:
 
 
 def terminate_owned_process_group(
-    process: subprocess.Popen, *, grace_s: float = 0.5
+    process: subprocess.Popen, *, grace_s: float
 ) -> Dict[str, object]:
     """Terminate one Unix process group created by this helper.
 
@@ -261,7 +261,8 @@ def terminate_owned_process_group(
             pass
         else:
             sent.append({"signal": int(signal.SIGTERM), "root_alive": alive})
-        time.sleep(grace_s)
+        if grace_s:
+            time.sleep(grace_s)
         alive = root_alive()
         try:
             os.killpg(group, signal.SIGKILL)
@@ -6399,7 +6400,10 @@ while True:
                 )
                 self._tracker_sessions.clear()
                 try:
-                    self._termination_receipt = terminate_owned_process_group(self.proc)
+                    # A frozen group cannot handle SIGTERM until resumed.
+                    self._termination_receipt = terminate_owned_process_group(
+                        self.proc, grace_s=0.5 if session_errors else 0
+                    )
                 except Exception as error:
                     session_errors.append(error)
             if session_errors:
@@ -10978,9 +10982,12 @@ def live_helper_selftest() -> None:
             globals()["terminate_owned_pty_session"] = (
                 lambda handle: terminated_race_sessions.append(handle.pid)
             )
-            globals()["terminate_owned_process_group"] = (
-                lambda _process: race_events.append("outer")
-            )
+
+            def terminate_race_group(_process: object, *, grace_s: float = 0.5) -> None:
+                assert grace_s == 0, "a stopped group cannot act on SIGTERM"
+                race_events.append("outer")
+
+            globals()["terminate_owned_process_group"] = terminate_race_group
             try:
                 race_probe._terminate_process()
             finally:
