@@ -1921,6 +1921,7 @@ fn resize_image_placements(
     images: &Images,
     inactive: &InactiveGraphics,
     old_grid: (f32, f32),
+    old_width: u16,
     desired: PtyGeometry,
     grid: (f32, f32),
 ) {
@@ -1929,7 +1930,7 @@ fn resize_image_placements(
         (term.grid().history_origin(), term.inactive_history_origin())
     };
     let refit = |placements: &mut Vec<Placement>, oldest| {
-        refit_images(placements, desired, oldest, old_grid, grid);
+        refit_images(placements, desired, oldest, old_grid, grid, old_width);
     };
     if let Ok(mut placements) = images.lock() {
         refit(&mut placements, active_origin);
@@ -1948,6 +1949,7 @@ fn recompute_image_placements(placements: &mut Vec<Placement>, geometry: PtyGeom
         0,
         (0.0, 0.0),
         (0.0, geometry.row_height()),
+        geometry.pixel_width,
     );
 }
 
@@ -1957,11 +1959,33 @@ fn refit_images(
     oldest: u64,
     old_grid: (f32, f32),
     grid: (f32, f32),
+    old_width: u16,
 ) {
     placements.retain_mut(|placement| {
         let Some(request) = placement.resize_geometry else {
             return true;
         };
+        // The PTY rounds the entire viewport. Adding a row must not move
+        // a margin cut or push an unchanged raster past the height limit.
+        if !placement.is_kitty() && old_grid.1 == grid.1 {
+            if placement.natural_size {
+                let (cols, width) = image_cells_for_pixels(
+                    placement.img.width,
+                    geometry.columns,
+                    geometry.pixel_width,
+                );
+                if matches!(request, PlacementGeometry::Natural)
+                    || cols <= geometry.columns.saturating_sub(placement.col).max(1)
+                {
+                    placement.cell_cols = cols;
+                    placement.display_cols = width;
+                    placement.raster_grid.get_or_insert(old_grid);
+                    return true;
+                }
+            } else if old_width == geometry.pixel_width {
+                return true;
+            }
+        }
         let Some(resolved) = resolve_placement(&placement.img, request, geometry, placement.col)
         else {
             return false;
@@ -1970,12 +1994,6 @@ fn refit_images(
         placement.x_offset_cells = resolved.x_offset_cells;
         placement.display_cols = resolved.display_cols;
         if !placement.is_kitty() {
-            if placement.natural_size && resolved.natural_size && old_grid.1 == grid.1 {
-                // The PTY rounds the entire viewport. Adding a row must
-                // not turn an exact margin fit into a crossing.
-                placement.raster_grid.get_or_insert(old_grid);
-                return true;
-            }
             if placement.abs_line < oldest && !crop_evicted_rows(placement, oldest, old_grid) {
                 return false;
             }
@@ -9466,6 +9484,7 @@ impl Terminal {
                 &self.images,
                 &self.inactive_graphics,
                 old_grid,
+                current.pixel_width,
                 desired,
                 grid,
             );
