@@ -39,7 +39,7 @@ use portable_pty::{CommandBuilder, PtySize};
 use crate::event::{EventProxy, OutputWakeGate, TermEvent, Waker};
 use crate::images::{
     AnimEntry, Animations, ImageSourceCrop, ImageSourceRect, Images, Placement, PlacementParams,
-    RelEntry, RelativeResolver, Relatives, VirtualEntry, Virtuals, WeakPlacement,
+    RasterGrid, RelEntry, RelativeResolver, Relatives, VirtualEntry, Virtuals, WeakPlacement,
     cascade_removed_relatives, prune_and_report_non_empty, relative_origin,
 };
 use crate::persistence::{AsyncFileWriter, AsyncWriterStatus};
@@ -1921,7 +1921,7 @@ fn resize_image_placements(
     images: &Images,
     inactive: &InactiveGraphics,
     old_grid: (f32, f32),
-    old_width: u16,
+    current: PtyGeometry,
     desired: PtyGeometry,
     grid: (f32, f32),
 ) {
@@ -1930,7 +1930,7 @@ fn resize_image_placements(
         (term.grid().history_origin(), term.inactive_history_origin())
     };
     let refit = |placements: &mut Vec<Placement>, oldest| {
-        refit_images(placements, desired, oldest, old_grid, grid, old_width);
+        refit_images(placements, desired, oldest, old_grid, grid, current);
     };
     if let Ok(mut placements) = images.lock() {
         refit(&mut placements, active_origin);
@@ -1949,42 +1949,39 @@ fn recompute_image_placements(placements: &mut Vec<Placement>, geometry: PtyGeom
         0,
         (0.0, 0.0),
         (0.0, geometry.row_height()),
-        geometry.pixel_width,
+        geometry,
     );
 }
 
 fn refit_images(
     placements: &mut Vec<Placement>,
-    geometry: PtyGeometry,
+    desired: PtyGeometry,
     oldest: u64,
     old_grid: (f32, f32),
     grid: (f32, f32),
-    old_width: u16,
+    current: PtyGeometry,
 ) {
     placements.retain_mut(|placement| {
         let Some(request) = placement.resize_geometry else {
             return true;
         };
-        // The PTY rounds the entire viewport. Adding a row must not move
-        // a margin cut or push an unchanged raster past the height limit.
-        if !placement.is_kitty() && old_grid.1 == grid.1 {
-            if placement.natural_size {
-                let (cols, width) = image_cells_for_pixels(
-                    placement.img.width,
-                    geometry.columns,
-                    geometry.pixel_width,
-                );
-                if matches!(request, PlacementGeometry::Natural)
-                    || cols <= geometry.columns.saturating_sub(placement.col).max(1)
-                {
-                    placement.cell_cols = cols;
-                    placement.display_cols = width;
-                    placement.raster_grid.get_or_insert(old_grid);
-                    return true;
-                }
-            } else if old_width == geometry.pixel_width {
+        // The PTY rounds the whole viewport. Keep the original row scale
+        // through width refits so a margin cut stays on the same row.
+        let mut geometry = desired;
+        let kitty = placement.is_kitty();
+        let same_height = !kitty && old_grid.1 == grid.1;
+        if same_height {
+            let reference = placement.raster_grid.get_or_insert(RasterGrid {
+                top: old_grid.0,
+                cell_height: old_grid.1,
+                rows: current.rows,
+                pixel_height: current.pixel_height,
+            });
+            if current.pixel_width == geometry.pixel_width {
                 return true;
             }
+            geometry.rows = reference.rows;
+            geometry.pixel_height = reference.pixel_height;
         }
         let Some(resolved) = resolve_placement(&placement.img, request, geometry, placement.col)
         else {
@@ -1993,11 +1990,18 @@ fn refit_images(
         placement.cell_cols = resolved.cell_cols;
         placement.x_offset_cells = resolved.x_offset_cells;
         placement.display_cols = resolved.display_cols;
-        if !placement.is_kitty() {
+        if !kitty {
+            if same_height && placement.natural_size && resolved.natural_size {
+                return true;
+            }
             if placement.abs_line < oldest && !crop_evicted_rows(placement, oldest, old_grid) {
                 return false;
             }
-            placement.raster_grid = None;
+            if !same_height {
+                placement.raster_grid = None;
+            } else if let Some(reference) = &mut placement.raster_grid {
+                reference.top = grid.0;
+            }
         }
         placement.natural_size = resolved.natural_size;
         placement.source_rect = resolved.source_rect;
@@ -9484,7 +9488,7 @@ impl Terminal {
                 &self.images,
                 &self.inactive_graphics,
                 old_grid,
-                current.pixel_width,
+                current,
                 desired,
                 grid,
             );

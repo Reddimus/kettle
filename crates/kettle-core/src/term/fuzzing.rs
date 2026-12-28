@@ -291,7 +291,7 @@ impl SyncGraphicsHarness {
                 &self.images,
                 &self.inactive,
                 (0.0, current.row_height()),
-                current.pixel_width,
+                current,
                 desired,
                 (0.0, desired.row_height()),
             );

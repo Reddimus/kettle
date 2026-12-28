@@ -777,7 +777,7 @@ fn auto_iterm_fits_again_when_cells_shrink_and_recovers_its_pixel_size() {
             0,
             (0.0, grid.row_height()),
             (0.0, next.row_height()),
-            grid.pixel_width,
+            grid,
         );
         grid = next;
         let p = &images[0];
@@ -839,7 +839,7 @@ fn a_natural_image_cropped_to_the_margin_still_scrolls_after_a_pixel_resize() {
 }
 
 fn resize_rows(pane: &SyncGraphicsHarness, desired: PtyGeometry, cell_height: f32) {
-    let old_width = pane.geometry.lock().unwrap().geometry.pixel_width;
+    let current = pane.geometry.lock().unwrap().geometry;
     commit_local_geometry(
         &pane.term,
         &pane.geometry,
@@ -852,7 +852,7 @@ fn resize_rows(pane: &SyncGraphicsHarness, desired: PtyGeometry, cell_height: f3
         &pane.images,
         &pane.inactive,
         grid,
-        old_width,
+        current,
         desired,
         grid,
     );
@@ -870,6 +870,23 @@ fn adding_a_row_does_not_scale_a_natural_image_at_the_iterm_height_limit() {
         let images = pane.images.lock().unwrap();
         assert!(images[0].natural_size);
         assert_eq!(images[0].cell_rows, 255);
+    }
+}
+
+#[test]
+fn a_width_refit_keeps_the_original_row_scale_of_a_margin_cut() {
+    for widths in [&[691, 690][..], &[691, 480, 691]] {
+        let mut pane = SyncGraphicsHarness::sized(96, 5, TermConfig::default(), true);
+        pane.geometry.lock().unwrap().geometry = PtyGeometry::new(96, 5, 691, 88);
+        pane.feed(format!("\x1b[2;1H{AUTO_ITERM_691X50}\x1b[2;4r\x1b[T").as_bytes());
+        for &width in widths {
+            resize_rows(&pane, PtyGeometry::new(96, 6, width, 105), 17.5);
+            let p = &pane.images.lock().unwrap()[0];
+            close(p.display_rows, 2.0 * f64::from(width) / 691.0);
+        }
+        pane.feed(b"\x1b[2;4r\x1b[S");
+        let p = &pane.images.lock().unwrap()[0];
+        assert_eq!((p.abs_line, p.cell_rows), (1, 2), "{widths:?}");
     }
 }
 
@@ -1010,7 +1027,7 @@ fn moving_the_grid_keeps_only_the_uncleared_pixels() {
                 &pane.images,
                 &pane.inactive,
                 old_grid,
-                grid.pixel_width,
+                grid,
                 grid,
                 (next, 17.5),
             );
@@ -1058,7 +1075,7 @@ fn history_eviction_uses_the_snapped_origin_of_a_margin_crop() {
         &pane.images,
         &pane.inactive,
         (60.0, 17.5),
-        grid.pixel_width,
+        grid,
         PtyGeometry::from_cell_size(20, 14, 10, 10),
         (60.0, 10.0),
     );

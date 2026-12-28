@@ -41,6 +41,15 @@ impl ImageSourceCrop {
     }
 }
 
+/// Pixel-snapping origin and PTY row scale for a raster across pane resizes.
+#[derive(Clone, Copy)]
+pub struct RasterGrid {
+    pub(crate) top: f32,
+    pub(crate) cell_height: f32,
+    pub(crate) rows: usize,
+    pub(crate) pixel_height: u16,
+}
+
 #[derive(Clone)]
 pub struct Placement<I = ImageData> {
     /// Monotonic document-row id derived from the grid's `history_origin`.
@@ -70,8 +79,7 @@ pub struct Placement<I = ImageData> {
     pub placement_id: u32,
     /// Paint source pixels one to one, even on a fractional cell grid.
     pub natural_size: bool,
-    /// Original grid top and physical cell height for a translated raster.
-    pub raster_grid: Option<(f32, f32)>,
+    pub raster_grid: Option<RasterGrid>,
     /// Protocol request for placements that track changes to cell pixel size.
     pub resize_geometry: Option<kettle_vt::PlacementGeometry>,
     /// z-index; images are drawn in ascending z order.
@@ -100,7 +108,7 @@ impl Placement {
     pub fn natural_pixel_rows(&self, grid_top: f32, offset: f32) -> (f32, f32) {
         // Rounding a half pixel changes direction across zero. Snap on the
         // original grid, then translate by whole pixels at every scroll depth.
-        let reference = self.raster_grid.map_or(grid_top, |(top, _)| top);
+        let reference = self.raster_grid.map_or(grid_top, |grid| grid.top);
         let shift = (grid_top - 0.5).ceil() - (reference - 0.5).ceil();
         let y = reference + offset;
         let height = self
@@ -137,7 +145,7 @@ impl Placement {
         let pixels = f64::from(self.img.height) * fraction;
         let min_cell = self.raster_grid.map_or_else(
             || (pixels / self.display_rows - 0.5 / screen_lines as f64).max(1.0),
-            |(_, height)| f64::from(height),
+            |grid| f64::from(grid.cell_height),
         );
         (skipped as f64 - self.y_offset_cells) * min_cell < pixels + 0.5
     }
