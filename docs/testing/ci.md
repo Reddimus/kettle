@@ -69,7 +69,8 @@ Linux adds these checks inside `build`:
 - Centered confirmation dialogs and command correlation in native shells
   under Xvfb.
 - Required search-history, text-presentation, split-exit-resize, window-app-id,
-  program-keys, color-scheme and steady-uploads live steps. Linux CI and
+  program-keys, color-scheme, steady-uploads, selection-autoscroll and raw-paste
+  live steps. Raw paste uses a disposable X11 clipboard. Linux CI and
   qualification install Symbola so the U+23FA pixel check cannot skip for
   lack of a monochrome font. Artifacts are retained on failure.
 - Headless Wayland UI states compared with the Linux golden images.
