@@ -710,35 +710,30 @@ class GhosttyFrame(unittest.TestCase):
         self.assertEqual(self.value(), saved)
 
     def test_a_late_answer_is_not_taken_for_the_next_request(self) -> None:
-        # A stand-in keeper speaking the same protocol answers the first
-        # clear late; the harness must not take that answer for the next
-        # request, and must still end through a clean "restored".
         saved = [4.0, 4.0, 2.0, 2.0]
         standing.write_default(self.domain, self.KEY, saved)
         fragment = standing.plist_fragment(saved)
-        stand_in = ("import subprocess, sys, time\n"
-                    "for line in sys.stdin:\n"
-                    "    verb, tag = line.split()\n"
-                    "    if verb == 'clear':\n"
-                    "        time.sleep(1.0 if tag == '1' else 0)\n"
-                    f"        subprocess.run(['defaults', 'delete', {self.domain!r}, {self.KEY!r}], capture_output=True)\n"
-                    "        print('ok', tag, flush=True)\n"
-                    "        continue\n"
-                    f"    subprocess.run(['defaults', 'write', {self.domain!r}, {self.KEY!r}, {fragment!r}])\n"
-                    "    print('restored', tag, flush=True)\n"
-                    "    break\n")
+        # Hold the first reply until both requests arrive. Distinct answers
+        # in one write exercise the tag check and the buffered second line.
+        stand_in = ("import signal, subprocess, sys\n"
+                    "signal.alarm(15)\n"
+                    "if input() != 'clear 1' or input() != 'clear 2': sys.exit(1)\n"
+                    "print('stale 1\\nok 2', flush=True)\n"
+                    "if input() != 'done 3': sys.exit(1)\n"
+                    f"subprocess.run(['defaults', 'write', {self.domain!r}, {self.KEY!r}, {fragment!r}], check=True)\n"
+                    "print('restored 3', flush=True)\n")
         keeper = subprocess.Popen([sys.executable, "-c", stand_in], stdin=subprocess.PIPE,
                                   stdout=subprocess.PIPE, start_new_session=True)
         frame = self.frame()
-        frame.WAIT = 0.3
         frame.saved, frame.active, frame.keeper = saved, True, keeper
-        started = time.monotonic()
-        frame.clear()  # "clear 1": the stand-in answers after the wait
-        self.assertLess(time.monotonic() - started, 0.9)
+        self.addCleanup(frame._restore)
+        frame.WAIT = 0.05
+        frame.clear()
         frame.WAIT = 5.0
-        self.assertEqual(frame.request("clear", frame.WAIT), "ok")  # "clear 2", past the late "ok 1"
+        self.assertIsNone(self.value())
+        self.assertEqual(frame.request("clear", frame.WAIT), "ok")
         frame._restore()
-        self.assertEqual(keeper.returncode, 0, "ended through its own restore, not the kill path")
+        self.assertEqual(keeper.returncode, 0)
         self.assertEqual(self.value(), saved)
 
     def test_a_failing_direct_clear_does_not_end_the_session(self) -> None:

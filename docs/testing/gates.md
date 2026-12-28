@@ -24,12 +24,13 @@ Part of the [Testing overview](../TESTING.md). What each `just` gate runs, the f
   needs the native Rust toolchain and Python on the current OS.
 - `just tracked-audit`: runs its self-test and audits every tracked path.
   Run after file, asset, manifest, or documentation changes; needs Git and
-  Python 3 on Unix, with output under `target/diagnostics`.
+  Python on Unix, with output under `target/diagnostics`.
 - `just mermaid-check`: compiles diagrams in tracked Markdown.
   Run after diagram changes; needs Python, npx, and Chrome/Chromium on Unix.
   Missing rendering tools skip locally unless required mode is enabled.
 
-The strict gate requires `cargo-deny`, `cargo-audit`, `cargo-shear`, `zizmor`,
+The strict gate uses Python 3.11 or newer for `tomllib`. It also requires
+`cargo-deny`, `cargo-audit`, `cargo-shear`, `zizmor`,
 `lychee`, `shellcheck`, `ruff`, and `typos`. Missing tools fail their commands. The audit recipe fetches the advisory database
 into `target/advisory-db`. Supply-chain scans can need network access.
 The Mermaid helper can fetch its CLI through npx.
