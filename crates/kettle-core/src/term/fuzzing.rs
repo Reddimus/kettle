@@ -292,7 +292,7 @@ impl SyncGraphicsHarness {
                 &self.inactive,
                 (0.0, current.row_height()),
                 desired,
-                desired.row_height(),
+                (0.0, desired.row_height()),
             );
         }
     }

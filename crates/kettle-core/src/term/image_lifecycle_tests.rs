@@ -898,6 +898,37 @@ fn resizing_after_history_eviction_preserves_only_the_visible_tail() {
 }
 
 #[test]
+fn moving_the_grid_keeps_only_the_uncleared_pixels() {
+    let grid = PtyGeometry::new(20, 5, 160, 88);
+    for (height, scroll, view, expected) in [
+        (88, "4S\x1b[3J", 5, 0.0),
+        (89, "3S\x1b[3J", 5, 1.0),
+        (141, "2S\x1b[3J\x1b[S", 8, 1.0),
+    ] {
+        let mut pane = SyncGraphicsHarness::sized(20, 5, TermConfig::default(), true);
+        pane.geometry.lock().unwrap().geometry = grid;
+        pane.feed(format!("\x1bPq\"1;1;1;{height}~\x1b\\\x1b[{scroll}\x1b[H").as_bytes());
+        ImageHistoryPruner::default().prune_if_changed(&pane.term, &pane.images);
+        // The first two origins cross zero at a half-pixel. The third
+        // stays negative and has one row of retained history.
+        super::resize_image_placements(
+            &pane.term,
+            &pane.images,
+            &pane.inactive,
+            (84.0, 17.5),
+            grid,
+            (88.0, 17.5),
+        );
+        let images = pane.images.lock().unwrap();
+        let remaining = images.first().map_or(0.0, |p| {
+            let (y, span) = p.natural_pixel_rows(88.0 - (view - p.abs_line) as f32 * 17.5);
+            y + span - 88.0
+        });
+        assert_eq!(remaining, expected, "{height}px");
+    }
+}
+
+#[test]
 fn a_shorter_viewport_keeps_the_last_pixel_below_retained_history() {
     let mut pane = SyncGraphicsHarness::sized(20, 10, TermConfig::default(), true);
     pane.geometry.lock().unwrap().geometry = PtyGeometry::new(20, 10, 160, 175);
@@ -915,7 +946,7 @@ fn a_shorter_viewport_keeps_the_last_pixel_below_retained_history() {
         &pane.inactive,
         (60.0, 17.5),
         desired,
-        17.5,
+        (60.0, 17.5),
     );
     let term = pane.term.lock().unwrap();
     let view = term.grid().history_origin() + term.grid().history_size() as u64;
@@ -941,7 +972,7 @@ fn history_eviction_uses_the_snapped_origin_of_a_margin_crop() {
         &pane.inactive,
         (60.0, 17.5),
         PtyGeometry::from_cell_size(20, 14, 10, 10),
-        10.0,
+        (60.0, 10.0),
     );
     let images = pane.images.lock().unwrap();
     assert_eq!(images[0].abs_line, 2);

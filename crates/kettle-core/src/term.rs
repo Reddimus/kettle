@@ -1881,7 +1881,12 @@ fn resolve_placement(
     }
 }
 
-fn crop_evicted_rows(p: &mut Placement, oldest: u64, (top, cell_height): (f32, f32)) -> bool {
+fn crop_evicted_rows(
+    p: &mut Placement,
+    oldest: u64,
+    (top, cell_height): (f32, f32),
+    translated_top: Option<f32>,
+) -> bool {
     if p.abs_line >= oldest || p.is_kitty() {
         return true;
     }
@@ -1894,15 +1899,27 @@ fn crop_evicted_rows(p: &mut Placement, oldest: u64, (top, cell_height): (f32, f
     // The first surviving pixel center depends on the old grid, before
     // the PTY rounds its height. A tall raster can differ by several rows.
     let start = if p.natural_size {
-        let y = top - skipped as f32 * cell_height;
-        let (origin, span) = p.natural_pixel_rows(y);
-        let first = (top - 0.5).ceil();
-        if origin + span <= first + 0.5
-            || (bottom > 0.0 && y + p.display_rows as f32 * cell_height <= first + 0.5)
-        {
-            return false;
+        let first_source_row = |top: f32| {
+            let y = top - skipped as f32 * cell_height;
+            let (origin, span) = p.natural_pixel_rows(y);
+            let first = (top - 0.5).ceil();
+            if origin + span <= first + 0.5
+                || (bottom > 0.0 && y + p.display_rows as f32 * cell_height <= first + 0.5)
+            {
+                return None;
+            }
+            Some((cut + f64::from(first - origin)).round())
+        };
+        // Keep the anchor through retained history unless moving the grid
+        // changes which source pixel snaps to its first row.
+        let start = first_source_row(top);
+        if translated_top.is_some_and(|next| next == top || first_source_row(next) == start) {
+            return true;
         }
-        (cut + f64::from(first - origin)).round()
+        let Some(start) = start else {
+            return false;
+        };
+        start
     } else {
         cut + skipped as f64 * (pixels - cut - bottom) / p.display_rows
     };
@@ -1925,14 +1942,14 @@ fn resize_image_placements(
     inactive: &InactiveGraphics,
     old_grid: (f32, f32),
     desired: PtyGeometry,
-    cell_height: f32,
+    grid: (f32, f32),
 ) {
     let (active_origin, inactive_origin) = {
         let term = term.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         (term.grid().history_origin(), term.inactive_history_origin())
     };
     let refit = |placements: &mut Vec<Placement>, oldest| {
-        refit_images(placements, desired, oldest, old_grid, cell_height);
+        refit_images(placements, desired, oldest, old_grid, grid);
     };
     if let Ok(mut placements) = images.lock() {
         refit(&mut placements, active_origin);
@@ -1945,7 +1962,13 @@ fn resize_image_placements(
 
 #[cfg(test)]
 fn recompute_image_placements(placements: &mut Vec<Placement>, geometry: PtyGeometry) {
-    refit_images(placements, geometry, 0, (0.0, 0.0), geometry.row_height());
+    refit_images(
+        placements,
+        geometry,
+        0,
+        (0.0, 0.0),
+        (0.0, geometry.row_height()),
+    );
 }
 
 fn refit_images(
@@ -1953,7 +1976,7 @@ fn refit_images(
     geometry: PtyGeometry,
     oldest: u64,
     old_grid: (f32, f32),
-    cell_height: f32,
+    grid: (f32, f32),
 ) {
     placements.retain_mut(|placement| {
         let Some(request) = placement.resize_geometry else {
@@ -1963,11 +1986,8 @@ fn refit_images(
         else {
             return false;
         };
-        // Keep the original pixel alignment while scrolling through history.
-        // Reanchoring at a fractional row can shift a natural raster by a pixel.
-        let same_raster =
-            placement.natural_size && resolved.natural_size && old_grid.1 == cell_height;
-        if !same_raster && !crop_evicted_rows(placement, oldest, old_grid) {
+        let translated_top = (resolved.natural_size && old_grid.1 == grid.1).then_some(grid.0);
+        if !crop_evicted_rows(placement, oldest, old_grid, translated_top) {
             return false;
         }
         placement.natural_size = resolved.natural_size;
@@ -9458,7 +9478,7 @@ impl Terminal {
                 &self.inactive_graphics,
                 old_grid,
                 desired,
-                cell_height,
+                grid,
             );
         }
         self.cols = desired.columns;
