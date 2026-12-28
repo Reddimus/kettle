@@ -76,15 +76,21 @@ pub(crate) fn placement_intersects_clip(
     let Some(clip) = clip else {
         return false;
     };
+    // Kitty's visible-delete selector uses rows even when a snapped pixel
+    // could extend into the viewport from scrollback.
+    if snap.screen_lines == 0
+        || (placement.id.is_some()
+            && !placement.intersects_rows(snapshot_viewport_top(snap), snap.screen_lines))
+    {
+        return false;
+    }
     let Some(row) = placement_viewport_row(snap, placement) else {
         return false;
     };
     let (rect, clip) = inline_placement_geometry(origin, row, cell, placement, clip);
-    // Only the snapped pixel rectangle knows whether the last texel is visible.
-    snap.screen_lines != 0
-        && [rect.0, rect.1, rect.2, rect.3]
-            .into_iter()
-            .all(f32::is_finite)
+    [rect.0, rect.1, rect.2, rect.3]
+        .into_iter()
+        .all(f32::is_finite)
         && rect.2 > 0.0
         && rect.3 > 0.0
         && clip[3] > 0.0

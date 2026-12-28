@@ -94,28 +94,33 @@ fn natural_size_keeps_source_pixels_on_a_fractional_grid() {
 }
 
 #[test]
-fn a_snapped_pixel_can_reach_the_viewport_beyond_the_reserved_rows() {
+fn a_snapped_pixel_beyond_the_reserved_rows_must_obey_kitty_visible_delete() {
     let snap = PaneSnapshot {
         history_size: 10,
         screen_lines: 5,
         ..PaneSnapshot::default()
     };
     let mut p = placement_at(0);
+    p.id = None;
     p.natural_size = true;
     p.img = ImageData::new(1, 106, vec![0; 106 * 4]).unwrap();
     p.cell_rows = 10;
     p.display_rows = 10.0;
-    let intersects = |cell_height| {
+    let intersects = |placement: &Placement, cell_height| {
         super::geometry::placement_intersects_clip(
             &snap,
-            &p,
+            placement,
             (0.0, 0.0),
             (10.0, cell_height),
             Some([0.0, 0.0, 100.0, 50.0]),
         )
     };
-    assert!(intersects(10.51));
-    assert!(!intersects(10.59));
+    assert!(intersects(&p, 10.51));
+    assert!(!intersects(&p, 10.59));
+    p.id = Some(1);
+    assert!(!intersects(&p, 10.51));
+    p.abs_line = 1;
+    assert!(intersects(&p, 10.51));
 }
 
 #[test]

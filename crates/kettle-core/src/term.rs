@@ -5907,22 +5907,6 @@ fn row_span_contains(start: u64, rows: usize, row: u64) -> bool {
         && u128::from(row) < u128::from(start) + rows as u128
 }
 
-fn row_spans_intersect(
-    first_start: u64,
-    first_rows: usize,
-    second_start: u64,
-    second_rows: usize,
-) -> bool {
-    if first_rows == 0 || second_rows == 0 {
-        return false;
-    }
-    let first_start = u128::from(first_start);
-    let second_start = u128::from(second_start);
-    let first_end = first_start + first_rows as u128;
-    let second_end = second_start + second_rows as u128;
-    first_start < second_end && second_start < first_end
-}
-
 fn placement_intersects_cell(placement: &Placement, abs_line: u64, col: usize) -> bool {
     placement.cell_cols != 0
         && row_span_contains(placement.abs_line, placement.cell_rows, abs_line)
@@ -5940,12 +5924,9 @@ fn kitty_delete_matches_placement(
         return false;
     };
     match delete.target {
-        KittyDeleteTarget::Visible => row_spans_intersect(
-            placement.abs_line,
-            placement.painted_rows(),
-            geometry.screen_top,
-            geometry.screen_lines,
-        ),
+        KittyDeleteTarget::Visible => {
+            placement.intersects_rows(geometry.screen_top, geometry.screen_lines)
+        }
         KittyDeleteTarget::Image {
             id: wanted,
             placement_id,

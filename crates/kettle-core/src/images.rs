@@ -89,6 +89,14 @@ impl Placement {
         (self.y_offset_cells + self.display_rows).ceil() as usize
     }
 
+    /// Whether the painted rows overlap a viewport in document coordinates.
+    pub fn intersects_rows(&self, top: u64, lines: usize) -> bool {
+        let rows = self.painted_rows();
+        let start = u128::from(self.abs_line);
+        let top = u128::from(top);
+        rows != 0 && lines != 0 && start < top + lines as u128 && top < start + rows as u128
+    }
+
     /// This placement with a weak handle to its pixels.
     pub fn downgrade(&self) -> WeakPlacement {
         let ImageData {
