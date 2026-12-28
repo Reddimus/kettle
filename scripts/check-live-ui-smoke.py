@@ -6256,6 +6256,7 @@ while True:
         return probe.stdout if probe.returncode == 0 else None
 
     def __enter__(self) -> "LiveKettle":
+        require_waitid()
         isolate_ctl_registry()
         # Machine-local escape hatch. Each scenario writes a minimal config
         # without the developer's settings, such as a pinned
@@ -20550,6 +20551,15 @@ def macos_session_locked(ioreg_plist: bytes) -> Optional[bool]:
     return False if observed_unlocked else None
 
 
+def require_waitid() -> None:
+    # Reaping a child before group cleanup would release its PID for reuse.
+    if os.name != "nt" and not hasattr(os, "waitid"):
+        raise SystemExit(
+            f"live-ui smoke: Python {platform.python_version()} has no os.waitid. "
+            "On macOS, use Python 3.13 or newer."
+        )
+
+
 def live_session_failure_reason() -> Optional[str]:
     """Return why the live-UI smoke cannot run here, or None if it can.
 
@@ -20562,15 +20572,6 @@ def live_session_failure_reason() -> Optional[str]:
     system = platform.system()
     if system == "Windows":
         return None
-    if not hasattr(os, "waitid"):
-        # Watching a launched Kettle exit without reaping it needs os.waitid,
-        # which macOS Pythons before 3.13 lack. Without it the startup probe and
-        # the cleanup both fail and leave the launched Kettle running, so refuse
-        # before launching anything.
-        return (
-            f"Python {platform.python_version()} has no os.waitid, "
-            "which watching the launched Kettle needs (use Python 3.13 or newer)"
-        )
     if system == "Darwin":
         try:
             manager = subprocess.run(
@@ -20761,7 +20762,7 @@ def main() -> int:
     if args.case in clipboard_cases:
         require_isolated_clipboard(args.case, args.isolated_clipboard)
 
-
+    require_waitid()
     if args.case == "self-test":
         live_helper_selftest()
         print("live-ui helper self-test: OK")

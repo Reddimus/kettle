@@ -5,7 +5,6 @@ import ast
 import contextlib
 import importlib.util
 import io
-import inspect
 import json
 import os
 import re
@@ -1058,16 +1057,19 @@ class ControlRegistryIsolationTests(unittest.TestCase):
 
     def test_the_live_harness_isolates_the_registry_before_it_launches(self):
         live = load('check-live-ui-smoke')
-        enter = inspect.getsource(live.LiveKettle.__enter__)
-        body = [line.strip() for line in enter.splitlines()[1:]
-                if line.strip() and not line.strip().startswith('#')]
-        self.assertEqual(body[0], 'isolate_ctl_registry()')
         name = live.CTL_OS_DIR_ENV
         self.assertEqual(name, 'KETTLE_TEST_OS_CTL_DIR')
         prefix = 'kettle-smoke-os-ctl-'
-        with patch.dict(os.environ, {name: ''}), \
-             patch.object(live.atexit, 'register') as at_exit:
-            live.isolate_ctl_registry()
+        launch = Mock(side_effect=FileNotFoundError)
+        with (
+            patch.dict(os.environ, {name: '', 'KETTLE_SMOKE_EXTRA_CONFIG': ''}),
+            patch.object(live.atexit, 'register') as at_exit,
+            patch.object(live, 'subprocess', wraps=subprocess, Popen=launch),
+            patch.object(live.os, 'waitid', create=True),
+        ):
+            app = live.LiveKettle('unused', Mock(), Mock(), extra_env={'TERM': 'xterm'})
+            with self.assertRaises(FileNotFoundError):
+                app.__enter__()
             # Clean up only a directory the harness made and named, never one
             # derived from the variable: a broken harness could name the
             # working directory.
@@ -1079,6 +1081,8 @@ class ControlRegistryIsolationTests(unittest.TestCase):
                 self.assertEqual(len(made), 1, at_exit.call_args_list)
                 at_exit.assert_called_once_with(shutil.rmtree, made[0], True)
                 self.assertEqual(os.environ[name], str(made[0] / 'ctl'))
+                launch.assert_called_once()
+                self.assertEqual(launch.call_args.kwargs['env'][name], os.environ[name])
                 self.assertTrue(made[0].is_dir())
                 if os.name != 'nt':
                     self.assertEqual(made[0].stat().st_mode & 0o777, 0o700)

@@ -132,6 +132,7 @@ class CaseSupervision(unittest.TestCase):
     @unittest.skipUnless(os.name == "posix", "Unix wait events")
     def test_only_terminal_wait_events_are_exits(self):
         live = qualification.load_live()
+        live.require_waitid()
         process = SimpleNamespace(pid=42, returncode=None)
         for code, expected in [
             (None, False),
@@ -152,6 +153,7 @@ class CaseSupervision(unittest.TestCase):
     @unittest.skipUnless(os.name == "posix", "native Unix termination witness")
     def test_normal_teardown_witnesses_the_signal_to_a_live_stopped_root(self):
         live = qualification.load_live()
+        live.require_waitid()
         with tempfile.TemporaryDirectory() as scratch:
             root = Path(scratch)
             ready = root / "ready"
@@ -204,6 +206,7 @@ class CaseSupervision(unittest.TestCase):
     @unittest.skipUnless(os.name == "posix", "native Unix termination witness")
     def test_already_exited_root_has_no_live_signal_witness(self):
         live = qualification.load_live()
+        live.require_waitid()
         target = subprocess.Popen(
             [sys.executable, "-c", "raise SystemExit(7)"], start_new_session=True
         )
@@ -849,20 +852,25 @@ class CampaignAdmission(unittest.TestCase):
 
 
 class LiveSessionPreconditions(unittest.TestCase):
-    def test_a_python_without_waitid_refuses_before_launching_kettle(self):
+    def test_a_python_without_waitid_refuses_before_starting_any_fixture(self):
         live = qualification.load_live()
-        saved = getattr(live.os, "waitid", None)
-        if saved is not None:
-            del live.os.waitid
-        try:
-            with patch.object(live.platform, "system", return_value="Darwin"), patch.object(
-                live.subprocess, "run"
-            ) as run:
-                reason = live.live_session_failure_reason()
-        finally:
-            if saved is not None:
-                live.os.waitid = saved
-        self.assertIn("has no os.waitid", reason)
+        with (
+            patch.object(live, "os", SimpleNamespace(name="posix", environ={})),
+            patch.object(live, "isolate_ctl_registry", side_effect=AssertionError),
+            patch.object(live, "live_helper_selftest") as fixtures,
+            patch.object(live.subprocess, "run") as run,
+        ):
+            for case in ("self-test", "session-check"):
+                with (
+                    self.subTest(case=case),
+                    patch.object(sys, "argv", ["smoke", case]),
+                    self.assertRaisesRegex(SystemExit, "has no os.waitid"),
+                ):
+                    live.main()
+            with self.assertRaisesRegex(SystemExit, "has no os.waitid"):
+                with live.LiveKettle("unused", Path("unused"), Path("unused")):
+                    self.fail("started a fixture without waitid")
+        fixtures.assert_not_called()
         run.assert_not_called()
 
 
