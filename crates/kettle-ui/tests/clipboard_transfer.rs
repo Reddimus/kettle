@@ -13,12 +13,9 @@ mod x11_incr;
 
 #[cfg(target_os = "linux")]
 #[test]
-fn default_paste_x11_owner_cannot_renew_media_incr_forever() {
-    use std::sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    };
-    use std::time::{Duration, Instant};
+fn default_paste_times_out_on_unterminated_x11_media() {
+    use std::sync::Arc;
+    use std::time::Duration;
     use x11rb::{
         connection::Connection,
         protocol::{Event, xproto::*},
@@ -42,7 +39,7 @@ fn default_paste_x11_owner_cannot_renew_media_incr_forever() {
             0,
             WindowClass::INPUT_OUTPUT,
             0,
-            &CreateWindowAux::new(),
+            &CreateWindowAux::new().event_mask(EventMask::STRUCTURE_NOTIFY),
         )
         .unwrap();
     let atom = |name: &[u8]| {
@@ -61,14 +58,14 @@ fn default_paste_x11_owner_cannot_renew_media_incr_forever() {
         .set_selection_owner(win, selection, x11rb::CURRENT_TIME)
         .unwrap();
     owner.sync().unwrap();
-    let stop = Arc::new(AtomicBool::new(false));
-    let stopped = stop.clone();
+    let owner = Arc::new(owner);
+    let shutdown = owner.clone();
     let serving = std::thread::spawn(move || {
         let mut transfer = None;
-        let mut next_chunk = Instant::now();
-        while !stopped.load(Ordering::Relaxed) {
-            match owner.poll_for_event().unwrap() {
-                Some(Event::SelectionRequest(request)) => {
+        let mut received = [false; 2];
+        loop {
+            match owner.wait_for_event().unwrap() {
+                Event::SelectionRequest(request) => {
                     assert!([png, uri].contains(&request.target));
                     owner
                         .change_window_attributes(
@@ -98,42 +95,38 @@ fn default_paste_x11_owner_cannot_renew_media_incr_forever() {
                     owner
                         .send_event(false, request.requestor, EventMask::NO_EVENT, reply)
                         .unwrap();
-                    transfer = Some((request.requestor, request.property, request.target, false));
+                    transfer = Some((request.requestor, request.property, request.target, 0));
                     owner.flush().unwrap();
                 }
-                Some(Event::PropertyNotify(event)) if event.state == Property::DELETE => {
-                    if let Some((window, property, _, ready)) = &mut transfer
-                        && event.window == *window
-                        && event.atom == *property
-                    {
-                        *ready = true;
+                Event::PropertyNotify(event) if event.state == Property::DELETE => {
+                    let Some((window, property, target, sent)) = transfer else {
+                        continue;
+                    };
+                    if event.window != window || event.atom != property {
+                        continue;
                     }
-                }
-                _ => {}
-            }
-            if Instant::now() >= next_chunk {
-                if let Some((window, property, target, ready)) = &mut transfer
-                    && *ready
-                {
-                    // Correct type, nonempty, no final empty property. Small chunks renew
-                    // the old per-chunk timeout without ever exhausting a byte ceiling.
-                    if owner
-                        .change_property8(PropMode::REPLACE, *window, *property, *target, b"x")
+                    // Timeout cleanup can delete one unread chunk. Require two
+                    // data acknowledgements so at least one chunk was read.
+                    received[usize::from(target == png)] |= sent >= 2;
+                    transfer = owner
+                        .change_property8(PropMode::REPLACE, window, property, target, b"x")
                         .unwrap()
                         .check()
-                        .is_err()
-                    {
-                        transfer = None;
-                    } else {
-                        *ready = false;
-                    }
-                    owner.flush().unwrap();
+                        .ok()
+                        .map(|_| (window, property, target, sent + 1));
                 }
-                next_chunk = Instant::now() + Duration::from_millis(100);
+                Event::DestroyNotify(event) if event.window == win => break,
+                _ => {}
             }
-            std::thread::sleep(Duration::from_millis(1));
         }
+        received
     });
+    // Queue shutdown behind the last acknowledgement, even if the owner is descheduled.
+    let stop = || {
+        shutdown.destroy_window(win).unwrap();
+        shutdown.flush().unwrap();
+        serving.join().unwrap()
+    };
     // These are the acquisitions invoked before text by App::paste_clipboard.
     for image in [false, true] {
         let (tx, rx) = std::sync::mpsc::channel();
@@ -148,12 +141,10 @@ fn default_paste_x11_owner_cannot_renew_media_incr_forever() {
         });
         let result = rx.recv_timeout(Duration::from_secs(5));
         if !matches!(result, Ok(Err(arboard::Error::Timeout))) {
-            stop.store(true, Ordering::Relaxed);
-            serving.join().unwrap();
+            stop();
             panic!("paste acquisition failed to stop waiting: {result:?}");
         }
         reader.join().unwrap();
     }
-    stop.store(true, Ordering::Relaxed);
-    serving.join().unwrap();
+    assert_eq!(stop(), [true, true]);
 }

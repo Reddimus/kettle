@@ -15,6 +15,7 @@ import subprocess
 import sys
 import time
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -682,6 +683,8 @@ class GhosttyFrame(unittest.TestCase):
         self.assertEqual(keeper.returncode, 0, "no fallback kill for a restore the keeper made")
 
     def test_a_keeper_that_ends_mid_clear_leaves_the_clear_to_the_harness(self) -> None:
+        from unittest.mock import ANY, patch
+
         saved = [8.0, 6.0, 4.0, 2.0]
         standing.write_default(self.domain, self.KEY, saved)
         # Reads the request, then ends before clearing.
@@ -691,7 +694,10 @@ class GhosttyFrame(unittest.TestCase):
         frame.saved, frame.active, frame.keeper = saved, True, keeper
         frame.clear(1)
         self.assertIsNone(self.value())
-        frame._restore()
+        with patch.object(standing, "PROBE_STOP_GRACE", 0.1), \
+             patch.object(standing, "wait_for_round", wraps=standing.wait_for_round) as wait:
+            frame._restore()
+        wait.assert_called_once_with(None, ANY)
         self.assertEqual(self.value(), saved)
 
     def test_the_recovery_file_says_how_to_restore_until_the_value_is_back(self) -> None:
@@ -704,35 +710,36 @@ class GhosttyFrame(unittest.TestCase):
         self.assertEqual(self.value(), saved)
 
     def test_a_late_answer_is_not_taken_for_the_next_request(self) -> None:
-        # A stand-in keeper speaking the same protocol answers the first
-        # clear late; the harness must not take that answer for the next
-        # request, and must still end through a clean "restored".
+        from unittest.mock import patch
+
         saved = [4.0, 4.0, 2.0, 2.0]
         standing.write_default(self.domain, self.KEY, saved)
         fragment = standing.plist_fragment(saved)
-        stand_in = ("import subprocess, sys, time\n"
-                    "for line in sys.stdin:\n"
-                    "    verb, tag = line.split()\n"
-                    "    if verb == 'clear':\n"
-                    "        time.sleep(1.0 if tag == '1' else 0)\n"
-                    f"        subprocess.run(['defaults', 'delete', {self.domain!r}, {self.KEY!r}], capture_output=True)\n"
-                    "        print('ok', tag, flush=True)\n"
-                    "        continue\n"
-                    f"    subprocess.run(['defaults', 'write', {self.domain!r}, {self.KEY!r}, {fragment!r}])\n"
-                    "    print('restored', tag, flush=True)\n"
-                    "    break\n")
+        # Hold the first reply until both requests arrive. Distinct answers
+        # in one write exercise the tag check and the buffered second line.
+        stand_in = ("import signal, subprocess, sys\n"
+                    "signal.alarm(15)\n"
+                    "if input() != 'clear 1' or input() != 'clear 2': sys.exit(1)\n"
+                    "print('stale 1\\nok 2', flush=True)\n"
+                    "if input() != 'done 3': sys.exit(1)\n"
+                    f"subprocess.run(['defaults', 'write', {self.domain!r}, {self.KEY!r}, {fragment!r}], check=True)\n"
+                    "print('restored 3', flush=True)\n")
         keeper = subprocess.Popen([sys.executable, "-c", stand_in], stdin=subprocess.PIPE,
                                   stdout=subprocess.PIPE, start_new_session=True)
         frame = self.frame()
-        frame.WAIT = 0.3
         frame.saved, frame.active, frame.keeper = saved, True, keeper
-        started = time.monotonic()
-        frame.clear()  # "clear 1": the stand-in answers after the wait
-        self.assertLess(time.monotonic() - started, 0.9)
+        self.addCleanup(frame._restore)
+        frame.WAIT = 0.05
+        with patch.object(standing, "time", wraps=time) as clock, \
+             patch.object(standing, "select", wraps=standing.select) as poll:
+            clock.monotonic.side_effect = [0.0, frame.WAIT / 2]
+            frame.clear()
+        poll.select.assert_called_once_with([keeper.stdout.fileno()], [], [], frame.WAIT / 2)
         frame.WAIT = 5.0
-        self.assertEqual(frame.request("clear", frame.WAIT), "ok")  # "clear 2", past the late "ok 1"
+        self.assertIsNone(self.value())
+        self.assertEqual(frame.request("clear", frame.WAIT), "ok")
         frame._restore()
-        self.assertEqual(keeper.returncode, 0, "ended through its own restore, not the kill path")
+        self.assertEqual(keeper.returncode, 0)
         self.assertEqual(self.value(), saved)
 
     def test_a_failing_direct_clear_does_not_end_the_session(self) -> None:
@@ -2834,8 +2841,6 @@ class Latency(unittest.TestCase):
         self.assertIn('build_probes(tools, latency=bool(set(workloads) & {"latency", "latency-cursor"})', source)
 
     def test_keyblock_is_pinned(self) -> None:
-        # Pin the source artifact and execute the block payload's byte contract.
-        TypingMemory().test_payload_initialization_and_frames()
         digest = standing.file_sha256(HERE / "macos-standing" / "keyblock.c")
         self.assertEqual(digest, KEYBLOCK_SHA256, "keyblock.c changed: re-pin it and start a new session set")
 
@@ -3225,10 +3230,6 @@ class Latency(unittest.TestCase):
         metrics = standing.analyze(results, ["kettle"], False)["latency"]["metrics"]
         self.assertEqual(metrics["p99_ms"]["terminals"]["kettle"]["estimate"], 500.0)
         self.assertEqual(metrics["median_ms"]["terminals"]["kettle"]["estimate"], 20.0)
-
-    def test_the_harness_waits_past_the_probe_deadline(self) -> None:
-        CursorLatency().test_quiet_gaps_budget_and_selection()
-        CursorLatency().test_handshake_hidden_calibration_and_guard_order()
 
     def test_keys_outside_the_arrival_window_unrank_a_row(self) -> None:
         probe = {"vsync": {"period_ns": 16_666_667}, "display": {"refresh_hz": 60}}
@@ -7132,7 +7133,7 @@ class CursorLatency(unittest.TestCase):
                  patch.object(runner,'pid',return_value=42),patch.object(runner,'stop',return_value=True), \
                  patch.object(standing,'verified_probe_use',verified),patch.object(standing,'run_latency_probe',side_effect=run), \
                  patch.object(standing,'wait_for_text',return_value=False),patch.object(standing.time,'sleep'), \
-                 patch.object(standing.hc,'start_observer') as observer:
+                 patch.object(standing.hc,'now_ns',return_value=1),patch.object(standing.hc,'start_observer') as observer:
                 runner.latency('kettle',{**options,'inject':'hid'},7)
                 observer.assert_not_called()
         args=argparse.Namespace(rounds=None,workloads='latency,latency-cursor',startup_rounds=30,
@@ -7185,10 +7186,8 @@ class CursorLatency(unittest.TestCase):
                             expected.append((2000+((z^(z>>31))%401))*1_000_000)
                         gaps=[events[i+1]['ns'] for i,e in enumerate(events) if e['kind']=='guard']
                         self.assertEqual(gaps,expected)
-        self.test_native_cursor_handshake_on_owned_socket()
 
     def test_payload_mode_bytes_independently(self):
-        self.test_native_cursor_handshake_on_owned_socket()
         import hashlib
         # Independent bytes for each mode, including all six hidden flips.
         def frame(on):
@@ -7248,7 +7247,6 @@ class CursorLatency(unittest.TestCase):
         # cancellation. Here select cursor specifically and verify teardown.
         import contextlib,tempfile
         from unittest.mock import Mock,patch
-        self.test_cursor_success_links_exact_retained_bytes()
         for failure in [KeyboardInterrupt(),subprocess.TimeoutExpired('probe',1),RuntimeError('guard trip')]:
             with tempfile.TemporaryDirectory() as tmp:
                 root=Path(tmp);runner=standing.Runner({k:root/k for k in ('keyblock','latency-probe')},root,{})
@@ -7268,7 +7266,7 @@ class CursorLatency(unittest.TestCase):
                      patch.object(runner,'pid',return_value=42),patch.object(runner,'stop',side_effect=stop),\
                      patch.object(standing,'verified_probe_use',verified),patch.object(standing,'run_latency_probe',side_effect=run),\
                      patch.object(standing,'wait_for_text',return_value=False),patch.object(standing.time,'sleep'),\
-                     patch.object(standing.hc,'start_observer') as observer:
+                     patch.object(standing.hc,'now_ns',return_value=1),patch.object(standing.hc,'start_observer') as observer:
                     options=dict(keys=3,warmup=1,censor_ms=500,inject='hid',**standing.cursor.method('cursor'))
                     if isinstance(failure,subprocess.TimeoutExpired):self.assertIn('error',runner.latency('kettle',options,7))
                     else:
@@ -7409,7 +7407,7 @@ class CursorLatency(unittest.TestCase):
                  patch.object(runner,'pid',return_value=42),patch.object(runner,'stop',return_value=True),\
                  patch.object(standing,'run_latency_probe',side_effect=run),patch.object(standing,'verified_probe_use',verified),\
                  patch.object(standing.time,'sleep'),patch.object(standing,'wait_for_text',return_value=True),\
-                 patch.object(standing.hc,'start_observer') as observer:
+                 patch.object(standing.hc,'now_ns',return_value=1),patch.object(standing.hc,'start_observer') as observer:
                 row=runner.latency('kettle-b',dict(keys=3,warmup=1,censor_ms=500,inject='hid',
                     exit_logs=True,**standing.cursor.method('cursor')),7,keep)
                 observer.assert_not_called()
@@ -7983,6 +7981,15 @@ class PublicationFreeze(unittest.TestCase):
         with self.assertRaises(ValueError):standing.publication.strict_json(overflow)
 
 class ObserverPilot(unittest.TestCase):
+    @contextmanager
+    def pilot_pauses(self, count):
+        from unittest.mock import call, patch
+
+        with patch.object(standing, "time", wraps=time) as clock:
+            clock.sleep.return_value = None
+            yield
+        self.assertEqual(clock.sleep.call_args_list, [call(1.0)] * count)
+
     def fixture(self, kind='typing', differences=None, names=None):
         differences = [0.] * 10 if differences is None else differences
         names = ['kettle', 'ghostty'] if names is None else names
@@ -8116,7 +8123,8 @@ class ObserverPilot(unittest.TestCase):
                     stack.enter_context(patch.object(standing.Runner,'stop_current'))
                     stack.enter_context(patch.object(standing.subprocess,'Popen',side_effect=AssertionError('no launches')))
                     stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
-                    self.assertEqual(standing.main(),0)
+                    with self.pilot_pauses(4):
+                        self.assertEqual(standing.main(),0)
                 measured=_json.loads((out/'results.json').read_text())
                 self.assertEqual(measured['meta']['kind'],'observer-pilot')
                 self.assertEqual(measured['meta']['observer_pilot'],raw['meta']['observer_pilot'])
@@ -8184,7 +8192,7 @@ class ObserverPilot(unittest.TestCase):
             with tempfile.TemporaryDirectory() as tmp, \
                  patch.object(standing,'round_grid',return_value=((120,36),(120,36))), \
                  contextlib.redirect_stdout(io.StringIO()):
-                with self.assertRaises(type(exception)):
+                with self.pilot_pauses(0), self.assertRaises(type(exception)):
                     standing.run_observer_pilot(raw,['kettle'],2,collect,closure,recorder,Path(tmp),Path(tmp))
             rows=raw['workloads']['latency']['kettle']
             self.assertEqual(len(rows),1)
@@ -8204,7 +8212,7 @@ class ObserverPilot(unittest.TestCase):
                     typing_memory_reason=reason if arm=='on' else 'observer off (pilot arm)')
             with tempfile.TemporaryDirectory() as tmp, \
                  patch.object(standing,'round_grid',return_value=((120,36),(120,36))), \
-                 contextlib.redirect_stdout(io.StringIO()):
+                 contextlib.redirect_stdout(io.StringIO()), self.pilot_pauses(4):
                 standing.run_observer_pilot(raw,['kettle'],2,collect,Mock(),Mock(),Path(tmp),Path(tmp))
             report=self.report(raw)
             metric=report['terminals']['kettle']['metrics']['mean_ms']
@@ -8229,7 +8237,8 @@ class ObserverPilot(unittest.TestCase):
             return {'error': 'calibration failed'}
         with tempfile.TemporaryDirectory() as tmp, patch.object(standing, 'round_grid', return_value=((120, 36), (120, 36))):
             work = Path(tmp)
-            standing.run_observer_pilot(raw, raw['terminals'], 2, collect, closure, recorder, work, work)
+            with self.pilot_pauses(8):
+                standing.run_observer_pilot(raw, raw['terminals'], 2, collect, closure, recorder, work, work)
             saved=list(work.glob('latency-*-p*-on.self.json'))
             self.assertEqual(len(saved),4)
             self.assertFalse(list(work.glob('latency-*-p*-off.self.json')))
@@ -8438,22 +8447,24 @@ class ObserverPilot(unittest.TestCase):
                 class Runner:
                     def __init__(self): self.work=work; self.probes={'observer':'observer', 'printing':'printing'}
                     def launch(self,*args):
-                        (work/'hc-launch.json').write_text(_json.dumps(dict(started_ns=10_000_000_000,pid=42,window_id=7)))
+                        (work/'hc-launch.json').write_text(_json.dumps(dict(started_ns=8_000_000_000,pid=42,window_id=7)))
                         return object()
                     def wait_for(self,*args): return True
                     def end_sampler(self,*args): pass
                     def stop(self,*args): return True
-                def observer(*args):
-                    (work/'hc-timeline.jsonl').write_text('ready')
-                    (work/'hc-printing.jsonl').write_text('done_ns')
+                def observer(runner, process, context, command):
+                    offsets = [int(ms) // 100 for ms in expected.split(',')]
+                    self.assertEqual(command[6:], [str(len(offsets)), expected])
+                    samples = fixture.samples(origin=int(command[4]), count=offsets[-1] + 1)
+                    (work/'hc-timeline.jsonl').write_text(''.join(_json.dumps(samples[i])+'\n' for i in offsets))
+                    if workload == 'output-memory':
+                        (work/'hc-printing.jsonl').write_text(''.join(_json.dumps(r)+'\n' for r in fixture.printing()))
                     return object()
-                with patch.object(standing.hc, 'start_observer', side_effect=observer) as start, \
-                     patch.object(standing.hc, 'now_ns', side_effect=[11_000_000_000,19_000_000_000,21_000_000_000]), \
-                     patch.object(standing.hc, 'read_jsonl', return_value=fixture.samples()):
-                    standing.hc.collect(Runner(), 'fixture', workload, dict(activate=False, settle=2.5, window=6., observer_arm='off'), work/'saved', fixture.setup())
-                args = start.call_args.args[3]
-                self.assertEqual(args[-1], expected)
-                self.assertEqual(int(args[-2]), len(expected.split(',')))
+                with patch.object(standing.hc, 'start_observer', observer), \
+                     patch.object(standing.hc, 'now_ns', side_effect=[9_000_000_000, 19_000_000_000]):
+                    row = standing.hc.collect(Runner(), 'fixture', workload, dict(activate=False, settle=2.5, window=6., observer_arm='off'), work/'saved', fixture.setup())
+                valid = 'printing_valid' if workload == 'output-memory' else 'blink_window_valid'
+                self.assertTrue(row[valid], row.get('printing_reason') or row.get('blink_reason'))
                 source = (HERE/'macos-standing/launch.swift').read_text()
                 self.assertIn('args.count == 8', source)
 
@@ -8977,7 +8988,7 @@ class ObserverPilot(unittest.TestCase):
                         self.assertEqual(row['typing_memory_reason'],'typing observer readiness missing')
                         raw=self.fixture('typing',[0.]*2,names=['kettle']);raw['workloads']={}
                         with patch.object(standing,'round_grid',return_value=((120,36),(120,36))),\
-                             contextlib.redirect_stdout(io.StringIO()):
+                             contextlib.redirect_stdout(io.StringIO()), self.pilot_pauses(4):
                             standing.run_observer_pilot(raw,['kettle'],2,lambda *a:dict(row),Mock(),Mock(),work,work)
                         metric=self.report(raw)['terminals']['kettle']['metrics']['mean_ms']
                         self.assertEqual(metric['invalid_pairs_by_reason'],{'failed arm':2})

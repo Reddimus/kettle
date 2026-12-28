@@ -159,6 +159,9 @@ reproducible evidence:
   media/recording, accessibility, and localization completeness.
 - **Testing:** deterministic unit, conformance, fuzz, UI-state, and live-smoke
   coverage that catches real regressions without redundant bloat.
+- **Build and CI best practices:** reproducible builds, cold and incremental
+  build times, feedback time, runner cost, cache reuse, native checks,
+  least privilege, and useful failure reports.
 - **Documentation:** accurate, concise guides, architecture notes, and man/CLI
   help with one canonical home per topic.
 - **Visual aids:** use images, screenshots, videos, GIFs, SVGs, and Mermaid

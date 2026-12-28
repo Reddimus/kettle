@@ -29,17 +29,23 @@ def main():
     if platform.system() != "Linux":
         print("SKIP: live X11 clipboard tests require Linux")
     elif shutil.which("xvfb-run") and shutil.which("xclip"):
+        x11 = ["xvfb-run", "-a", "env", "-u", "WAYLAND_DISPLAY", "-u", "WAYLAND_SOCKET",
+               "KETTLE_X11_CLIPBOARD_TEST=1", "cargo", "test"]
         subprocess.run(
-            ["xvfb-run", "-a", "env", "KETTLE_X11_CLIPBOARD_TEST=1", "cargo", "test", *common,
+            [*x11, *common,
              "--lib", "platform::linux::x11::incr_tests", "--", "--nocapture"],
             cwd=ROOT, check=True, timeout=600,
         )
-        subprocess.run(
-            ["xvfb-run", "-a", "env", "KETTLE_X11_CLIPBOARD_TEST=1", "cargo", "test",
-             "--locked", "-p", "kettle-ui", "--test", "clipboard_transfer",
-             "default_paste_x11_owner_cannot_renew_media_incr_forever", "--", "--nocapture"],
-            cwd=ROOT, check=True, timeout=600,
+        name = "default_paste_times_out_on_unterminated_x11_media"
+        result = subprocess.run(
+            [*x11, "--locked", "--workspace", "--test", "clipboard_transfer", name,
+             "--", "--exact", "--nocapture", "--color", "never"],
+            cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=600,
         )
+        print(result.stdout, end="")
+        result.check_returncode()
+        if f"test {name} ... ok" not in result.stdout.splitlines() or "SKIP:" in result.stdout:
+            raise SystemExit(f"missing live X11 test: {name}")
     else:
         print("SKIP: the X11 INCR test needs xvfb-run and xclip")
     run("clippy", *common, "--all-targets", "--", "-D", "warnings")

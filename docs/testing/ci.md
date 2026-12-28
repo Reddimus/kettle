@@ -11,7 +11,8 @@ A path-filtered workflow may not run for a source-only change outside its filter
 ## Core matrix: `ci.yml`
 
 [.github/workflows/ci.yml](../../.github/workflows/ci.yml) runs on every PR and push
-to `main`. Its jobs are:
+to `main`. PRs restore Rust caches by job, platform, and toolchain. Only pushes
+to `main` save them, so PR copies do not compete with shared caches.
 
 Development and test builds use `line-tables-only` debug information to keep
 hosted-runner artifacts within disk limits while retaining source locations in
@@ -27,7 +28,11 @@ backtraces. These workflow overrides apply to the dev and test profiles.
 | `aarch64-linux` | Ubuntu latest | ARM64 GNU cross-build; nonblocking early warning |
 
 The `build` matrix runs formatting, locked workspace build, warnings-denied
-Clippy, and tests. It adds the media stub-worker and panic-fault feature legs.
+Clippy, and tests. For build bottlenecks, open `cargo-timing.html` from the
+host's `cargo-timings` artifact within seven days. It shows crate build times
+and parallelism. The matrix checks the media stub separately. Fault tests reuse
+workspace dependencies and run every media worker test target. Clippy checks
+the worker on its own.
 It validates Justfile parsing and current-platform recipe visibility.
 Each OS tests and lints the [clipboard and PTY patches](coverage.md#vendor-coverage).
 It also runs shell snippets in installed native interpreters and the live-helper
@@ -43,6 +48,8 @@ release build. All mandatory PTY, JSON and MCP probes remain enabled.
 Linux adds these checks inside `build`:
 
 - Vendored parser tests and Clippy, plus live X11 clipboard tests under Xvfb.
+  The paste and OpenGL 3.3 glyph checks reuse workspace binaries and require
+  their named tests to pass.
 - Tracked-file audit, required Mermaid rendering, and generated icons.
 - Package templates, update-manifest, draft-asset, release-script, package/media
   installation, and online-installer fixtures.
@@ -90,8 +97,9 @@ The Windows `build` job also runs the following checks.
 - [Isolated Windows installer tests](supply-chain.md#windows-installer) with
   `scripts/check-windows-installer.ps1`.
 
-All three hosts run CLI introspection and error-path checks.
-The shared CLI helper rebuilds and compares the exact Git/dirty identity.
+On all three hosts, the CLI smoke builds the release binaries with `--locked`
+and runs introspection and error-path checks on the `kettle` executable Cargo
+reports. It verifies the exact Git revision and dirty state.
 Cross-compilation does not establish native ARM runtime behavior.
 
 The MSRV and nightly jobs need software Vulkan because workspace tests include
@@ -227,6 +235,8 @@ See [Fuzzing](fuzzing.md#fuzzing) for targets, durations, limits, and reproducti
 - Job `plan` tests the planner and emits its target matrix.
 - Job `fuzz` runs each target on Ubuntu with the pinned nightly, restored
   corpus, sweep seeds, optional dictionary, and sanitizer runtime limits.
+  Targets share Rust dependencies but keep separate corpora. Only the first
+  matrix entry on a scheduled `main` run saves the Rust cache.
 - Job `report` runs only after a failed scheduled plan/fuzz result and opens
   or updates the tracking issue. PR and dispatch failures do not use it.
 

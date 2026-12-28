@@ -65,19 +65,25 @@ class ScriptRegressionTests(unittest.TestCase):
 
     def test_cli_uses_cargo_reported_executable(self):
         cli = load('check-cli-smoke')
-        executable = SCRIPTS / 'configured-target' / 'host-triple' / 'debug' / 'kettle'
-        message = json.dumps({'reason': 'compiler-artifact',
-                              'target': {'name': 'kettle', 'kind': ['bin']},
-                              'executable': str(executable)})
+        target = SCRIPTS / 'configured-target' / 'host-triple'
         class StopFixture(Exception):
             pass
-        with patch.object(cli, 'expected_git_identity', return_value='identity'), \
-             patch.object(cli.subprocess, 'run', return_value=Mock(stdout=message)) as build, \
-             patch.object(cli, 'private_scratch', side_effect=StopFixture):
-            with self.assertRaises(StopFixture):
-                cli.main()
-        self.assertEqual(cli.EXE, executable)
-        self.assertIn('--message-format=json-render-diagnostics', build.call_args.args[0])
+        for profile, flags in [('debug', []), ('release', ['--release'])]:
+            messages = '\n'.join(json.dumps({
+                'reason': 'compiler-artifact', 'target': {'name': name, 'kind': ['bin']},
+                'executable': str(target / profile / name),
+            }) for name in ('kettle', 'kettle-console'))
+            with self.subTest(profile=profile), patch.object(sys, 'argv', ['check', *flags]), \
+                 patch.object(cli, 'expected_git_identity', return_value='identity'), \
+                 patch.object(cli.subprocess, 'run', return_value=Mock(stdout=messages)) as build, \
+                 patch.object(cli, 'private_scratch', side_effect=StopFixture):
+                with self.assertRaises(StopFixture):
+                    cli.main()
+                self.assertEqual(cli.EXE, target / profile / 'kettle')
+                command = build.call_args.args[0]
+                self.assertIn('--message-format=json-render-diagnostics', command)
+                self.assertIn('--locked', command)
+                self.assertEqual('--release' in command, profile == 'release')
 
     def steady_output_command(self):
         tree = ast.parse((SCRIPTS / 'check-live-ui-smoke.py').read_text())
