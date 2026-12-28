@@ -22,6 +22,21 @@ fn buffer(fonts: &mut FontSystem, text: &str, attrs: &Attrs<'_>) -> TextBuffer {
     buffer
 }
 
+fn visible_images(buf: &TextBuffer, fonts: &mut FontSystem, swash: &mut SwashCache) -> usize {
+    buf.layout_runs()
+        .next()
+        .unwrap()
+        .glyphs
+        .iter()
+        .filter(|glyph| {
+            swash
+                .get_image(fonts, glyph.physical((0.0, 0.0), 1.0).cache_key)
+                .as_ref()
+                .is_some_and(|image| image.placement.width > 0 && image.placement.height > 0)
+        })
+        .count()
+}
+
 fn ink(buffer: &TextBuffer, fonts: &mut FontSystem, swash: &mut SwashCache) -> (u32, u32) {
     let glyph = &buffer.layout_runs().next().unwrap().glyphs[0];
     assert_ne!(glyph.glyph_id, 0, "fixture must provide a real glyph");
@@ -413,16 +428,7 @@ fn indic_zwj_cluster_preserves_multiple_shaped_images() {
     let mut swash = SwashCache::new();
     let run = buf.layout_runs().next().unwrap();
     assert!(run.glyphs.iter().all(|glyph| glyph.glyph_id != 0));
-    let images = run
-        .glyphs
-        .iter()
-        .filter(|glyph| {
-            swash
-                .get_image(&mut fonts, glyph.physical((0.0, 0.0), 1.0).cache_key)
-                .as_ref()
-                .is_some_and(|image| image.placement.width > 0 && image.placement.height > 0)
-        })
-        .count();
+    let images = visible_images(&buf, &mut fonts, &mut swash);
     assert_eq!(images, 2, "fixture must shape half-ka and ssa separately");
     assert!(!replace_unsupported_graphemes(
         &mut buf,
@@ -475,20 +481,7 @@ fn joined_and_skin_tone_clusters_have_one_image_or_one_replacement() {
         replace_unsupported_graphemes(&mut buf, &mut fonts, &mut swash, &[0]);
         buf.shape_until_scroll(&mut fonts, false);
         assert!(buf.lines[0].text() == "\u{fffd}" || buf.lines[0].text() == text);
-        let images = buf
-            .layout_runs()
-            .next()
-            .unwrap()
-            .glyphs
-            .iter()
-            .filter(|g| {
-                swash
-                    .get_image(&mut fonts, g.physical((0.0, 0.0), 1.0).cache_key)
-                    .as_ref()
-                    .is_some_and(|image| image.placement.width > 0 && image.placement.height > 0)
-            })
-            .count();
-        assert_eq!(images, 1);
+        assert_eq!(visible_images(&buf, &mut fonts, &mut swash), 1);
         let mut off = buffer(&mut fonts, &text, &attrs.metadata(0));
         assert!(!replace_unsupported_graphemes(
             &mut off,
@@ -560,10 +553,12 @@ fn arabic_shaped_runs_use_contextual_joining_forms() {
 }
 
 #[test]
-fn available_emoji_font_shapes_supported_clusters_without_decomposing() {
+fn host_emoji_clusters_keep_one_image_or_get_one_replacement() {
     let mut fonts = FontSystem::new();
     load_bundled_font(&mut fonts, kettle_config::font::REGULAR);
     let mut swash = SwashCache::new();
+    let family = fonts::resolve_emoji_family(&mut fonts).unwrap_or(kettle_config::font::FAMILY);
+    let attrs = Attrs::new().family(Family::Name(family));
     for text in ["\u{1f469}\u{200d}\u{1f4bb}", "\u{1f44d}\u{1f3fd}"] {
         let cell = GridGlyphCell {
             column: 0,
@@ -573,41 +568,15 @@ fn available_emoji_font_shapes_supported_clusters_without_decomposing() {
             single_image: true,
             joins: Default::default(),
         };
-        let attrs = Attrs::new()
-            .family(Family::Name(kettle_config::font::FAMILY))
-            .metadata(cell.metadata());
-        let mut buf = buffer(&mut fonts, text, &attrs);
-        if buf
-            .layout_runs()
-            .next()
-            .unwrap()
-            .glyphs
-            .iter()
-            .any(|g| g.glyph_id == 0)
-        {
-            eprintln!(
-                "EMOJI_FONT_SKIP: host lacks {text:?}; portable fallback is tested separately"
-            );
-            continue;
-        }
-        assert!(
-            !replace_unsupported_graphemes(&mut buf, &mut fonts, &mut swash, &[0]),
-            "supported cluster {text:?} must retain its glyph"
-        );
-        let images = buf
-            .layout_runs()
-            .next()
-            .unwrap()
-            .glyphs
-            .iter()
-            .filter(|g| {
-                swash
-                    .get_image(&mut fonts, g.physical((0.0, 0.0), 1.0).cache_key)
-                    .as_ref()
-                    .is_some_and(|image| image.placement.width > 0 && image.placement.height > 0)
-            })
-            .count();
-        assert_eq!(images, 1, "{text:?}");
+        // A font can cover every character but draw the sequence as separate images.
+        let plain = buffer(&mut fonts, text, &attrs);
+        let joined = visible_images(&plain, &mut fonts, &mut swash) == 1;
+        let mut buf = buffer(&mut fonts, text, &attrs.clone().metadata(cell.metadata()));
+        let replaced = replace_unsupported_graphemes(&mut buf, &mut fonts, &mut swash, &[0]);
+        assert_eq!(replaced, !joined, "{text:?}");
+        buf.shape_until_scroll(&mut fonts, false);
+        assert_eq!(buf.lines[0].text(), if joined { text } else { "\u{fffd}" });
+        assert_eq!(visible_images(&buf, &mut fonts, &mut swash), 1, "{text:?}");
     }
 }
 
