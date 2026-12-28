@@ -14,10 +14,7 @@ mod x11_incr;
 #[cfg(target_os = "linux")]
 #[test]
 fn default_paste_times_out_on_unterminated_x11_media() {
-    use std::sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    };
+    use std::sync::Arc;
     use std::time::Duration;
     use x11rb::{
         connection::Connection,
@@ -42,7 +39,7 @@ fn default_paste_times_out_on_unterminated_x11_media() {
             0,
             WindowClass::INPUT_OUTPUT,
             0,
-            &CreateWindowAux::new(),
+            &CreateWindowAux::new().event_mask(EventMask::STRUCTURE_NOTIFY),
         )
         .unwrap();
     let atom = |name: &[u8]| {
@@ -61,14 +58,14 @@ fn default_paste_times_out_on_unterminated_x11_media() {
         .set_selection_owner(win, selection, x11rb::CURRENT_TIME)
         .unwrap();
     owner.sync().unwrap();
-    let stop = Arc::new(AtomicBool::new(false));
-    let stopped = stop.clone();
+    let owner = Arc::new(owner);
+    let shutdown = owner.clone();
     let serving = std::thread::spawn(move || {
         let mut transfer = None;
         let mut received = [false; 2];
-        while !stopped.load(Ordering::Relaxed) {
-            match owner.poll_for_event().unwrap() {
-                Some(Event::SelectionRequest(request)) => {
+        loop {
+            match owner.wait_for_event().unwrap() {
+                Event::SelectionRequest(request) => {
                     assert!([png, uri].contains(&request.target));
                     owner
                         .change_window_attributes(
@@ -101,7 +98,7 @@ fn default_paste_times_out_on_unterminated_x11_media() {
                     transfer = Some((request.requestor, request.property, request.target, 0));
                     owner.flush().unwrap();
                 }
-                Some(Event::PropertyNotify(event)) if event.state == Property::DELETE => {
+                Event::PropertyNotify(event) if event.state == Property::DELETE => {
                     let Some((window, property, target, sent)) = transfer else {
                         continue;
                     };
@@ -118,12 +115,18 @@ fn default_paste_times_out_on_unterminated_x11_media() {
                         .ok()
                         .map(|_| (window, property, target, sent + 1));
                 }
-                Some(_) => {}
-                None => std::thread::sleep(Duration::from_millis(1)),
+                Event::DestroyNotify(event) if event.window == win => break,
+                _ => {}
             }
         }
         received
     });
+    // Queue shutdown behind the last acknowledgement, even if the owner is descheduled.
+    let stop = || {
+        shutdown.destroy_window(win).unwrap();
+        shutdown.flush().unwrap();
+        serving.join().unwrap()
+    };
     // These are the acquisitions invoked before text by App::paste_clipboard.
     for image in [false, true] {
         let (tx, rx) = std::sync::mpsc::channel();
@@ -138,12 +141,10 @@ fn default_paste_times_out_on_unterminated_x11_media() {
         });
         let result = rx.recv_timeout(Duration::from_secs(5));
         if !matches!(result, Ok(Err(arboard::Error::Timeout))) {
-            stop.store(true, Ordering::Relaxed);
-            serving.join().unwrap();
+            stop();
             panic!("paste acquisition failed to stop waiting: {result:?}");
         }
         reader.join().unwrap();
     }
-    stop.store(true, Ordering::Relaxed);
-    assert_eq!(serving.join().unwrap(), [true, true]);
+    assert_eq!(stop(), [true, true]);
 }
