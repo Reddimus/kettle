@@ -10,6 +10,7 @@ condensed to user-visible changes; for the full original notes, run
 ### Changed
 
 - Long runs of colored terminal output need fewer temporary allocations.
+- Kitty image uploads allocate less memory for continuation chunks.
 
 ### Fixed
 

@@ -925,6 +925,7 @@ pub enum KittyOut {
 pub(crate) struct Command<'a> {
     control: &'a str,
     payload: &'a str,
+    more: bool,
     values: HashMap<String, String>,
 }
 
@@ -934,10 +935,18 @@ impl<'a> Command<'a> {
         if control.len() > 4096 {
             return None;
         }
+        // Most continuation chunks carry only the more flag. Keep the raw
+        // control for accounting without allocating a map for each chunk.
+        let values = match control {
+            "m=1" | "m=0" => HashMap::new(),
+            _ => parse_control(control),
+        };
+        let more = control == "m=1" || values.get("m").is_some_and(|value| value == "1");
         Some(Self {
             control,
             payload,
-            values: parse_control(control),
+            more,
+            values,
         })
     }
 }
@@ -1015,12 +1024,8 @@ impl KittyState {
                 && !kv.contains_key("I"))
     }
 
-    fn query(
-        &mut self,
-        control: &str,
-        payload: &str,
-        current: HashMap<String, String>,
-    ) -> KittyOut {
+    fn query(&mut self, command: &Command<'_>) -> KittyOut {
+        let current = &command.values;
         if current.get("a").is_some_and(|action| action == "q") {
             self.query_in_flight = None;
         }
@@ -1028,7 +1033,7 @@ impl KittyState {
             .query_in_flight
             .as_ref()
             .map(|acc| parse_control(&acc.data.control));
-        let first = first_control.as_ref().unwrap_or(&current);
+        let first = first_control.as_ref().unwrap_or(current);
         let id = first
             .get("i")
             .and_then(|value| value.parse().ok())
@@ -1053,12 +1058,12 @@ impl KittyState {
             self.query_in_flight = None;
             return reply(QueryStatus::Invalid);
         }
-        let payload = payload.trim();
+        let payload = command.payload.trim();
         if self.query_in_flight.is_none()
             && self.budget.in_flight_usage().0 >= self.budget.limits().in_flight_slots
             || !self.in_flight_append_fits(
                 self.query_in_flight.as_ref().map(|acc| &acc.data),
-                control,
+                command.control,
                 payload,
             )
         {
@@ -1067,12 +1072,12 @@ impl KittyState {
         }
         let acc = self.query_in_flight.get_or_insert_with(QueryAcc::default);
         acc.quiet = quiet;
-        let accepted = acc.data.append(control, payload, &self.budget);
+        let accepted = acc.data.append(command.control, payload, &self.budget);
         if !accepted {
             self.query_in_flight = None;
             return reply(QueryStatus::Invalid);
         }
-        if current.get("m").is_some_and(|value| value == "1") {
+        if command.more {
             return KittyOut::None;
         }
         let acc = self
@@ -1182,7 +1187,7 @@ impl KittyState {
         // Both images are charged meanwhile. Kitty frees the old one here.
         // The image's own partial frame upload is cancelled now, or its
         // anonymous continuation chunks would take this upload's.
-        if kv.get("m").map(String::as_str) == Some("1") {
+        if command.more {
             if cancels_frame {
                 self.frame_in_flight = None;
             }
@@ -1236,14 +1241,10 @@ impl KittyState {
     pub(crate) fn feed_command(&mut self, command: Command<'_>) -> CommandResult {
         let predecoded = self.predecoded_retransmission.take();
         self.completed_retirement = None;
-        let Command {
-            control,
-            payload,
-            values: kv,
-        } = command;
-        if self.is_query_control(&kv) {
-            return CommandResult::without_response(self.query(control, payload, kv));
+        if self.is_query_command(&command) {
+            return CommandResult::without_response(self.query(&command));
         }
+        let kv = &command.values;
         // Zero means the identifier was not supplied.
         let explicit_id = kv
             .get("i")
@@ -1272,7 +1273,7 @@ impl KittyState {
         // Reject conflicting identifiers before applying command side effects.
         if explicit_id.is_some() && image_number.is_some() {
             return CommandResult::refused(
-                ReplyIntent::from_control(&kv, explicit_id.unwrap_or(0)),
+                ReplyIntent::from_control(kv, explicit_id.unwrap_or(0)),
                 CommandStatus::InvalidIdentifiers,
             );
         }
@@ -1437,7 +1438,7 @@ impl KittyState {
             _ => 0,
         };
         if action == "a" {
-            let intent = ReplyIntent::from_control(&kv, id);
+            let intent = ReplyIntent::from_control(kv, id);
             if !self.store.contains_key(&id) {
                 return CommandResult::refused(intent, CommandStatus::MissingImage);
             }
@@ -1499,15 +1500,15 @@ impl KittyState {
             return CommandResult::without_response(KittyOut::Animate { id });
         }
         if action == "c" {
-            return self.compose_frame(id, &kv);
+            return self.compose_frame(id, kv);
         }
         if action == "f" {
-            return self.transmit_frame(id, control, payload, &kv);
+            return self.transmit_frame(id, &command);
         }
         if action == "p" {
-            let intent = ReplyIntent::from_control(&kv, id);
+            let intent = ReplyIntent::from_control(kv, id);
             return match self.store.get(&id).cloned() {
-                Some(img) => self.stage_placement(id, img, &kv, z, intent),
+                Some(img) => self.stage_placement(id, img, kv, z, intent),
                 None => CommandResult::refused(intent, CommandStatus::MissingImage),
             };
         }
@@ -1522,9 +1523,8 @@ impl KittyState {
             .in_flight
             .get(&id)
             .and_then(|acc| acc.reply)
-            .unwrap_or_else(|| ReplyIntent::from_control(&kv, id));
-        intent.update_quiet(&kv);
-        let more = kv.get("m").map(|v| v == "1").unwrap_or(false);
+            .unwrap_or_else(|| ReplyIntent::from_control(kv, id));
+        intent.update_quiet(kv);
         // Refuse new transmissions once the in-flight map
         // is saturated. A continuation chunk for an existing slot is
         // always allowed — only brand-new ids count against the cap.
@@ -1533,12 +1533,12 @@ impl KittyState {
         {
             return CommandResult::refused(intent, CommandStatus::NoSpace);
         }
-        let payload = payload.trim();
-        if !self.in_flight_append_fits(self.in_flight.get(&id), control, payload) {
+        let payload = command.payload.trim();
+        if !self.in_flight_append_fits(self.in_flight.get(&id), command.control, payload) {
             self.in_flight.remove(&id);
             return CommandResult::refused(intent, CommandStatus::NoSpace);
         }
-        if !more
+        if !command.more
             && !self.in_flight.contains_key(&id)
             && let Some((pre_id, mut img)) = predecoded
             && pre_id == id
@@ -1554,7 +1554,7 @@ impl KittyState {
             }
             self.pending_transmit = Some(PendingTransmit {
                 id,
-                first: kv,
+                first: command.values,
                 z,
                 created,
                 img,
@@ -1566,7 +1566,7 @@ impl KittyState {
             let budget = self.budget.clone();
             let acc = self.in_flight.entry(id).or_default();
             acc.reply = Some(intent);
-            acc.append(control, payload, &budget)
+            acc.append(command.control, payload, &budget)
         };
         // Per-slot cap. Also enforce the global cap across all slots so
         // concurrent large transmissions can't sum past `in_flight_bytes`.
@@ -1575,7 +1575,7 @@ impl KittyState {
             self.in_flight.remove(&id);
             return CommandResult::refused(intent, CommandStatus::NoSpace);
         }
-        if more {
+        if command.more {
             return CommandResult::partial();
         }
         let acc = self.in_flight.remove(&id).unwrap_or_default();
@@ -2089,13 +2089,8 @@ impl KittyState {
         CommandResult::animated(intent, id, None)
     }
 
-    fn transmit_frame(
-        &mut self,
-        id: u32,
-        control: &str,
-        payload: &str,
-        values: &HashMap<String, String>,
-    ) -> CommandResult {
+    fn transmit_frame(&mut self, id: u32, command: &Command<'_>) -> CommandResult {
+        let values = &command.values;
         let id = self
             .frame_in_flight
             .as_ref()
@@ -2115,10 +2110,10 @@ impl KittyState {
         {
             return CommandResult::refused(intent, CommandStatus::NoSpace);
         }
-        let payload = payload.trim();
+        let payload = command.payload.trim();
         if !self.in_flight_append_fits(
             self.frame_in_flight.as_ref().map(|(_, acc)| acc),
-            control,
+            command.control,
             payload,
         ) {
             self.frame_in_flight = None;
@@ -2130,13 +2125,13 @@ impl KittyState {
                 .frame_in_flight
                 .get_or_insert_with(|| (id, Acc::default()));
             acc.reply = Some(intent);
-            acc.append(control, payload, &budget)
+            acc.append(command.control, payload, &budget)
         };
         if !accepted || self.in_flight_bytes() > self.budget.limits().in_flight_bytes {
             self.frame_in_flight = None;
             return CommandResult::refused(intent, CommandStatus::NoSpace);
         }
-        if values.get("m").is_some_and(|value| value == "1") {
+        if command.more {
             return CommandResult::partial();
         }
         let Some((id, acc)) = self.frame_in_flight.take() else {
@@ -3183,7 +3178,8 @@ mod tests {
         assert!(query_reply(state.feed("m=1,q=1;ID")).is_none());
         assert!(query_reply(state.feed("m=0;BA==")).is_none());
         assert!(state.store.is_empty());
-        assert!(query_reply(state.feed("a=q,i=74,f=32,s=1,v=1,m=1;AQID")).is_none());
+        assert!(query_reply(state.feed("a=q,i=74,f=32,s=1,v=1,m=1;AQ")).is_none());
+        assert!(query_reply(state.feed("m=1;ID")).is_none());
         assert_eq!(
             query_reply(state.feed("m=0;BA==")),
             Some("\x1b_Gi=74;OK\x1b\\".into())
@@ -3982,9 +3978,10 @@ mod tests {
         k.feed(&format!("a=T,i=4,f=32,s=1,v=1;{PX}"));
         // Frame split across chunks (m=1 continuation).
         assert!(matches!(
-            k.feed("a=f,i=4,f=32,s=1,v=1,m=1;AQID"),
+            k.feed("a=f,i=4,f=32,s=1,v=1,m=1;AQ"),
             KittyOut::None
         ));
+        assert!(matches!(k.feed("m=1;ID"), KittyOut::None));
         assert!(k.frames(4).is_empty(), "incomplete frame not stored yet");
         k.feed("m=0;BA==");
         assert_eq!(k.frames(4).len(), 1, "frame completes on final chunk");
