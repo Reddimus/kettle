@@ -963,6 +963,7 @@ impl World {
                     id: Some(id),
                     placement_id: 0,
                     natural_size: false,
+                    raster_grid_top: None,
                     resize_geometry: None,
                     z: 0,
                 }
@@ -1478,6 +1479,7 @@ fn a_paced_attempt_leaves_the_image_cache_alone() {
         id: Some(7),
         placement_id: 0,
         natural_size: false,
+        raster_grid_top: None,
         resize_geometry: None,
         z: 0,
     };

@@ -1885,9 +1885,13 @@ fn crop_evicted_rows(
     p: &mut Placement,
     oldest: u64,
     (top, cell_height): (f32, f32),
-    translated_top: Option<f32>,
+    keep_scale: bool,
 ) -> bool {
     if p.abs_line >= oldest || p.is_kitty() {
+        return true;
+    }
+    if p.natural_size && keep_scale {
+        p.raster_grid_top.get_or_insert(top);
         return true;
     }
     let skipped = oldest - p.abs_line;
@@ -1899,27 +1903,15 @@ fn crop_evicted_rows(
     // The first surviving pixel center depends on the old grid, before
     // the PTY rounds its height. A tall raster can differ by several rows.
     let start = if p.natural_size {
-        let first_source_row = |top: f32| {
-            let y = top - skipped as f32 * cell_height;
-            let (origin, span) = p.natural_pixel_rows(y);
-            let first = (top - 0.5).ceil();
-            if origin + span <= first + 0.5
-                || (bottom > 0.0 && y + p.display_rows as f32 * cell_height <= first + 0.5)
-            {
-                return None;
-            }
-            Some((cut + f64::from(first - origin)).round())
-        };
-        // Keep the anchor through retained history unless moving the grid
-        // changes which source pixel snaps to its first row.
-        let start = first_source_row(top);
-        if translated_top.is_some_and(|next| next == top || first_source_row(next) == start) {
-            return true;
-        }
-        let Some(start) = start else {
+        let offset = -(skipped as f32) * cell_height;
+        let (origin, span) = p.natural_pixel_rows(top, offset);
+        let first = (top - 0.5).ceil();
+        if origin + span <= first + 0.5
+            || (bottom > 0.0 && top + offset + p.display_rows as f32 * cell_height <= first + 0.5)
+        {
             return false;
-        };
-        start
+        }
+        (cut + f64::from(first - origin)).round()
     } else {
         cut + skipped as f64 * (pixels - cut - bottom) / p.display_rows
     };
@@ -1928,6 +1920,7 @@ fn crop_evicted_rows(
         return false;
     }
     p.abs_line = oldest;
+    p.raster_grid_top = None;
     p.source_crop = Some(ImageSourceCrop {
         top: start,
         height,
@@ -1986,8 +1979,8 @@ fn refit_images(
         else {
             return false;
         };
-        let translated_top = (resolved.natural_size && old_grid.1 == grid.1).then_some(grid.0);
-        if !crop_evicted_rows(placement, oldest, old_grid, translated_top) {
+        let keep_scale = resolved.natural_size && old_grid.1 == grid.1;
+        if !crop_evicted_rows(placement, oldest, old_grid, keep_scale) {
             return false;
         }
         placement.natural_size = resolved.natural_size;
@@ -4458,8 +4451,8 @@ mod local_output_tests {
             let images = terminal.placements();
             assert_eq!(images.len(), 1);
             let tail = &images[0];
-            let y = 60.0 - (100 - tail.abs_line) as f32 * height;
-            let (top, span) = tail.natural_pixel_rows(y);
+            let offset = -((100 - tail.abs_line) as f32) * height;
+            let (top, span) = tail.natural_pixel_rows(60.0, offset);
             assert_eq!(top + span, 62.0);
         }
     }
@@ -9184,6 +9177,7 @@ impl Terminal {
                 id: Some(*cimg),
                 placement_id: *placement_id,
                 natural_size: resolved.natural_size,
+                raster_grid_top: None,
                 resize_geometry: Some(PlacementGeometry::Kitty(e.params)),
                 z: e.z,
             });
@@ -10791,6 +10785,7 @@ fn placeholder_tile_placement(
         id: Some(resolved.image_id),
         placement_id: virtual_image.placement_id,
         natural_size: false,
+        raster_grid_top: None,
         resize_geometry: None,
         z: virtual_image.z,
     })
@@ -10963,6 +10958,7 @@ fn apply_kitty_delete(
                     id: Some(id),
                     placement_id,
                     natural_size: resolved.natural_size,
+                    raster_grid_top: None,
                     resize_geometry: Some(PlacementGeometry::Kitty(entry.params)),
                     z: entry.z,
                 },
@@ -11717,6 +11713,7 @@ fn place_image(
             placement_id,
             natural_size: resolved.natural_size,
             // A fitted or explicitly sized iTerm2 box keeps its original cell extent.
+            raster_grid_top: None,
             resize_geometry: (resolved.natural_size
                 || matches!(request, PlacementGeometry::Kitty(_)))
             .then_some(request),

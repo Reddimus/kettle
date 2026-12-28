@@ -151,6 +151,7 @@ fn natural_size_recomputes_after_a_monitor_pixel_geometry_change() {
         source_crop: None,
         id: Some(7),
         placement_id: 9,
+        raster_grid_top: None,
         resize_geometry: Some(PlacementGeometry::Kitty(params)),
         z: 0,
     }];
@@ -189,6 +190,7 @@ fn cropped_natural_size_recomputes_without_restoring_discarded_source_rows() {
         source_crop: Some(crop),
         id: Some(7),
         placement_id: 9,
+        raster_grid_top: None,
         resize_geometry: Some(PlacementGeometry::Kitty(params)),
         z: 0,
     }];
@@ -243,6 +245,7 @@ fn cropped_one_axis_auto_recomputes_width_but_preserves_scrolled_y_offset() {
         source_crop: Some(crop),
         id: Some(8),
         placement_id: 10,
+        raster_grid_top: None,
         resize_geometry: Some(PlacementGeometry::Kitty(params)),
         z: 0,
     }];

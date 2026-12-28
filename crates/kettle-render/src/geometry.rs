@@ -136,12 +136,13 @@ pub(crate) fn inline_placement_geometry(
     mut clip: [f32; 4],
 ) -> (Rect4, [f32; 4]) {
     let x = base_x + (placement.col as f32 + placement.x_offset_cells as f32) * cell_width;
-    let y = base_y + (row as f32 + placement.y_offset_cells as f32) * cell_height;
+    let offset = (row as f32 + placement.y_offset_cells as f32) * cell_height;
+    let y = base_y + offset;
     if placement.natural_size {
         let width = placement
             .source_rect
             .map_or(placement.img.width as f32, |rect| rect.width);
-        let (start, height) = placement.natural_pixel_rows(y);
+        let (start, height) = placement.natural_pixel_rows(base_y, offset);
         if let Some(crop) = placement.source_crop {
             // Snapping may shift a cut edge beyond its scroll margin.
             // The image pipeline clips destination and source together.

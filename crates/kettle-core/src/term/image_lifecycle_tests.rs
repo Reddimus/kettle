@@ -74,6 +74,7 @@ fn placement(id: u32) -> Placement {
         id: Some(id),
         placement_id: 1,
         natural_size: true,
+        raster_grid_top: None,
         resize_geometry: Some(PlacementGeometry::Kitty(PlacementParams::default())),
         z: 0,
     }
@@ -894,37 +895,42 @@ fn resizing_after_history_eviction_preserves_only_the_visible_tail() {
     let tail = &images[0];
     assert_eq!(tail.abs_line, 3);
     close(tail.display_rows, 0.1);
-    close(tail.natural_pixel_rows(0.0).1.into(), 1.0);
+    close(tail.natural_pixel_rows(0.0, 0.0).1.into(), 1.0);
 }
 
 #[test]
 fn moving_the_grid_keeps_only_the_uncleared_pixels() {
     let grid = PtyGeometry::new(20, 5, 160, 88);
-    for (height, scroll, view, expected) in [
-        (88, "4S\x1b[3J", 5, 0.0),
-        (89, "3S\x1b[3J", 5, 1.0),
-        (141, "2S\x1b[3J\x1b[S", 8, 1.0),
+    for (height, scroll, view, start, expected) in [
+        (88, "4S\x1b[3J", 5, 84.0, 0.0),
+        (88, "4S\x1b[3J", 5, 88.0, 1.0),
+        (89, "3S\x1b[3J", 5, 84.0, 1.0),
+        (106, "2S\x1b[3J\x1b[S", 6, 84.0, 1.0),
+        (141, "2S\x1b[3J\x1b[S", 8, 84.0, 1.0),
     ] {
         let mut pane = SyncGraphicsHarness::sized(20, 5, TermConfig::default(), true);
         pane.geometry.lock().unwrap().geometry = grid;
         pane.feed(format!("\x1bPq\"1;1;1;{height}~\x1b\\\x1b[{scroll}\x1b[H").as_bytes());
         ImageHistoryPruner::default().prune_if_changed(&pane.term, &pane.images);
-        // The first two origins cross zero at a half-pixel. The third
-        // stays negative and has one row of retained history.
-        super::resize_image_placements(
-            &pane.term,
-            &pane.images,
-            &pane.inactive,
-            (84.0, 17.5),
-            grid,
-            (88.0, 17.5),
-        );
-        let images = pane.images.lock().unwrap();
-        let remaining = images.first().map_or(0.0, |p| {
-            let (y, span) = p.natural_pixel_rows(88.0 - (view - p.abs_line) as f32 * 17.5);
-            y + span - 88.0
-        });
-        assert_eq!(remaining, expected, "{height}px");
+        let mut top = start;
+        for next in [88.0, 84.0, 88.0] {
+            super::resize_image_placements(
+                &pane.term,
+                &pane.images,
+                &pane.inactive,
+                (top, 17.5),
+                grid,
+                (next, 17.5),
+            );
+            top = next;
+            let images = pane.images.lock().unwrap();
+            let remaining = images.first().map_or(0.0, |p| {
+                let offset = -((view - p.abs_line) as f32) * 17.5;
+                let (y, span) = p.natural_pixel_rows(top, offset);
+                y + span - top
+            });
+            assert_eq!(remaining, expected, "{height}px from {start} to {top}");
+        }
     }
 }
 
@@ -952,7 +958,7 @@ fn a_shorter_viewport_keeps_the_last_pixel_below_retained_history() {
     let view = term.grid().history_origin() + term.grid().history_size() as u64;
     let images = pane.images.lock().unwrap();
     let p = &images[0];
-    let (y, height) = p.natural_pixel_rows(60.0 - (view - p.abs_line) as f32 * 17.5);
+    let (y, height) = p.natural_pixel_rows(60.0, -((view - p.abs_line) as f32) * 17.5);
     assert_eq!(y + height, 61.0);
 }
 
@@ -965,7 +971,7 @@ fn history_eviction_uses_the_snapped_origin_of_a_margin_crop() {
     recompute_image_placements(&mut pane.images.lock().unwrap(), grid);
     pane.feed(b"\x1b[2S\x1b[3J");
     // The 30% margin crop falls on a pixel rounding boundary at row -1.
-    let (y, height) = pane.images.lock().unwrap()[0].natural_pixel_rows(60.0 - 17.5);
+    let (y, height) = pane.images.lock().unwrap()[0].natural_pixel_rows(60.0, -17.5);
     super::resize_image_placements(
         &pane.term,
         &pane.images,
@@ -977,7 +983,7 @@ fn history_eviction_uses_the_snapped_origin_of_a_margin_crop() {
     let images = pane.images.lock().unwrap();
     assert_eq!(images[0].abs_line, 2);
     assert_eq!(
-        images[0].natural_pixel_rows(0.0).1.round(),
+        images[0].natural_pixel_rows(0.0, 0.0).1.round(),
         (y + height - 60.0).round()
     );
 }
