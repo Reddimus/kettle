@@ -182,6 +182,7 @@ def run_case(case, binary, out, *, isolated_clipboard=False):
     """Keep fixture cleanup and its result observable even on an interrupt."""
     # Scenarios pass artifact paths to programs whose PTY cwd is independent.
     out = out.resolve()
+    out.mkdir(parents=True, exist_ok=True)
     live = load_live()
     original = live.LiveKettle
     fixtures = []

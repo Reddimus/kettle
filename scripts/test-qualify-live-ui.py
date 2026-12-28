@@ -671,11 +671,13 @@ class CampaignAdmission(unittest.TestCase):
                 patch.dict(os.environ, {"DISPLAY": ":99", **env}, clear=True),
                 patch.object(live.platform, "system", return_value="Linux"),
                 patch.object(live, "LiveKettle", object),
-                self.assertRaisesRegex(SystemExit, reason),
             ):
-                qualification.run_case(
-                    "raw-paste", Path("binary"), Path(scratch), isolated_clipboard=isolated
-                )
+                out = Path(scratch) / "new"
+                with self.assertRaisesRegex(SystemExit, reason):
+                    qualification.run_case(
+                        "raw-paste", Path("binary"), out, isolated_clipboard=isolated
+                    )
+                self.assertEqual(json.loads((out / "case.json").read_bytes())["status"], "FAIL")
 
     def test_invalid_manifest_keeps_a_failed_zero_count_receipt(self):
         for kind in ("missing", "malformed", "directory"):

@@ -749,8 +749,9 @@ items.addObject(item);
                     {'text': screen} if method == 'read_screen' else {'window_focused': True})
                 receipt = {'count': 2, 'openable': False, 'rect': {'x': 0, 'y': 0, 'width': 32, 'height': 32},
                            'preview_rect': {'x': 0, 'y': 0, 'width': 16, 'height': 16}}
+                env = {'DISPLAY': ':99', 'KETTLE_SMOKE_VIDEO_FIXTURES': os.pathsep.join(map(str, videos))}
                 with patch.object(live.platform, 'system', return_value='Linux'), \
-                     patch.dict(os.environ, {'KETTLE_SMOKE_VIDEO_FIXTURES': os.pathsep.join(map(str, videos))}), \
+                     patch.dict(os.environ, env, clear=True), \
                      patch.object(live, 'LiveKettle', return_value=contextlib.nullcontext(fixture)), \
                      patch.object(live, 'set_file_list_clipboard', return_value=None), \
                      patch.object(live, 'wait_for_media_worker'), \
@@ -802,6 +803,7 @@ items.addObject(item);
                 fixture.json_ctl.side_effect = lambda method, *_args: (
                     next(replies[method]) if method in replies else {})
                 with patch.object(live.platform, 'system', return_value='Linux'), \
+                     patch.dict(os.environ, {'DISPLAY': ':99'}, clear=True), \
                      patch.object(live, 'LiveKettle', return_value=contextlib.nullcontext(fixture)), \
                      patch.object(live, 'set_text_clipboard') as write, \
                      patch.object(live, 'stop_clipboard_owner') as stop, \
