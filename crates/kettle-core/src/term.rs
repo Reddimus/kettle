@@ -1596,6 +1596,10 @@ impl PtyGeometry {
             clamp_pty_dim(cell_height.max(1), rows),
         )
     }
+
+    fn row_height(self) -> f32 {
+        f32::from(self.pixel_height) / self.rows.max(1) as f32
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1875,6 +1879,70 @@ fn resolve_placement(
         PlacementGeometry::Iterm(size) => resolve_iterm_placement(image, size, geometry, column),
         PlacementGeometry::Natural => Some(resolve_natural_placement(image, geometry)),
     }
+}
+
+fn crop_evicted_rows(p: &mut Placement, oldest: u64, (top, cell_height): (f32, f32)) -> bool {
+    if p.abs_line >= oldest || p.resize_geometry.is_none() || p.is_kitty() {
+        return true;
+    }
+    let skipped = oldest - p.abs_line;
+    let pixels = f64::from(p.img.height);
+    let (cut, bottom) = p.source_crop.map_or((0.0, 0.0), |crop| {
+        let scale = pixels / crop.full_height();
+        (crop.top * scale, crop.bottom * scale)
+    });
+    // The first surviving pixel center depends on the old grid, before
+    // the PTY rounds its height. A tall raster can differ by several rows.
+    let start = if p.natural_size {
+        let y = top - skipped as f32 * cell_height;
+        let (origin, span) = p.natural_pixel_rows(y);
+        let first = (top - 0.5).ceil();
+        if origin + span <= first + 0.5
+            || (bottom > 0.0 && y + p.display_rows as f32 * cell_height <= first + 0.5)
+        {
+            return false;
+        }
+        (cut + f64::from(first - origin)).round()
+    } else {
+        cut + skipped as f64 * (pixels - cut - bottom) / p.display_rows
+    };
+    let height = pixels - start - bottom;
+    if height <= 0.0 {
+        return false;
+    }
+    p.abs_line = oldest;
+    p.source_crop = Some(ImageSourceCrop {
+        top: start,
+        height,
+        bottom,
+    });
+    true
+}
+
+fn resize_image_placements(
+    term: &SharedTerm,
+    images: &Images,
+    inactive: &InactiveGraphics,
+    old_grid: (f32, f32),
+    desired: PtyGeometry,
+) {
+    let (active_origin, inactive_origin) = {
+        let term = term.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        (term.grid().history_origin(), term.inactive_history_origin())
+    };
+    let refit = |placements: &mut Vec<Placement>, oldest| {
+        if oldest != 0 {
+            placements.retain_mut(|p| crop_evicted_rows(p, oldest, old_grid));
+        }
+        recompute_image_placements(placements, desired);
+    };
+    if let Ok(mut placements) = images.lock() {
+        refit(&mut placements, active_origin);
+    }
+    let mut inactive = inactive
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    refit(&mut inactive.placements, inactive_origin);
 }
 
 fn recompute_image_placements(placements: &mut Vec<Placement>, geometry: PtyGeometry) {
@@ -4061,6 +4129,7 @@ pub struct Terminal {
     /// the next identical UI resize still retries instead of being suppressed
     /// by the already-updated terminal grid.
     applied_pty_geometry: PtyGeometry,
+    image_grid: (f32, f32),
     /// What the last resize pushed off the primary screen into its history;
     /// see [`Terminal::history_rows_pushed_by_last_resize`].
     history_pushed_by_last_resize: Option<usize>,
@@ -7767,6 +7836,7 @@ impl Terminal {
             output_start_seen: output_start_seen_for_struct,
             geometry: shared_geometry,
             applied_pty_geometry: geometry,
+            image_grid: (0.0, geometry.row_height()),
             history_pushed_by_last_resize: Some(0),
             excluded_output_end: None,
             output_wake,
@@ -9255,6 +9325,17 @@ impl Terminal {
         desired: PtyGeometry,
         history_pull: usize,
     ) -> Result<()> {
+        self.try_resize_grid(desired, history_pull, 0.0, desired.row_height())
+    }
+
+    /// Resize with the grid's physical top and row height before PTY rounding.
+    pub fn try_resize_grid(
+        &mut self,
+        desired: PtyGeometry,
+        history_pull: usize,
+        grid_top: f32,
+        cell_height: f32,
+    ) -> Result<()> {
         self.history_pushed_by_last_resize = Some(0);
         let current = self
             .geometry
@@ -9263,7 +9344,8 @@ impl Terminal {
             .geometry;
         let grid_changed = (current.columns, current.rows) != (desired.columns, desired.rows);
         let columns_reflowed = current.columns != desired.columns;
-        let local_changed = current != desired;
+        let old_grid = std::mem::replace(&mut self.image_grid, (grid_top, cell_height));
+        let local_changed = current != desired || old_grid != self.image_grid;
         let resize_native = native_resize_required(self.applied_pty_geometry, desired);
         if !local_changed && !resize_native {
             self.record_startup_resize(desired, false, &Ok(()));
@@ -9322,14 +9404,13 @@ impl Terminal {
             self.graphics_reflow_generation
                 .fetch_add(1, std::sync::atomic::Ordering::Release);
         } else if local_changed {
-            if let Ok(mut placements) = self.images.lock() {
-                recompute_image_placements(&mut placements, desired);
-            }
-            let mut inactive = self
-                .inactive_graphics
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            recompute_image_placements(&mut inactive.placements, desired);
+            resize_image_placements(
+                &self.term,
+                &self.images,
+                &self.inactive_graphics,
+                old_grid,
+                desired,
+            );
         }
         self.cols = desired.columns;
         self.rows = desired.rows;

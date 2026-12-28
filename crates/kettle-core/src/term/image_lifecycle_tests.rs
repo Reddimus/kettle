@@ -870,6 +870,59 @@ fn alternate_screen_keeps_the_last_pixels_of_a_tall_sixel_between_reads() {
 }
 
 #[test]
+fn shrinking_cells_cannot_restore_pixels_from_cleared_history() {
+    for (enter, leave) in [("", ""), ("\x1b[?47h", "\x1b[?47l")] {
+        let mut pane = SyncGraphicsHarness::sized(20, 8, TermConfig::default(), true);
+        pane.geometry.lock().unwrap().geometry = PtyGeometry::from_cell_size(20, 8, 10, 20);
+        pane.feed(format!("{enter}\x1bPq\"1;1;1;60~\x1b\\\x1b[3S\x1b[3J").as_bytes());
+        assert_eq!(pane.term.lock().unwrap().grid().history_origin(), 3);
+        ImageHistoryPruner::default().prune_if_changed(&pane.term, &pane.images);
+        pane.feed(leave.as_bytes());
+        pane.resize(20, 8, 0);
+        pane.feed(enter.as_bytes());
+        assert!(pane.images.lock().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn resizing_after_history_eviction_preserves_only_the_visible_tail() {
+    let mut pane = SyncGraphicsHarness::sized(20, 8, TermConfig::default(), true);
+    pane.geometry.lock().unwrap().geometry = PtyGeometry::from_cell_size(20, 8, 10, 20);
+    pane.feed(b"\x1bPq\"1;1;1;61~\x1b\\\x1b[3S\x1b[3J");
+    pane.resize(20, 8, 0);
+    let images = pane.images.lock().unwrap();
+    let tail = &images[0];
+    assert_eq!(tail.abs_line, 3);
+    close(tail.display_rows, 0.1);
+    close(tail.natural_pixel_rows(0.0).1.into(), 1.0);
+}
+
+#[test]
+fn history_eviction_uses_the_snapped_origin_of_a_margin_crop() {
+    let mut pane = SyncGraphicsHarness::sized(20, 14, TermConfig::default(), true);
+    pane.feed(b"\x1b[2;13r\x1b[2;1H\x1bPq\"1;1;1;100~\x1b\\\x1b[3S\x1b[r");
+    let grid = PtyGeometry::new(20, 14, 200, 245);
+    commit_local_geometry(&pane.term, &pane.geometry, grid, None);
+    recompute_image_placements(&mut pane.images.lock().unwrap(), grid);
+    pane.feed(b"\x1b[2S\x1b[3J");
+    // The 30% margin crop falls on a pixel rounding boundary at row -1.
+    let (y, height) = pane.images.lock().unwrap()[0].natural_pixel_rows(60.0 - 17.5);
+    super::resize_image_placements(
+        &pane.term,
+        &pane.images,
+        &pane.inactive,
+        (60.0, 17.5),
+        PtyGeometry::from_cell_size(20, 14, 10, 10),
+    );
+    let images = pane.images.lock().unwrap();
+    assert_eq!(images[0].abs_line, 2);
+    assert_eq!(
+        images[0].natural_pixel_rows(0.0).1.round(),
+        (y + height - 60.0).round()
+    );
+}
+
+#[test]
 fn a_resize_between_read_and_pruning_keeps_visible_pixels() {
     let mut pane = SyncGraphicsHarness::sized(20, 10, TermConfig::default(), true);
     pane.geometry.lock().unwrap().geometry = PtyGeometry::new(20, 10, 160, 175);

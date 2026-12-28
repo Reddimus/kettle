@@ -1301,6 +1301,11 @@ impl<T> Term<T> {
         &self.grid
     }
 
+    /// Oldest retained row of the screen hidden by the active one.
+    pub fn inactive_history_origin(&self) -> u64 {
+        self.inactive_grid.history_origin()
+    }
+
     /// Mutable access to the raw grid data structure.
     pub fn grid_mut(&mut self) -> &mut Grid<Cell> {
         self.stop_grapheme();

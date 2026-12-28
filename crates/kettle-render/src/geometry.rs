@@ -138,29 +138,23 @@ pub(crate) fn inline_placement_geometry(
     let x = base_x + (placement.col as f32 + placement.x_offset_cells as f32) * cell_width;
     let y = base_y + (row as f32 + placement.y_offset_cells as f32) * cell_height;
     if placement.natural_size {
-        // Align the original pixel grid before applying a fractional scroll
-        // crop. The rounded PTY size cannot recover exact source dimensions.
-        let (width, height) = placement.source_rect.map_or(
-            (placement.img.width as f32, placement.img.height as f32),
-            |rect| (rect.width, rect.height),
-        );
-        let (cut, visible) = placement.source_crop.map_or((0.0, height), |crop| {
-            let Some((top, span)) = crop.normalized() else {
-                return (0.0, 0.0);
-            };
+        let width = placement
+            .source_rect
+            .map_or(placement.img.width as f32, |rect| rect.width);
+        let (start, height) = placement.natural_pixel_rows(y);
+        if let Some(crop) = placement.source_crop {
             // Snapping may shift a cut edge beyond its scroll margin.
             // The image pipeline clips destination and source together.
             let mut bottom = clip[1] + clip[3];
-            if top > 0.0 {
+            if crop.top > 0.0 {
                 clip[1] = clip[1].max(y);
             }
             if crop.bottom > 0.0 {
                 bottom = bottom.min(y + placement.display_rows as f32 * cell_height);
             }
             clip[3] = bottom - clip[1];
-            (height * top as f32, height * span as f32)
-        });
-        return ((x.round(), (y - cut).round() + cut, width, visible), clip);
+        }
+        return ((x.round(), start, width, height), clip);
     }
     let width = placement.display_cols as f32 * cell_width;
     let height = placement.display_rows as f32 * cell_height;

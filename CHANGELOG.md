@@ -12,8 +12,8 @@ condensed to user-visible changes; for the full original notes, run
 - Shift+click and Shift+Home or End extend a plain click's selection anchor
   again, including in scrollback. At the live bottom, programs that own the
   keyboard keep Shift+Home and Shift+End after a click.
-- Sixel and iTerm2 images scroll with the text when they extend below the
-  window. Natural-size images keep fine detail on fractional cell grids.
+- Sixel and iTerm2 images scroll with the text and keep fine detail on
+  fractional cell grids. Resizing no longer brings back cleared image rows.
 - Kitty graphics commands can delete anonymous images by visibility, position
   or z-index.
 - A UTF-8 character split across terminal reads no longer swallows a following

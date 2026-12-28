@@ -341,18 +341,6 @@ pub(crate) const RESIZE_OVERLAY_DURATION: std::time::Duration =
     std::time::Duration::from_millis(750);
 
 impl App {
-    fn cell_px(&self, ws: &WindowState) -> (u16, u16) {
-        ws.renderer
-            .as_ref()
-            .map(|r| {
-                (
-                    r.cell_w.round().clamp(1.0, u16::MAX as f32) as u16,
-                    r.cell_h.round().clamp(1.0, u16::MAX as f32) as u16,
-                )
-            })
-            .unwrap_or((8, 16))
-    }
-
     /// The cell size in physical pixels: the renderer's, or the one measured
     /// before it existed.
     pub(super) fn cell_size(ws: &WindowState) -> Option<(f32, f32)> {
@@ -605,7 +593,7 @@ impl App {
 
     /// `resize_all`, where a pane in `history_pulls` that gains rows takes at
     /// most that many back from its history (see
-    /// `Terminal::try_resize_geometry_pulling_history`).
+    /// `Terminal::try_resize_grid`).
     pub(super) fn resize_all_pulling_history(
         &mut self,
         ws: &mut WindowState,
@@ -615,37 +603,32 @@ impl App {
         // renderer is temporarily absent during GPU recovery. Existing PTYs
         // retain their last good geometry; the atomic renderer rebuild calls
         // this once with the real surface and fractional cell metrics.
-        if ws.renderer.is_none() {
+        let Some(renderer) = &ws.renderer else {
             return;
-        }
-        let (cw, ch) = self.cell_px(ws);
-        let fractional_cell = ws
-            .renderer
-            .as_ref()
-            .map(|r| (r.cell_w, r.cell_h))
-            .unwrap_or((f32::from(cw), f32::from(ch)));
+        };
+        let cell_height = renderer.cell_h;
+        let padding = (self.cfg.padding_x, self.cfg.padding_y);
         let area = self.area(ws);
-        let mut plan: Vec<(u64, usize, usize, u16, u16)> = Vec::new();
+        let mut plan = Vec::new();
         let style = self.layout_style(ws);
         for ti in 0..ws.mux.tabs.len() {
             // Each PTY gets the rows and columns of its pane's terminal, clear
             // of its titlebar and lane.
             for (id, partition) in ws.mux.layout(ti, area, style) {
-                let (cols, rows) = self.grid_of(ws, partition.terminal);
-                let (pixel_width, pixel_height) = pty_pixel_size(fractional_cell, (cols, rows));
-                plan.push((id, cols, rows, pixel_width, pixel_height));
+                let geometry = self.pty_geometry_for_terminal(ws, partition.terminal);
+                let top = kettle_render::pane_grid_origin(partition.terminal, padding).1;
+                plan.push((id, geometry, top));
             }
         }
         let mut native_resize_failed = false;
-        for (id, cols, rows, pixel_width, pixel_height) in plan {
+        for (id, geometry, top) in plan {
             let history_pull = history_pulls.get(&id).copied().unwrap_or(usize::MAX);
             let Some(p) = ws.mux.panes.get_mut(&id) else {
                 continue;
             };
-            let resized = p.term.try_resize_geometry_pulling_history(
-                PtyGeometry::new(cols, rows, pixel_width, pixel_height),
-                history_pull,
-            );
+            let resized = p
+                .term
+                .try_resize_grid(geometry, history_pull, top, cell_height);
             note_search_lane_resize(
                 &mut ws.search_lane_pushed,
                 ws.search.open,

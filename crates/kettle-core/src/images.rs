@@ -19,8 +19,8 @@ pub struct ImageSourceRect {
     pub height: f32,
 }
 
-/// The top cut, retained height and bottom cut in cell units at the last
-/// scroll margin. A zero cut identifies an untouched edge at any scale.
+/// The top cut, retained height and bottom cut in the same units.
+/// A zero cut identifies an untouched edge at any scale.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ImageSourceCrop {
     pub top: f64,
@@ -92,6 +92,22 @@ impl Placement {
     pub(crate) fn painted_rows(&self) -> usize {
         // A one-axis Kitty placement can paint below its cursor advance.
         (self.y_offset_cells + self.display_rows).ceil() as usize
+    }
+
+    /// Pixel top and height of a natural-size image after a scroll crop.
+    pub fn natural_pixel_rows(&self, y: f32) -> (f32, f32) {
+        let height = self
+            .source_rect
+            .map_or(self.img.height as f32, |rect| rect.height);
+        let Some(crop) = self.source_crop else {
+            return (y.round(), height);
+        };
+        let Some((top, span)) = crop.normalized() else {
+            return (y, 0.0);
+        };
+        // Snap the original raster, before applying the fractional cut.
+        let cut = height * top as f32;
+        ((y - cut).round() + cut, height * span as f32)
     }
 
     fn reaches_history(&self, oldest: u64, screen_lines: usize) -> bool {

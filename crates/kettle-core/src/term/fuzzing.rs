@@ -286,17 +286,13 @@ impl SyncGraphicsHarness {
         if current.columns != desired.columns {
             clear_reflowed_regular_placements(&self.images, &self.relatives, &self.inactive);
         } else {
-            let mut placements = self
-                .images
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            recompute_image_placements(&mut placements, desired);
-            drop(placements);
-            let mut inactive = self
-                .inactive
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            recompute_image_placements(&mut inactive.placements, desired);
+            resize_image_placements(
+                &self.term,
+                &self.images,
+                &self.inactive,
+                (0.0, current.row_height()),
+                desired,
+            );
         }
     }
 
