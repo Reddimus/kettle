@@ -86,9 +86,7 @@ core-default-features-check:
 test:
     cargo test --workspace
 
-# The media protocol against its feature-gated stub worker, and the media
-# worker with its feature-gated panic fault, which the workspace test and
-# clippy commands do not build. ci.yml runs the same commands.
+# Check both worker fixtures independently of workspace feature unification.
 media-protocol-test:
     cargo clippy --locked -p kettle-media --all-targets --features test-worker -- -D warnings
     cargo test --locked -p kettle-media --features test-worker

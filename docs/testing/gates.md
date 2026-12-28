@@ -78,8 +78,8 @@ documentation-only edit.
 
 `gauntlet` is the core Rust gate. It also runs the live-helper, UI-state, titlebar,
 Wayland-trace, shell, VM-launcher, and fuzz-workspace checks.
-Its media subgate enables `test-worker` and `test-faults`, which ordinary
-workspace tests do not enable.
+The media subgate tests the stub worker and fault injection in their own
+packages. The workspace also enables the stub through a dev-dependency.
 
 `gauntlet-strict` adds the direct vendor and repository-integrity gates.
 It does not prove that an installed application works on a desktop.

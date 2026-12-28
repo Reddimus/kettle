@@ -30,7 +30,9 @@ backtraces. These workflow overrides apply to the dev and test profiles.
 The `build` matrix runs formatting, locked workspace build, warnings-denied
 Clippy, and tests. For build bottlenecks, open `cargo-timing.html` from the
 host's `cargo-timings` artifact within seven days. It shows crate build times
-and parallelism. The matrix adds the media stub-worker and panic-fault feature legs.
+and parallelism. The matrix checks the media stub separately. Fault tests reuse
+workspace dependencies and run every media worker test target. Clippy checks
+the worker on its own.
 It validates Justfile parsing and current-platform recipe visibility.
 Each OS tests and lints the [clipboard and PTY patches](coverage.md#vendor-coverage).
 It also runs shell snippets in installed native interpreters and the live-helper

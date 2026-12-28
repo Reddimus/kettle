@@ -164,20 +164,35 @@ jobs:
           name=capture::gl_capture_renders_grid_and_tab_text
           cargo test --locked --workspace --lib "$name" -- --exact --nocapture --color never | tee "$RUNNER_TEMP/gl-test.log"
           grep -Fx "test $name ... ok" "$RUNNER_TEMP/gl-test.log"
-      # The media protocol's stub worker is a feature-gated test fixture, so
-      # the workspace commands above neither build nor exercise it. One
-      # command per step: Windows runs steps in PowerShell, where a failing
-      # first command would not fail a multi-line step.
+      # Check the protocol separately from the workspace feature set.
       - name: Media protocol stub worker — clippy
         run: cargo clippy --locked -p kettle-media --all-targets --features test-worker -- -D warnings
       - name: Media protocol stub worker — tests
         run: cargo test --locked -p kettle-media --features test-worker
-      # The media worker's panic test needs its feature-gated fault, which no
-      # shipped build carries.
       - name: Media worker faults — clippy
         run: cargo clippy --locked -p kettle-media-worker --all-targets --features test-faults -- -D warnings
+      # Match workspace dependency features without repeating other crates' tests.
       - name: Media worker faults — tests
-        run: cargo test --locked -p kettle-media-worker --features test-faults
+        shell: bash
+        run: |
+          python=python3
+          if [[ "$RUNNER_OS" == "Windows" ]]; then python=python; fi
+          "$python" - <<'PY'
+          import json
+          import subprocess
+
+          metadata = subprocess.check_output(["cargo", "metadata", "--locked", "--no-deps", "--format-version=1"])
+          worker, = (p for p in json.loads(metadata)["packages"] if p["name"] == "kettle-media-worker")
+          targets = []
+          for target in worker["targets"]:
+              if target["test"]:
+                  kind, = target["kind"]
+                  targets.extend(({"bin": "--bin", "test": "--test"}[kind], target["name"]))
+          if not targets:
+              raise SystemExit("No media worker tests found")
+          subprocess.run(["cargo", "test", "--locked", "--workspace",
+                          "--features", "kettle-media-worker/test-faults", *targets], check=True)
+          PY
       - name: Vendored parser patches — unit, doctest, clippy
         # vte and alacritty_terminal are excluded from the product workspace,
         # so the root commands above compile their public dependency surfaces
