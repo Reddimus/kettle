@@ -1,7 +1,6 @@
 //! A specialized 2D grid implementation optimized for use in a terminal.
 
 use std::cmp::{max, min};
-use std::collections::{BTreeSet, VecDeque};
 use std::mem;
 use std::ops::{Bound, Deref, Index, IndexMut, Range, RangeBounds};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -20,6 +19,7 @@ mod cold_store_tests;
 mod cold_tests;
 #[cfg(test)]
 mod compact_tests;
+mod output;
 pub mod resize;
 mod row;
 mod rows;
@@ -31,6 +31,7 @@ mod tests;
 
 #[cfg(any(test, feature = "fuzzing"))]
 pub use self::cold::store::unbounded_cold_reads;
+pub use self::output::{ObservedOutput, OutputSnapshot, PreviousRow};
 pub use self::row::{Row, RowIter};
 pub use self::rows::{RowEnd, RowEnds};
 use self::storage::Storage;
@@ -206,75 +207,6 @@ struct MarkedLine {
 /// Maximum number of recent rows tracked for output announcements.
 pub const OUTPUT_READ_ROWS: usize = 200;
 
-/// Source of a row's saved text after scrolls and column edits.
-#[derive(Clone, Debug, Default)]
-pub struct OutputRow {
-    pub source: u64,
-    pub keep: usize,
-    pub edited: usize,
-    pub columns: VecDeque<(u64, usize)>,
-}
-
-impl OutputRow {
-    const BLANK: (u64, usize) = (u64::MAX, usize::MAX);
-
-    // Only edited columns need an explicit mapping. Unchanged cells
-    // before and after them still belong to this row.
-    fn edit(&mut self, columns: Range<usize>) -> &mut [(u64, usize)] {
-        let original = |i| {
-            if i < self.keep {
-                (self.source, i)
-            } else {
-                Self::BLANK
-            }
-        };
-        if self.columns.is_empty() {
-            self.edited = columns.start;
-        }
-        while self.edited > columns.start {
-            self.edited -= 1;
-            self.columns.push_front(original(self.edited));
-        }
-        let end = self.edited + self.columns.len();
-        self.columns.extend((end..columns.end).map(original));
-        &mut self.columns.make_contiguous()[columns.start - self.edited..columns.end - self.edited]
-    }
-
-    /// Follow a pending row that a line deletion moved above the reader.
-    pub fn reader_row(first: u64, rows: &VecDeque<Self>, mark: u64) -> u64 {
-        (first..mark)
-            .zip(rows)
-            .find(|(_, origin)| origin.source == mark && origin.keep != 0)
-            .map_or(mark, |(row, _)| row)
-    }
-
-    fn unchanged(source: u64) -> Self {
-        Self {
-            source,
-            keep: usize::MAX,
-            edited: usize::MAX,
-            columns: VecDeque::new(),
-        }
-    }
-}
-
-/// Layout changes since the reader last observed the grid, in terminal order.
-#[derive(Clone, Debug)]
-pub enum OutputChange {
-    Rows(u64, VecDeque<OutputRow>),
-    Reset(Option<BTreeSet<u64>>),
-    Archived(Range<u64>),
-    Reflow {
-        revision: u64,
-        mark: u64,
-        row: u64,
-        origin: u64,
-        starts: Vec<u64>,
-        columns: usize,
-        ends: Vec<RowEnd>,
-    },
-}
-
 /// Grid based terminal content storage.
 ///
 /// ```notrust
@@ -367,11 +299,7 @@ pub struct Grid<T> {
     #[cfg_attr(feature = "serde", serde(skip))]
     after_break: u64,
     #[cfg_attr(feature = "serde", serde(skip))]
-    output_changes: VecDeque<OutputChange>,
-    #[cfg_attr(feature = "serde", serde(skip))]
-    output_mark: Option<u64>,
-    #[cfg_attr(feature = "serde", serde(skip))]
-    pub(crate) changed: Option<Range<u64>>,
+    output: Option<Box<ObservedOutput>>,
 }
 
 impl<T: GridCell + Default + PartialEq> Grid<T> {
@@ -393,9 +321,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             revision: Revision::new(),
             marked_line: MarkedLine::default(),
             after_break: 0,
-            output_changes: VecDeque::new(),
-            output_mark: None,
-            changed: None,
+            output: None,
         }
     }
 
@@ -415,13 +341,11 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         self.document_row(self.cursor.point.line.max(Line(0)))
     }
 
-    pub(crate) fn mark_output(&mut self) -> Vec<OutputChange> {
+    pub(crate) fn mark_output(&mut self) {
         let row = self.cursor_row();
         if row > self.marked_line.end {
             self.finish_command(row);
         }
-        self.output_mark = Some(row);
-        mem::take(&mut self.output_changes).into()
     }
 
     pub(crate) fn mark_cursor_line(&mut self) -> u64 {
@@ -513,7 +437,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
     /// Edits and resizes can put output on a row that held the command.
     pub fn first_output_row(&self, end: u64) -> u64 {
         let command = &self.marked_line;
-        if command.redrawn && end == command.end {
+        if !command.open && command.redrawn && end == command.end {
             command.start
         } else {
             end.saturating_add(1)
@@ -863,8 +787,13 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         // Clearing moves even the unfinished prompt into history, without a line break.
         let top = self.document_row(Line(0));
         let unfinished = self.after_break.max(top)..top + positions as u64;
-        if !unfinished.is_empty() {
-            self.record_output_change(OutputChange::Archived(unfinished));
+        if !unfinished.is_empty()
+            && let Some(output) = &mut self.output
+        {
+            if output.archived.len() == OUTPUT_READ_ROWS {
+                output.archived.pop_front();
+            }
+            output.archived.push_back(unfinished);
         }
         self.scroll_up(&region, positions);
 
@@ -907,157 +836,7 @@ impl<T> Grid<T> {
     }
 
     pub(crate) fn tracks_output(&self) -> bool {
-        self.output_mark.is_some()
-    }
-
-    fn record_output_change(&mut self, change: OutputChange) {
-        if !self.tracks_output() {
-            return;
-        }
-        if self.output_changes.len() == OUTPUT_READ_ROWS {
-            // Keep the row numbers of evicted edits. Clearing the interval
-            // between two such edits would repeat unrelated text.
-            let mut stale = Some(BTreeSet::new());
-            for lost in self.output_changes.drain(..2) {
-                match lost {
-                    OutputChange::Reset(rows) => stale = rows,
-                    OutputChange::Rows(first, rows) => {
-                        let Some(edits) = &mut stale else { break };
-                        for (i, row) in (first..).zip(rows) {
-                            if row.source != i || row.keep != usize::MAX || !row.columns.is_empty()
-                            {
-                                edits.insert(i);
-                            }
-                        }
-                        if edits.len() > 2 * OUTPUT_READ_ROWS {
-                            stale = None;
-                        }
-                    }
-                    _ => (),
-                }
-            }
-            if stale.as_ref().is_none_or(|rows| !rows.is_empty()) {
-                self.output_changes.push_front(OutputChange::Reset(stale));
-            }
-        }
-        self.output_changes.push_back(change);
-    }
-
-    // One source per observed row, independent of how many times a program
-    // inserts, deletes or clears lines between accessibility updates.
-    fn output_rows_mut(&mut self, range: Range<u64>) -> &mut [OutputRow] {
-        let Some(mark) = self.output_mark else {
-            return &mut [];
-        };
-        let limit = OUTPUT_READ_ROWS as u64;
-        let start = range.start.max(mark.saturating_sub(limit));
-        let end = range.end.min(mark.saturating_add(limit));
-        if start >= end {
-            return &mut [];
-        }
-        if !matches!(self.output_changes.back(), Some(OutputChange::Rows(..))) {
-            self.record_output_change(OutputChange::Rows(start, VecDeque::new()));
-        }
-        let Some(OutputChange::Rows(first, rows)) = self.output_changes.back_mut() else {
-            unreachable!();
-        };
-        while start < *first {
-            *first -= 1;
-            rows.push_front(OutputRow::unchanged(*first));
-        }
-        rows.extend((*first + rows.len() as u64..end).map(OutputRow::unchanged));
-        &mut rows.make_contiguous()[(start - *first) as usize..(end - *first) as usize]
-    }
-
-    pub(crate) fn record_scroll(
-        &mut self,
-        lines: &Range<Line>,
-        delta: i32,
-        columns: Option<Range<usize>>,
-    ) where
-        T: GridCell + Default + PartialEq,
-    {
-        let rows = self.document_row(lines.start)..self.document_row(lines.end);
-        if rows.is_empty() || delta == 0 {
-            return;
-        }
-        let command = &self.marked_line;
-        if self.tracks_output() && rows.start <= command.end && command.start < rows.end {
-            if command.open {
-                self.mark_echo(command.end);
-            }
-            self.marked_line.redrawn = true;
-        }
-        if columns.is_none() && rows.start < self.after_break && self.after_break <= rows.end {
-            self.after_break = self
-                .after_break
-                .saturating_add_signed(i64::from(delta))
-                .clamp(rows.start, rows.end);
-        }
-        let lines = self.output_rows_mut(rows);
-        let n = lines.len();
-        let count = n.min(delta.unsigned_abs() as usize);
-        let blank = if delta > 0 { 0..count } else { n - count..n };
-        if let Some(columns) = columns {
-            // A horizontal margin moves only part of each row.
-            for i in 0..n - count {
-                let at = if delta > 0 { n - count - 1 - i } else { i };
-                let (before, after) = lines.split_at_mut(at + count);
-                before[at]
-                    .edit(columns.clone())
-                    .swap_with_slice(after[0].edit(columns.clone()));
-            }
-            for line in &mut lines[blank] {
-                line.edit(columns.clone()).fill(OutputRow::BLANK);
-            }
-        } else {
-            if delta > 0 {
-                lines.rotate_right(count);
-            } else {
-                lines.rotate_left(count);
-            }
-            lines[blank].fill(OutputRow::default());
-        }
-    }
-
-    pub(crate) fn record_edit(&mut self, line: Line, cols: Range<Column>, shift: i32) {
-        if !self.tracks_output() || cols.is_empty() {
-            return;
-        }
-        let row = self.document_row(line);
-        let cols = cols.start.0..cols.end.0;
-        let [line] = self.output_rows_mut(row..row + 1) else {
-            return;
-        };
-        if line.columns.is_empty() && line.keep <= cols.start {
-            return;
-        }
-        let cells = line.edit(cols);
-        let count = (shift.unsigned_abs() as usize).min(cells.len());
-        if shift > 0 {
-            cells.rotate_right(count);
-            cells[..count].fill(OutputRow::BLANK);
-        } else if shift < 0 {
-            cells.rotate_left(count);
-            let from = cells.len() - count;
-            cells[from..].fill(OutputRow::BLANK);
-        } else {
-            cells.fill(OutputRow::BLANK);
-        }
-    }
-
-    pub(crate) fn record_erase(&mut self, lines: Range<Line>, keep: usize) {
-        if lines.is_empty() {
-            return;
-        }
-        let rows = self.document_row(lines.start)..self.document_row(lines.end);
-        if keep == 0 && rows.start < self.after_break && self.after_break <= rows.end {
-            self.after_break = rows.start;
-        }
-        for row in self.output_rows_mut(rows) {
-            row.keep = row.keep.min(keep);
-            row.columns.truncate(keep.saturating_sub(row.edited));
-        }
+        self.output.is_some()
     }
 
     /// Reset a visible region within the grid.
@@ -1262,11 +1041,9 @@ impl<T> IndexMut<Line> for Grid<T> {
     #[inline]
     fn index_mut(&mut self, index: Line) -> &mut Row<T> {
         self.revision.bump();
-        if self.output_mark.is_some() {
+        if self.tracks_output() {
             let row = self.document_row(index);
-            let changed = self.changed.get_or_insert(row..row + 1);
-            changed.start = changed.start.min(row);
-            changed.end = changed.end.max(row + 1);
+            self.output.as_mut().unwrap().touch(row..row + 1);
         }
         &mut self.raw[index]
     }

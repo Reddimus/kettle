@@ -14,7 +14,7 @@ use log::{debug, trace};
 use unicode_width::UnicodeWidthChar;
 
 use crate::event::{Event, EventListener};
-use crate::grid::{Dimensions, Grid, GridIterator, OutputChange, Row, Scroll};
+use crate::grid::{Dimensions, Grid, GridIterator, OutputSnapshot, Row, Scroll};
 use crate::index::{self, Boundary, Column, Direction, Line, Point, Side};
 use crate::selection::{Selection, SelectionRange, SelectionType};
 use crate::term::cell::{Cell, Flags, HyperlinkBudget, LineLength};
@@ -681,14 +681,6 @@ impl GraphicsEventJournal {
     }
 }
 
-/// The active grid and the layout changes since the last output read.
-#[derive(Clone)]
-pub struct OutputSnapshot<'a> {
-    pub grid: &'a Grid<Cell>,
-    pub changes: Vec<OutputChange>,
-    pub changed: Option<Range<u64>>,
-}
-
 /// Configuration options for the [`Term`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
@@ -1311,11 +1303,8 @@ impl<T> Term<T> {
 
     /// Mark the cursor for the next read without interrupting a grapheme in progress.
     pub fn output_snapshot(&mut self) -> OutputSnapshot<'_> {
-        OutputSnapshot {
-            changes: self.grid.mark_output(),
-            changed: self.grid.changed.take(),
-            grid: &self.grid,
-        }
+        self.grid.mark_output();
+        OutputSnapshot(&mut self.grid)
     }
 
     /// Track soft wraps of the cursor line from now on, returning its document row.

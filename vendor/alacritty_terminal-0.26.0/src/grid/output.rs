@@ -1,0 +1,571 @@
+//! Map the output a reader has seen through row and column edits and reflow.
+
+use std::collections::VecDeque;
+use std::mem;
+use std::ops::Range;
+
+use super::{Dimensions, Grid, GridCell, OUTPUT_READ_ROWS, RowEnd};
+use crate::index::{Column, Line};
+use crate::term::cell::Cell;
+
+/// A read-only view of the grid and its saved output.
+pub struct OutputSnapshot<'a>(pub(crate) &'a mut Grid<Cell>);
+
+impl OutputSnapshot<'_> {
+    /// The active grid, including any grapheme still in progress.
+    pub fn grid(&self) -> &Grid<Cell> {
+        self.0
+    }
+
+    /// Read the saved prefixes in their current layout and replace them for the next read.
+    pub fn read<R>(
+        self,
+        blank: u64,
+        read: impl FnOnce(&Grid<Cell>, &mut ObservedOutput) -> R,
+    ) -> R {
+        let grid = self.0;
+        let mut output = grid.output.take().unwrap_or_default();
+        output.apply();
+        output.blank = blank;
+        let result = read(grid, &mut output);
+        output.reader = grid.cursor_row();
+        output.changed = None;
+        output.archived.clear();
+        grid.output = Some(output);
+        result
+    }
+}
+
+/// Source of a row's saved text after scrolls and column edits.
+#[derive(Clone, Debug, Default)]
+struct OutputRow {
+    source: u64,
+    keep: usize,
+    edited: usize,
+    columns: VecDeque<(u64, usize)>,
+}
+
+impl OutputRow {
+    const BLANK: (u64, usize) = (u64::MAX, usize::MAX);
+
+    // Only edited columns need an explicit mapping. Unchanged cells
+    // before and after them still belong to this row.
+    fn edit(&mut self, columns: Range<usize>) -> &mut [(u64, usize)] {
+        let original = |i| {
+            if i < self.keep {
+                (self.source, i)
+            } else {
+                Self::BLANK
+            }
+        };
+        if self.columns.is_empty() {
+            self.edited = columns.start;
+        }
+        while self.edited > columns.start {
+            self.edited -= 1;
+            self.columns.push_front(original(self.edited));
+        }
+        let end = self.edited + self.columns.len();
+        self.columns.extend((end..columns.end).map(original));
+        &mut self.columns.make_contiguous()[columns.start - self.edited..columns.end - self.edited]
+    }
+
+    /// Follow a pending row that a line deletion moved above the reader.
+    fn reader_row(first: u64, rows: &VecDeque<Self>, mark: u64) -> u64 {
+        (first..mark)
+            .zip(rows)
+            .find(|(_, origin)| origin.source == mark && origin.keep != 0)
+            .map_or(mark, |(row, _)| row)
+    }
+
+    fn unchanged(source: u64) -> Self {
+        Self {
+            source,
+            keep: usize::MAX,
+            edited: usize::MAX,
+            columns: VecDeque::new(),
+        }
+    }
+}
+
+/// Fingerprints of a row the reader has already observed.
+#[derive(Clone, Debug, Default)]
+pub struct PreviousRow {
+    pub hashes: Vec<u64>,
+    pub joined: usize,
+    pub wrapped: bool,
+}
+
+impl PreviousRow {
+    fn remap(origin: &OutputRow, first: u64, saved: &mut VecDeque<Self>, blank: u64) -> Self {
+        let index = |row: u64| usize::try_from(row.checked_sub(first)?).ok();
+        if origin.edited == usize::MAX || origin.keep == 0 && origin.columns.is_empty() {
+            let mut old = Self::default();
+            if origin.keep != 0
+                && let Some(row) = index(origin.source).and_then(|i| saved.get_mut(i))
+            {
+                old = std::mem::take(row);
+                if origin.keep != usize::MAX {
+                    old.hashes.truncate(origin.keep);
+                    old.joined = old.joined.min(origin.keep);
+                    old.wrapped = false;
+                }
+            }
+            return old;
+        }
+        // A partial scroll can mix several source rows. Only whole rows
+        // were moved out of saved, so their cells are never needed here.
+        let lookup = |&(row, col): &(u64, usize)| saved.get(index(row)?)?.hashes.get(col).copied();
+        let prior = index(origin.source)
+            .and_then(|i| saved.get(i))
+            .filter(|_| origin.keep != 0);
+        let mut hashes = prior.map_or_else(Vec::new, |old| {
+            old.hashes[..old.hashes.len().min(origin.keep)].to_vec()
+        });
+        let wrapped = prior.is_some_and(|old| old.wrapped)
+            && origin.keep == usize::MAX
+            && (origin.edited + origin.columns.len() < hashes.len()
+                || origin.columns.back() == Some(&(origin.source, hashes.len().saturating_sub(1))));
+        for (i, source) in (origin.edited..).zip(&origin.columns) {
+            if let Some(hash) = lookup(source) {
+                if i >= hashes.len() {
+                    hashes.resize(i + 1, blank);
+                }
+                hashes[i] = hash;
+            } else if let Some(hash) = hashes.get_mut(i) {
+                *hash = blank;
+            }
+        }
+        if !wrapped {
+            while hashes.last() == Some(&blank) {
+                hashes.pop();
+            }
+        }
+        let joined = prior.map_or(0, |row| row.joined);
+        let boundary = if joined == 0 {
+            origin.edited
+        } else {
+            joined.min(origin.edited)
+        };
+        Self {
+            joined: boundary.min(hashes.len()),
+            hashes,
+            wrapped,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+enum OutputChange {
+    Rows(u64, VecDeque<OutputRow>),
+    Reflow {
+        revision: u64,
+        row: u64,
+        origin: u64,
+        starts: Vec<u64>,
+        columns: usize,
+        ends: Vec<RowEnd>,
+    },
+}
+
+/// Saved row prefixes in the grid's current layout.
+#[derive(Clone, Debug, Default)]
+pub struct ObservedOutput {
+    pub reader: u64,
+    pub above: VecDeque<PreviousRow>,
+    pub rows: VecDeque<PreviousRow>,
+    pub archived: VecDeque<Range<u64>>,
+    pub changed: Option<Range<u64>>,
+    blank: u64,
+    pending: Option<OutputChange>,
+}
+
+impl ObservedOutput {
+    pub(super) fn touch(&mut self, rows: Range<u64>) {
+        let changed = self.changed.get_or_insert(rows.clone());
+        changed.start = changed.start.min(rows.start);
+        changed.end = changed.end.max(rows.end);
+    }
+
+    // Coalesce consecutive edits or resizes. Apply one before the other
+    // so an erase always addresses the layout it was issued in.
+    fn apply(&mut self) {
+        match self.pending.take() {
+            Some(OutputChange::Rows(start, rows)) => {
+                let first = self.reader.saturating_sub(self.above.len() as u64);
+                self.remap_rows(first, start, &rows);
+            }
+            Some(OutputChange::Reflow {
+                row,
+                origin,
+                starts,
+                columns,
+                ends,
+                ..
+            }) => {
+                self.reflow(row, &starts, columns, &ends);
+                if row < origin {
+                    self.above.clear();
+                    self.rows
+                        .drain(..((origin - row) as usize).min(self.rows.len()));
+                    self.reader = origin;
+                }
+            }
+            None => return,
+        }
+        self.rows.truncate(OUTPUT_READ_ROWS);
+        self.above
+            .drain(..self.above.len().saturating_sub(OUTPUT_READ_ROWS));
+    }
+
+    fn remap_rows(&mut self, first: u64, start: u64, origins: &VecDeque<OutputRow>) {
+        let above = self.above.len();
+        let at = (start.saturating_sub(first)) as usize;
+        if at >= above + self.rows.len() {
+            return;
+        }
+        self.above.append(&mut self.rows);
+        let mapped: Vec<_> = origins
+            .iter()
+            .skip(first.saturating_sub(start) as usize)
+            .map(|origin| PreviousRow::remap(origin, first, &mut self.above, self.blank))
+            .collect();
+        self.above.resize_with(
+            self.above.len().max(at + mapped.len()),
+            PreviousRow::default,
+        );
+        for (dest, old) in self.above.iter_mut().skip(at).zip(mapped) {
+            *dest = old;
+        }
+        self.reader = OutputRow::reader_row(start, origins, self.reader).max(first);
+        self.rows = self.above.split_off((self.reader - first) as usize);
+    }
+
+    // Reflow can join an already spoken row to the cursor row, or split
+    // the old prefix over several rows. New writes can follow before we read.
+    fn reflow(&mut self, row: u64, starts: &[u64], columns: usize, ends: &[RowEnd]) {
+        let mark = self.reader;
+        self.reader = row;
+        let mut old = std::mem::take(&mut self.above);
+        let top = mark.saturating_sub(old.len() as u64);
+        let reader = starts.partition_point(|&start| start <= mark) - 1;
+        let skip = starts.partition_point(|&start| start < top).min(reader);
+        let mut previous = starts[skip].max(top);
+        old.drain(..(previous - top) as usize);
+        old.append(&mut self.rows);
+        let mut ends = ends.iter();
+        for _ in 0..skip {
+            ends.find(|end| !end.wraps);
+        }
+        let mut saved = Vec::new();
+        while !old.is_empty() {
+            let rows = if previous < starts[reader] {
+                &mut self.above
+            } else {
+                &mut self.rows
+            };
+            let mut column = 0;
+            let mut edited = false;
+            let mut connected = true;
+            while let Some(part) = old.pop_front() {
+                // A new wrap can overwrite a separate line with its own saved prefix.
+                if connected {
+                    if part.joined > 0 && !edited {
+                        column = saved.len() + part.joined;
+                        edited = part.joined < part.hashes.len();
+                    }
+                    saved.extend(part.hashes);
+                    connected = part.wrapped;
+                }
+                previous += 1;
+                if starts.binary_search(&previous).is_ok() {
+                    break;
+                }
+                if previous == mark && !edited {
+                    column = saved.len();
+                }
+            }
+            let mut hashes = saved.drain(..);
+            loop {
+                let Some(end) = ends.next() else {
+                    return;
+                };
+                let width = columns - usize::from(end.leading_spacer);
+                rows.push_back(PreviousRow {
+                    wrapped: end.wraps && hashes.len() >= width,
+                    hashes: hashes.by_ref().take(width).collect(),
+                    joined: column.min(width),
+                });
+                if !end.wraps {
+                    break;
+                }
+                column = column.saturating_sub(width);
+            }
+        }
+    }
+}
+
+impl<T> Grid<T> {
+    // One source per observed row, independent of how many times a program
+    // inserts, deletes or clears lines between accessibility updates.
+    fn output_rows_mut(&mut self, range: Range<u64>) -> &mut [OutputRow] {
+        let Some(output) = &mut self.output else {
+            return &mut [];
+        };
+        if matches!(output.pending, Some(OutputChange::Reflow { .. })) {
+            output.apply();
+        }
+        let mark = output.reader;
+        let limit = OUTPUT_READ_ROWS as u64;
+        let start = range.start.max(mark.saturating_sub(limit));
+        let end = range.end.min(mark.saturating_add(limit));
+        if start >= end {
+            return &mut [];
+        }
+        output.touch(start..end);
+        let change = output
+            .pending
+            .get_or_insert_with(|| OutputChange::Rows(start, VecDeque::new()));
+        let OutputChange::Rows(first, rows) = change else {
+            unreachable!()
+        };
+        while start < *first {
+            *first -= 1;
+            rows.push_front(OutputRow::unchanged(*first));
+        }
+        rows.extend((*first + rows.len() as u64..end).map(OutputRow::unchanged));
+        &mut rows.make_contiguous()[(start - *first) as usize..(end - *first) as usize]
+    }
+
+    pub(crate) fn record_scroll(
+        &mut self,
+        lines: &Range<Line>,
+        delta: i32,
+        columns: Option<Range<usize>>,
+    ) where
+        T: GridCell + Default + PartialEq,
+    {
+        let rows = self.document_row(lines.start)..self.document_row(lines.end);
+        if rows.is_empty() || delta == 0 {
+            return;
+        }
+        let command = &self.marked_line;
+        if self.tracks_output() && rows.start <= command.end && command.start < rows.end {
+            if command.open {
+                self.mark_echo(command.end);
+            }
+            self.marked_line.redrawn = true;
+        }
+        if columns.is_none() && rows.start < self.after_break && self.after_break <= rows.end {
+            self.after_break = self
+                .after_break
+                .saturating_add_signed(i64::from(delta))
+                .clamp(rows.start, rows.end);
+        }
+        let lines = self.output_rows_mut(rows);
+        let n = lines.len();
+        let count = n.min(delta.unsigned_abs() as usize);
+        let blank = if delta > 0 { 0..count } else { n - count..n };
+        if let Some(columns) = columns {
+            // A horizontal margin moves only part of each row.
+            for i in 0..n - count {
+                let at = if delta > 0 { n - count - 1 - i } else { i };
+                let (before, after) = lines.split_at_mut(at + count);
+                before[at]
+                    .edit(columns.clone())
+                    .swap_with_slice(after[0].edit(columns.clone()));
+            }
+            for line in &mut lines[blank] {
+                line.edit(columns.clone()).fill(OutputRow::BLANK);
+            }
+        } else {
+            if delta > 0 {
+                lines.rotate_right(count);
+            } else {
+                lines.rotate_left(count);
+            }
+            lines[blank].fill(OutputRow::default());
+        }
+    }
+
+    pub(crate) fn record_edit(&mut self, line: Line, cols: Range<Column>, shift: i32) {
+        if !self.tracks_output() || cols.is_empty() {
+            return;
+        }
+        let row = self.document_row(line);
+        let cols = cols.start.0..cols.end.0;
+        let [line] = self.output_rows_mut(row..row + 1) else {
+            return;
+        };
+        if line.columns.is_empty() && line.keep <= cols.start {
+            return;
+        }
+        let cells = line.edit(cols);
+        let count = (shift.unsigned_abs() as usize).min(cells.len());
+        if shift > 0 {
+            cells.rotate_right(count);
+            cells[..count].fill(OutputRow::BLANK);
+        } else if shift < 0 {
+            cells.rotate_left(count);
+            let from = cells.len() - count;
+            cells[from..].fill(OutputRow::BLANK);
+        } else {
+            cells.fill(OutputRow::BLANK);
+        }
+    }
+
+    pub(crate) fn record_erase(&mut self, lines: Range<Line>, keep: usize) {
+        if lines.is_empty() {
+            return;
+        }
+        let rows = self.document_row(lines.start)..self.document_row(lines.end);
+        if keep == 0 && rows.start < self.after_break && self.after_break <= rows.end {
+            self.after_break = rows.start;
+        }
+        for row in self.output_rows_mut(rows) {
+            row.keep = row.keep.min(keep);
+            row.columns.truncate(keep.saturating_sub(row.edited));
+        }
+    }
+}
+
+impl<T: GridCell + Default + PartialEq> Grid<T> {
+    pub(super) fn reflow_output(
+        &mut self,
+        revision: u64,
+        cursor: u64,
+        (mut before, old): (Vec<u64>, usize),
+        clamped: usize,
+        evicted: &[RowEnd],
+    ) {
+        // Reflow can push the original cursor row into history. Align the
+        // logical lines there, even if the terminal cursor had to stay on screen.
+        let mapped = self.cursor_row().saturating_sub(clamped as u64);
+        let (after, new) = if mapped < self.history_origin - evicted.len() as u64 {
+            self.marked_line.open = false;
+            (Vec::new(), 0)
+        } else {
+            self.output_rows(clamped, evicted)
+        };
+        let remap = |i: usize| after.get((i + new).checked_sub(old)?).copied();
+        let boundary = |row| remap(before.binary_search(&row).ok()?);
+        // A shortened command can leave untouched rows in the middle of
+        // a soft wrap. Keep them inside the same logical line.
+        let containing = |row| before.partition_point(|&start| start <= row).checked_sub(1);
+        let command_boundary = |row| {
+            let i = containing(row)?;
+            let offset = row - before[i];
+            let start = remap(i)?;
+            Some((start + offset).min(remap(i + 1).unwrap_or(u64::MAX)))
+        };
+        let command = &mut self.marked_line;
+        if let Some(start) = command_boundary(command.start) {
+            command.start = start;
+        }
+        if command.open && command.end == cursor {
+            command.end = mapped;
+        } else if let Some(next) = command_boundary(command.end + 1) {
+            command.end = next.saturating_sub(1);
+        }
+        self.after_break = boundary(self.after_break).unwrap_or(mapped.max(self.history_origin));
+        let output = self.output.as_mut().unwrap();
+        for range in &mut output.archived {
+            *range = match (boundary(range.start), boundary(range.end)) {
+                (Some(start), Some(end)) => start..end,
+                _ => 0..0,
+            };
+        }
+        // A moved row may have been cleared with ordinary spaces.
+        output.changed = Some(0..u64::MAX);
+        if matches!(output.pending, Some(OutputChange::Rows(..))) {
+            output.apply();
+        }
+        let mark = match &output.pending {
+            Some(OutputChange::Reflow { row, origin, .. }) => (*row).max(*origin),
+            _ => output.reader,
+        };
+        if let Some(i) = containing(mark)
+            && let Some(row) = remap(i)
+        {
+            let top = self.history_origin + self.history_size() as u64;
+            // A later scroll may carry a row above the reader past it.
+            // Include complete logical lines that fit the window in both layouts.
+            let mut first = i;
+            let mut from = row;
+            while first > 0
+                && let Some(start) = remap(first - 1)
+                && row - start <= OUTPUT_READ_ROWS as u64
+                && mark - before[first - 1] <= OUTPUT_READ_ROWS as u64
+            {
+                first -= 1;
+                from = start;
+            }
+            before.drain(..first);
+            let line = Line((from as i64 - top as i64) as i32);
+            let lost = self.history_origin.saturating_sub(from) as usize;
+            let ends = evicted[evicted.len() - lost..]
+                .iter()
+                .copied()
+                .chain(self.row_ends(line..).map(|(_, end)| end))
+                .take(OUTPUT_READ_ROWS + (row - from) as usize)
+                .collect();
+            let revision_after = self.revision();
+            let output = self.output.as_mut().unwrap();
+            if let Some(OutputChange::Reflow {
+                revision: last,
+                row: previous,
+                origin,
+                starts,
+                ..
+            }) = &mut output.pending
+                && *last == revision
+                && *origin == self.history_origin
+                && *previous == mark
+                && starts.partition_point(|start| *start <= output.reader) == i + 1 - first
+            {
+                before = mem::take(starts);
+            } else {
+                output.apply();
+            }
+            output.pending = Some(OutputChange::Reflow {
+                revision: revision_after,
+                row,
+                origin: self.history_origin,
+                starts: before,
+                columns: self.columns,
+                ends,
+            });
+        } else {
+            output.pending = None;
+            output.above.clear();
+            output.rows.clear();
+            output.reader = self.history_origin;
+        }
+    }
+
+    // Hard breaks stay in order relative to the cursor, including those
+    // below it when a program moves back up to edit an earlier row.
+    pub(super) fn output_rows(&self, clamped: usize, evicted: &[RowEnd]) -> (Vec<u64>, usize) {
+        let cursor = self.cursor_row().saturating_sub(clamped as u64);
+        let line = self.cursor.point.line - clamped;
+        let limit = OUTPUT_READ_ROWS as i32;
+        let mut starts = Vec::new();
+        let origin = self.history_origin - evicted.len() as u64;
+        if cursor.saturating_sub(origin) <= OUTPUT_READ_ROWS as u64 {
+            starts.push(origin);
+        }
+        for (i, end) in evicted.iter().enumerate() {
+            let next = origin + i as u64 + 1;
+            if !end.wraps && cursor.saturating_sub(next) < OUTPUT_READ_ROWS as u64 {
+                starts.push(next);
+            }
+        }
+        for (at, end) in self.row_ends(line - limit..line + limit) {
+            if !end.wraps {
+                starts.push(cursor.saturating_add_signed(i64::from(at.0 - line.0) + 1));
+            }
+        }
+        let above = starts.partition_point(|&start| start <= cursor);
+        (starts, above)
+    }
+}

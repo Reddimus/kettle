@@ -1747,6 +1747,14 @@ fn accessibility_erasing_a_word_allows_the_same_word_again() {
         let output = observed_output(&[("foo bar", false), (erase, true), (after, true)]);
         assert_eq!(output, [expected], "{erase:?}");
     }
+    let output = observed_output(&[
+        ("top\r\nfoo\x1b[2;1H", false),
+        ("   \r\x1b[L", true),
+        ("\x1b[3;1Hfoo ready\r\n", true),
+    ]);
+    assert_eq!(output, ["foo ready"]);
+    let output = observed_output(&[("foo bar", false), ("\r   \x1b[1;8H ready\r\n", true)]);
+    assert_eq!(output, ["ready"]);
     for (after, expected) in [
         ("\x1b[P\r\n", vec![]),
         ("\x1b[P\x1b[3Cready\r\n", vec!["ready"]),
@@ -1770,6 +1778,7 @@ fn accessibility_erasing_indented_text_allows_the_same_prefix_again() {
 #[test]
 fn accessibility_scrolling_a_partial_region_keeps_fixed_rows() {
     for rows in [
+        "ab\u{754c}\r\nxxxx5\x1b[?69h\x1b[1;4s\x1b[2;6H",
         "abc\u{754c}\r\nxxxx5\x1b[?69h\x1b[2;4s\x1b[2;6H",
         "abc\u{754c}xyz\r\n1234567890\x1b[?69h\x1b[5;10s\x1b[2;11H",
     ] {

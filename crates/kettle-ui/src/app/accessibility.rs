@@ -4720,7 +4720,9 @@ impl OutputAnnouncement {
         tr: &kettle_i18n::Translator,
     ) {
         let seen = self.seen.filter(|_| focused && !self.typing);
-        let input = self.input_row.map(|row| snapshot.grid.marked_line_end(row));
+        let input = self
+            .input_row
+            .map(|row| snapshot.grid().marked_line_end(row));
         let (now, output) = self.history.read(snapshot, seen, input);
         if input.is_some_and(|row| row < now.row()) {
             self.input_row = None;

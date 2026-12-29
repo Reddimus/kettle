@@ -7,7 +7,7 @@ use crate::index::{Boundary, Column, Line};
 use crate::term::cell::{Flags, ResetDiscriminant};
 
 use crate::grid::row::Row;
-use crate::grid::{Dimensions, Grid, GridCell, OUTPUT_READ_ROWS, OutputChange, OutputRow, RowEnd};
+use crate::grid::{Dimensions, Grid, GridCell, OUTPUT_READ_ROWS, RowEnd};
 
 impl<T: GridCell + Default + PartialEq> Grid<T> {
     /// Resize the grid's width and/or height.
@@ -64,7 +64,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         if !reflow && columns < self.columns {
             self.record_erase(Line(0)..Line(self.lines as i32), columns);
         }
-        let before = (reflow && columns != self.columns && self.output_mark.is_some())
+        let before = (reflow && columns != self.columns && self.output.is_some())
             .then(|| (self.cursor_row(), self.output_rows(0, &[])));
         let from_top = above_view.map_or(0, |above| self.total_lines() - above);
         let mut clamped = 0;
@@ -85,141 +85,9 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         self.cursor.template = template;
         self.history_limit_on_growth = history_limit_on_growth;
 
-        if let Some((cursor, (mut before, old))) = before {
-            // Reflow can push the original cursor row into history. Align the
-            // logical lines there, even if the terminal cursor had to stay on screen.
-            let mapped = self.cursor_row().saturating_sub(clamped as u64);
-            let (after, new) = if mapped < self.history_origin - evicted.len() as u64 {
-                self.marked_line.open = false;
-                (Vec::new(), 0)
-            } else {
-                self.output_rows(clamped, &evicted)
-            };
-            let remap = |i: usize| after.get((i + new).checked_sub(old)?).copied();
-            let boundary = |row| remap(before.binary_search(&row).ok()?);
-            // A shortened command can leave untouched rows in the middle of
-            // a soft wrap. Keep them inside the same logical line.
-            let containing = |row| before.partition_point(|&start| start <= row).checked_sub(1);
-            let command_boundary = |row| {
-                let i = containing(row)?;
-                let offset = row - before[i];
-                let start = remap(i)?;
-                Some((start + offset).min(remap(i + 1).unwrap_or(u64::MAX)))
-            };
-            let command = &mut self.marked_line;
-            if let Some(start) = command_boundary(command.start) {
-                command.start = start;
-            }
-            if command.open && command.end == cursor {
-                command.end = mapped;
-            } else if let Some(next) = command_boundary(command.end + 1) {
-                command.end = next.saturating_sub(1);
-            }
-            self.after_break =
-                boundary(self.after_break).unwrap_or(mapped.max(self.history_origin));
-            // Archived prompts are skipped in the final layout. Erases, by
-            // contrast, apply to the rows as they were when the erase arrived.
-            for change in &mut self.output_changes {
-                if let OutputChange::Archived(range) = change {
-                    *range = match (boundary(range.start), boundary(range.end)) {
-                        (Some(start), Some(end)) => start..end,
-                        _ => 0..0,
-                    };
-                }
-            }
-            if let Some(mark) = self.output_mark
-                && let Some(OutputChange::Rows(first, rows)) = self.output_changes.back()
-            {
-                self.output_mark = Some(OutputRow::reader_row(*first, rows, mark));
-            }
-            if let Some(mut mark) = self.output_mark
-                && let Some(i) = containing(mark)
-                && let Some(row) = remap(i)
-            {
-                let top = self.history_origin + self.history_size() as u64;
-                // A later scroll may carry a row above the reader past it.
-                // Include complete logical lines that fit the window in both layouts.
-                let mut first = i;
-                let mut from = row;
-                while first > 0
-                    && let Some(start) = remap(first - 1)
-                    && row - start <= OUTPUT_READ_ROWS as u64
-                    && mark - before[first - 1] <= OUTPUT_READ_ROWS as u64
-                {
-                    first -= 1;
-                    from = start;
-                }
-                before.drain(..first);
-                let line = Line((from as i64 - top as i64) as i32);
-                let lost = self.history_origin.saturating_sub(from) as usize;
-                let ends = evicted[evicted.len() - lost..]
-                    .iter()
-                    .copied()
-                    .chain(self.row_ends(line..).map(|(_, end)| end))
-                    .take(OUTPUT_READ_ROWS + (row - from) as usize)
-                    .collect();
-                self.output_mark = Some(row.max(self.history_origin));
-                // Resize bursts can exceed the change log. When no writes
-                // intervened, map the original logical lines straight through.
-                if let Some(OutputChange::Reflow {
-                    revision: last,
-                    mark: old,
-                    row: previous,
-                    origin,
-                    starts,
-                    ..
-                }) = self.output_changes.back_mut()
-                    && *last == revision
-                    && *origin == self.history_origin
-                    && *previous == mark
-                    && starts.partition_point(|start| *start <= *old) == i + 1 - first
-                {
-                    mark = *old;
-                    before = mem::take(starts);
-                    self.output_changes.pop_back();
-                }
-                self.record_output_change(OutputChange::Reflow {
-                    revision: self.revision(),
-                    mark,
-                    row,
-                    origin: self.history_origin,
-                    starts: before,
-                    columns,
-                    ends,
-                });
-            } else {
-                // The reader's line was evicted. No saved column belongs
-                // to the same row number in the new layout.
-                self.output_mark = Some(self.history_origin);
-                self.record_output_change(OutputChange::Reset(None));
-            }
+        if let Some((cursor, old)) = before {
+            self.reflow_output(revision, cursor, old, clamped, &evicted);
         }
-    }
-
-    // Hard breaks stay in order relative to the cursor, including those
-    // below it when a program moves back up to edit an earlier row.
-    fn output_rows(&self, clamped: usize, evicted: &[RowEnd]) -> (Vec<u64>, usize) {
-        let cursor = self.cursor_row().saturating_sub(clamped as u64);
-        let line = self.cursor.point.line - clamped;
-        let limit = OUTPUT_READ_ROWS as i32;
-        let mut starts = Vec::new();
-        let origin = self.history_origin - evicted.len() as u64;
-        if cursor.saturating_sub(origin) <= OUTPUT_READ_ROWS as u64 {
-            starts.push(origin);
-        }
-        for (i, end) in evicted.iter().enumerate() {
-            let next = origin + i as u64 + 1;
-            if !end.wraps && cursor.saturating_sub(next) < OUTPUT_READ_ROWS as u64 {
-                starts.push(next);
-            }
-        }
-        for (at, end) in self.row_ends(line - limit..line + limit) {
-            if !end.wraps {
-                starts.push(cursor.saturating_add_signed(i64::from(at.0 - line.0) + 1));
-            }
-        }
-        let above = starts.partition_point(|&start| start <= cursor);
-        (starts, above)
     }
 
     /// Promotion (design section 5.5, step 1): before a resize, move the
@@ -750,7 +618,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             .map_or(0, |store| store.evict_front(excess));
         let from_hot = usize::try_from(excess - from_cold).unwrap_or(reversed.len());
         let keep = reversed.len().saturating_sub(from_hot);
-        if reflow && self.output_mark.is_some() {
+        if reflow && self.output.is_some() {
             // A narrowed row can straddle the eviction boundary. Keep its
             // wrap positions until the reader has been mapped into the new grid.
             evicted.extend(
