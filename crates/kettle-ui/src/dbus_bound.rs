@@ -224,12 +224,22 @@ impl<R: ReadHalf> ReadHalf for Bounded<R> {
                     self.skip = len;
                     log::debug!("dropped a {len}-byte session bus message unread");
                 }
-                // In bounds, or malformed and zbus's to refuse.
                 _ => {
-                    return self
+                    // zbus validates unknown types as signals, then reads the
+                    // next message itself. Discard the signal here so the next
+                    // header also goes through our size check.
+                    let signal = zbus::message::Type::Signal as u8;
+                    let unknown = header[1] > signal;
+                    if unknown {
+                        already_received_bytes[1] = signal;
+                    }
+                    let message = self
                         .inner
                         .receive_message(seq, already_received_bytes, already_received_fds)
-                        .await;
+                        .await?;
+                    if !unknown {
+                        return Ok(message);
+                    }
                 }
             }
         }

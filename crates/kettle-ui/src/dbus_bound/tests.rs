@@ -189,7 +189,10 @@ fn a_message_at_the_limit_arrives_and_one_past_it_does_not() {
             body = "x".repeat(wanted as usize);
         }
     };
+    let mut unknown = signal("Unknown", "");
+    unknown[1] = u8::MAX;
     let (wire, _) = Wire::new([
+        bytes(unknown),
         bytes(sized("Past", MAX_MESSAGE_BYTES + 1)),
         bytes(sized("AtLimit", MAX_MESSAGE_BYTES)),
     ]);
@@ -197,6 +200,18 @@ fn a_message_at_the_limit_arrives_and_one_past_it_does_not() {
     let message = receive(&mut reader, 1, &mut Vec::new()).unwrap();
     assert_eq!(member(&message), "AtLimit");
     assert_eq!(message.data().len() as u64, MAX_MESSAGE_BYTES);
+}
+
+#[test]
+fn an_unknown_message_type_still_requires_the_supported_protocol_version() {
+    let mut unknown = signal("Unknown", "");
+    unknown[1] = u8::MAX;
+    unknown[3] = 2;
+    let (wire, _) = Wire::new([bytes(unknown)]);
+    assert!(matches!(
+        receive(&mut Bounded::new(wire), 1, &mut Vec::new()),
+        Err(zbus::Error::InvalidField)
+    ));
 }
 
 #[test]
