@@ -1634,6 +1634,7 @@ fn terminal_node_text_keeps_the_blanks_typed_before_the_cursor() {
 fn accessibility_output_keeps_unfocused_text_out_after_carriage_return() {
     for (before, after, expected) in [
         ("result\r", "\n", "result"),
+        ("\r           \r", "background result\r\n", "background result"),
         ("\x1b[2K", "\rbackground result\r\n", "background result"),
         ("\r\x1b[2Kback", "ground result\r\n", "background result"),
         ("\r\x1b[42m\x1b[2K", "background result\r\n", "background result"),
@@ -1652,11 +1653,16 @@ fn accessibility_output_keeps_unfocused_text_out_after_carriage_return() {
 
 #[test]
 fn accessibility_repeated_edits_keep_the_first_erase() {
-    for edit in ["\x1b[X", "\x1b[@\x1b[P"] {
+    for (start, edit, end) in [
+        ("\r\x1b[3C", "\x1b[X", ""),
+        ("\r\x1b[3C", "\x1b[@\x1b[P", ""),
+        ("\x1b[2;1Hx\r", "\x1b[@\x1b[P", "\x1b[H"),
+        ("\x1b[2;1Hx\r", "\x1b[L\x1b[M", "\x1b[H"),
+    ] {
         let edits = edit.repeat(200);
         let output = observed_output(&[
             ("foo\r", false),
-            (&format!("\x1b[2Kfoo ready\r\x1b[3C{edits}\r\n"), true),
+            (&format!("\x1b[2Kfoo ready{start}{edits}{end}\r\n"), true),
         ]);
         assert_eq!(output, ["foo ready"]);
     }
@@ -1728,8 +1734,13 @@ fn accessibility_erasing_a_word_allows_the_same_word_again() {
         ]);
         assert_eq!(output, ["foo ready"], "{erase:?}");
     }
-    let output = observed_output(&[("foo\r", false), ("\x1b[@", true), ("\x1b[P\r\n", true)]);
-    assert!(output.is_empty());
+    for (after, expected) in [
+        ("\x1b[P\r\n", vec![]),
+        ("\x1b[P\x1b[3Cready\r\n", vec!["ready"]),
+    ] {
+        let output = observed_output(&[("foo\r", false), ("\x1b[@", true), (after, true)]);
+        assert_eq!(output, expected);
+    }
 }
 
 #[test]
@@ -1750,6 +1761,11 @@ fn accessibility_scrolling_a_partial_region_keeps_fixed_rows() {
         ("\x1b[T\r\n", true),
     ]);
     assert_eq!(output, ["pwd"]);
+    let output = observed_output(&[
+        ("\x1b[?69h\x1b[1;10spwd\r\n/home", false),
+        ("\x1b[T\x1b[2;4H ready\r\n", true),
+    ]);
+    assert_eq!(output, ["ready"]);
     let output = observed_output(&[
         ("\x1b[3;1Hfoo\x1b[1;2r", false),
         ("\r\n\r\nfoo ready\r\n", true),

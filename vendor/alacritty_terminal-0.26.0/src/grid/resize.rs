@@ -32,6 +32,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         T: ResetDiscriminant<D>,
         D: PartialEq,
     {
+        let revision = self.revision();
         self.mark_changed();
         // Resize can scroll internally; only output may enforce this budget.
         let history_limit_on_growth = self.history_limit_on_growth.take();
@@ -111,17 +112,6 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             } else if let Some(next) = command_boundary(command.end + 1) {
                 command.end = next.saturating_sub(1);
             }
-            command.continuation.retain_mut(|tail| {
-                if let (Some(start), Some(end)) = (
-                    containing(tail.start).and_then(remap),
-                    command_boundary(tail.end),
-                ) {
-                    *tail = start..end;
-                    !tail.is_empty()
-                } else {
-                    false
-                }
-            });
             self.after_break =
                 boundary(self.after_break).unwrap_or(mapped.max(self.history_origin));
             // Archived prompts are skipped in the final layout. Erases, by
@@ -134,7 +124,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                     };
                 }
             }
-            if let Some(mark) = self.output_mark
+            if let Some(mut mark) = self.output_mark
                 && let Some(i) = containing(mark)
                 && let Some(row) = remap(i)
             {
@@ -161,7 +151,27 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                     .take(OUTPUT_READ_ROWS + (row - from) as usize)
                     .collect();
                 self.output_mark = Some(row.max(self.history_origin));
+                // Resize bursts can exceed the change log. When no writes
+                // intervened, map the original logical lines straight through.
+                if let Some(OutputChange::Reflow {
+                    revision: last,
+                    mark: old,
+                    row: previous,
+                    origin,
+                    starts,
+                    ..
+                }) = self.output_changes.back_mut()
+                    && *last == revision
+                    && *origin == self.history_origin
+                    && *previous == mark
+                    && starts.partition_point(|start| *start <= *old) == i + 1 - first
+                {
+                    mark = *old;
+                    before = mem::take(starts);
+                    self.output_changes.pop_back();
+                }
                 self.record_output_change(OutputChange::Reflow {
+                    revision: self.revision(),
                     mark,
                     row,
                     origin: self.history_origin,

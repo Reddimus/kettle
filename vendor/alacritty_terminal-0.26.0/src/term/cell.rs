@@ -38,6 +38,7 @@ bitflags! {
         const BLINK                     = 1 << 18;
         const GRAPHEME                  = 1 << 19;
         const OVERLINE                  = 1 << 20;
+        const COMMAND_ECHO              = 1 << 21;
         const ALL_UNDERLINES            = Self::UNDERLINE.bits() | Self::DOUBLE_UNDERLINE.bits()
                                         | Self::UNDERCURL.bits() | Self::DOTTED_UNDERLINE.bits()
                                         | Self::DASHED_UNDERLINE.bits();

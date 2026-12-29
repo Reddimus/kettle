@@ -200,7 +200,6 @@ struct MarkedLine {
     start: u64,
     end: u64,
     open: bool,
-    continuation: Vec<Range<u64>>,
 }
 
 /// Maximum number of recent rows tracked for output announcements.
@@ -210,11 +209,18 @@ pub const OUTPUT_READ_ROWS: usize = 200;
 #[derive(Clone, Debug)]
 pub enum OutputChange {
     Erased(Range<u64>, usize),
-    // A zero shift erases the range. Insertions shift right and deletions shift left.
-    Edited(u64, Range<usize>, i32),
+    // Document row, first changed column and source column of each surviving
+    // cell. usize::MAX marks a new blank.
+    Edited(u64, usize, Vec<usize>),
     Archived(Range<u64>),
-    Scrolled(Range<u64>, i32, Option<Range<usize>>),
+    Scrolled {
+        rows: Range<u64>,
+        kept: Range<u64>,
+        delta: i32,
+        columns: Option<Range<usize>>,
+    },
     Reflow {
+        revision: u64,
         mark: u64,
         row: u64,
         origin: u64,
@@ -370,16 +376,6 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             self.marked_line.open = false;
         }
         self.output_mark = Some(row);
-        // Delay excluding untouched input until the last write in the batch.
-        let mut tails = mem::take(&mut self.marked_line.continuation);
-        tails.retain_mut(|tail| {
-            if row > tail.start {
-                self.record_output_change(OutputChange::Archived(tail.start..row.min(tail.end)));
-                tail.start = row;
-            }
-            !tail.is_empty()
-        });
-        self.marked_line.continuation = tails;
         mem::take(&mut self.output_changes).into()
     }
 
@@ -396,7 +392,6 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             start: row - wraps as u64,
             end: row,
             open: true,
-            continuation: Vec::new(),
         };
         row
     }
@@ -430,27 +425,18 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         if line.open && row >= line.end {
             line.open = false;
         } else if line.open && (line.start..line.end).contains(&row) {
-            // The shell redrew a command on fewer lines. Its untouched continuation
-            // remains input even if the cursor moves through it.
-            line.continuation.push(row + 1..line.end + 1);
+            // A shorter redraw leaves part of the command on screen. Its cells
+            // can move or be overwritten independently before the next read.
+            let first = self.cursor.point.line.0 as usize;
+            let last = (first + (line.end - row) as usize).min(self.lines - 1);
             line.end = row;
             line.open = false;
-        }
-    }
-
-    pub(crate) fn record_write(&mut self) {
-        if self.marked_line.continuation.is_empty() {
-            return;
-        }
-        let row = self.cursor_row();
-        let tails = &mut self.marked_line.continuation;
-        if let Some(i) = tails.iter().position(|tail| tail.contains(&row)) {
-            let tail = tails.swap_remove(i);
-            if tail.start < row {
-                tails.push(tail.start..row);
-            }
-            if row + 1 < tail.end {
-                tails.push(row + 1..tail.end);
+            for i in first..=last {
+                for cell in &mut self[Line::from(i)][..] {
+                    if !cell.is_empty() {
+                        cell.flags_mut().insert(Flags::COMMAND_ECHO);
+                    }
+                }
             }
         }
     }
@@ -858,38 +844,94 @@ impl<T> Grid<T> {
         columns: Option<Range<usize>>,
     ) {
         let rows = self.document_row(lines.start)..self.document_row(lines.end);
+        if rows.is_empty() || delta == 0 {
+            return;
+        }
         if columns.is_none() && rows.start < self.after_break && self.after_break <= rows.end {
             self.after_break = self
                 .after_break
                 .saturating_add_signed(i64::from(delta))
                 .clamp(rows.start, rows.end);
         }
-        self.record_output_change(OutputChange::Scrolled(rows, delta, columns));
+        // A round trip still discards the rows that crossed a margin.
+        let moved = |row: u64| {
+            row.saturating_add_signed(i64::from(delta))
+                .clamp(rows.start, rows.end)
+        };
+        if let Some(OutputChange::Scrolled {
+            rows: region,
+            kept,
+            delta: total,
+            columns: cols,
+        }) = self.output_changes.back_mut()
+            && *region == rows
+            && *cols == columns
+        {
+            *kept = moved(kept.start)..moved(kept.end);
+            *total = total.saturating_add(delta);
+            return;
+        }
+        let kept = moved(rows.start)..moved(rows.end);
+        self.record_output_change(OutputChange::Scrolled {
+            rows,
+            kept,
+            delta,
+            columns,
+        });
     }
 
     pub(crate) fn record_edit(&mut self, line: Line, cols: Range<Column>, shift: i32) {
+        if self.output_mark.is_none() || cols.is_empty() {
+            return;
+        }
         let row = self.document_row(line);
         let cols = cols.start.0..cols.end.0;
-        // Erasing a range twice has the same effect. A shift after its
-        // entire suffix was erased cannot move any saved text either.
-        for change in self.output_changes.iter_mut().rev() {
+        // Compose edits on a row until it moves. Even a long run of shifts
+        // must not displace the erasure of a different line.
+        let mut previous = None;
+        for (i, change) in self.output_changes.iter().enumerate().rev() {
             match change {
-                OutputChange::Edited(line, old, 0) => {
-                    if shift == 0 && *line == row && cols.start <= old.end && cols.end >= old.start
-                    {
-                        old.start = min(old.start, cols.start);
-                        old.end = max(old.end, cols.end);
+                OutputChange::Edited(line, _, sources) if *line == row => {
+                    if sources.len() == self.columns {
+                        previous = Some(i);
+                    }
+                    break;
+                }
+                OutputChange::Erased(rows, keep) if rows.contains(&row) => {
+                    if *keep <= cols.start {
                         return;
                     }
+                    break;
                 }
-                OutputChange::Erased(rows, keep) if rows.contains(&row) && *keep <= cols.start => {
-                    return;
-                }
-                OutputChange::Erased(..) | OutputChange::Archived(_) => (),
-                _ => break,
+                OutputChange::Reflow { .. } => break,
+                OutputChange::Scrolled { rows, .. } if rows.contains(&row) => break,
+                _ => (),
             }
         }
-        self.record_output_change(OutputChange::Edited(row, cols, shift));
+        let index = previous.unwrap_or_else(|| {
+            self.record_output_change(OutputChange::Edited(
+                row,
+                cols.start,
+                (0..self.columns).collect(),
+            ));
+            self.output_changes.len() - 1
+        });
+        let OutputChange::Edited(_, first, sources) = &mut self.output_changes[index] else {
+            unreachable!()
+        };
+        *first = (*first).min(cols.start);
+        let cells = &mut sources[cols];
+        let count = (shift.unsigned_abs() as usize).min(cells.len());
+        if shift > 0 {
+            cells.rotate_right(count);
+            cells[..count].fill(usize::MAX);
+        } else if shift < 0 {
+            cells.rotate_left(count);
+            let from = cells.len() - count;
+            cells[from..].fill(usize::MAX);
+        } else {
+            cells.fill(usize::MAX);
+        }
     }
 
     pub(crate) fn record_erase(&mut self, lines: Range<Line>, keep: usize) {
@@ -904,9 +946,9 @@ impl<T> Grid<T> {
         // locates the reader. Overlapping erases invalidate the same text.
         for change in self.output_changes.iter_mut().rev() {
             match change {
-                OutputChange::Edited(_, _, 0) => (),
+                OutputChange::Edited(row, ..) if !rows.contains(row) => (),
                 OutputChange::Reflow { .. }
-                | OutputChange::Scrolled(..)
+                | OutputChange::Scrolled { .. }
                 | OutputChange::Edited(..) => break,
                 OutputChange::Erased(old, n) if *old == rows => {
                     *n = (*n).min(keep);

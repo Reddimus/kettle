@@ -2377,7 +2377,6 @@ impl<T> Term<T> {
     /// Write `c` to the cell at the cursor position.
     #[inline(always)]
     fn write_at_cursor(&mut self, c: char) {
-        self.grid.record_write();
         let c = self.grid.cursor.charsets[self.active_charset].map(c);
         let fg = self.grid.cursor.template.fg;
         let bg = self.grid.cursor.template.bg;
@@ -2843,7 +2842,6 @@ impl<T: EventListener> Term<T> {
                 }
             }
         }
-        self.grid.record_write();
         let last = Point::new(start.line, start.column + (taken - 1));
         if start.column.0 + taken < right {
             self.grid.cursor.point.column = start.column + taken;
