@@ -122,7 +122,11 @@ impl PreviousRow {
         } else {
             cells.fill(blank);
         }
-        self.joined = columns.start;
+        self.joined = if self.joined == 0 {
+            columns.start
+        } else {
+            self.joined.min(columns.start)
+        };
     }
 
     fn unread_from(&self, cells: &Row<Cell>) -> usize {
@@ -143,9 +147,9 @@ impl PreviousRow {
 }
 
 impl OutputHistory {
-    fn scroll(&mut self, start: usize, end: usize, delta: i32) {
+    fn scroll(&mut self, start: usize, end: usize, delta: i32, columns: Option<&Range<usize>>) {
         let above = self.above.len();
-        if start >= end || start >= above + self.rows.len() {
+        if delta == 0 || start >= end || start >= above + self.rows.len() {
             return;
         }
         // A scroll can move already announced rows below the reader.
@@ -158,14 +162,34 @@ impl OutputHistory {
         let end = end.min(self.above.len());
         let rows = &mut self.above.make_contiguous()[start..end];
         let shift = distance.min(rows.len());
-        let cleared = if delta > 0 {
+        if let Some(columns) = columns {
+            let blank = cell_hash(&Cell::default());
+            for i in 0..rows.len() {
+                let dest = if delta > 0 { rows.len() - i - 1 } else { i };
+                let mut row = std::mem::take(&mut rows[dest]);
+                row.edit(columns, 0);
+                if let Some(moved) = dest
+                    .checked_add_signed(-(delta as isize))
+                    .and_then(|i| rows.get(i))
+                    .and_then(|source| source.hashes.get(columns.start..))
+                    .filter(|part| !part.is_empty())
+                {
+                    let count = moved.len().min(columns.len());
+                    let end = columns.start + count;
+                    if end > row.hashes.len() {
+                        row.hashes.resize(end, blank);
+                    }
+                    row.hashes[columns.start..end].copy_from_slice(&moved[..count]);
+                }
+                rows[dest] = row;
+            }
+        } else if delta > 0 {
             rows.rotate_right(shift);
-            &mut rows[..shift]
+            rows[..shift].fill_with(PreviousRow::default);
         } else {
             rows.rotate_left(shift);
-            &mut rows[end - start - shift..]
-        };
-        cleared.fill_with(PreviousRow::default);
+            rows[end - start - shift..].fill_with(PreviousRow::default);
+        }
         self.rows = self.above.split_off(above);
     }
 
@@ -291,14 +315,15 @@ impl OutputHistory {
                                 old.edit(columns, *shift);
                             }
                         }
-                        OutputChange::Scrolled(range, delta) => {
+                        OutputChange::Scrolled(range, delta, columns) => {
                             let end =
                                 offset(range.end).min(self.above.len() + OUTPUT_READ_ROWS as usize);
-                            self.scroll(offset(range.start), end, *delta);
+                            self.scroll(offset(range.start), end, *delta, columns.as_ref());
                         }
                         OutputChange::Reflow {
                             mark,
                             row,
+                            origin,
                             starts,
                             columns,
                             ends,
@@ -306,6 +331,12 @@ impl OutputHistory {
                             // The oldest resize can fall outside the bounded change history.
                             seen.row = seen.row.max(*mark);
                             self.reflow(&mut seen, *row, starts, *columns, ends);
+                            if row < origin {
+                                self.above.clear();
+                                let evicted = (*origin - *row) as usize;
+                                self.rows.drain(..evicted.min(self.rows.len()));
+                                seen.row = *origin;
+                            }
                         }
                         OutputChange::Archived(_) => (),
                     }
@@ -314,7 +345,17 @@ impl OutputHistory {
             let (_, output) = read_output(grid, Some(seen), input, Some(self), &snapshot.changes);
             let left = row.saturating_sub(seen.row) as usize;
             self.rows.drain(..left.min(self.rows.len()));
-            (limit.min(seen.row.saturating_sub(row) as usize), output)
+            // A redraw can replace a completed row before the cursor returns
+            // to it. Compare against the earlier text, including any erases.
+            let back = seen.row.saturating_sub(row) as usize;
+            if input.is_none() && back <= self.above.len() {
+                for old in self.above.drain(self.above.len() - back..).rev() {
+                    self.rows.push_front(old);
+                }
+                (0, output)
+            } else {
+                (limit.min(back), output)
+            }
         } else {
             (limit, NewOutput::Lines(Vec::new()))
         };
@@ -322,7 +363,7 @@ impl OutputHistory {
             !snapshot.changed_above
                 && self.width == grid.columns()
                 && snapshot.changes.iter().all(|change| match change {
-                    OutputChange::Erased(range, _) | OutputChange::Scrolled(range, _) => {
+                    OutputChange::Erased(range, _) | OutputChange::Scrolled(range, ..) => {
                         range.start >= row
                     }
                     OutputChange::Archived(_) | OutputChange::Edited(..) => true,
@@ -344,8 +385,8 @@ impl OutputHistory {
         }
         self.last = Some(key);
         self.width = grid.columns();
-        // Moving up revisits completed rows. Keep the unread start of the
-        // unfinished line below them, even when it has no saved prefix.
+        // On first observation or beyond the saved rows, only the visible
+        // text can tell us what was already on screen.
         self.rows.truncate(limit - back);
         let start = line + back as i32;
         let _ = grid.visit_rows_rev(line..start, |_, cells| {
@@ -988,6 +1029,37 @@ mod tests {
     }
 
     #[test]
+    fn replacing_a_skipped_command_row_makes_it_readable() {
+        let (mut term, mut parser, mut history) = output_reader(8, 4);
+        parser.advance(&mut term, b"echo abc");
+        let (seen, _) = history.read(term.output_snapshot(), None, None);
+        let input = term.mark_cursor_line();
+        parser.advance(&mut term, b"tail\x1b[A\r\n\r\n$ \x1b[2;1H\x1b[2Kbody\r\n");
+        let end = term.grid().marked_line_end(input);
+        let (_, output) = history.read(term.output_snapshot(), Some(seen), Some(end));
+        assert_eq!(output, NewOutput::Lines(vec!["body".into()]));
+    }
+
+    #[test]
+    fn reflow_keeps_the_untouched_tail_of_a_shortened_command_silent() {
+        for width in [6, 9] {
+            for (before, after) in [("ready\r\n", ""), ("", "ready\r\n")] {
+                let (mut term, mut parser, mut history) = output_reader(8, 5);
+                parser.advance(&mut term, b"echo abctail");
+                let (seen, _) = history.read(term.output_snapshot(), None, None);
+                let input = term.mark_cursor_line();
+                parser.advance(&mut term, b"\x1b[A\r\n\r\n");
+                parser.advance(&mut term, before.as_bytes());
+                term.resize(TermSize::new(width, 5));
+                parser.advance(&mut term, after.as_bytes());
+                let end = term.grid().marked_line_end(input);
+                let (_, output) = history.read(term.output_snapshot(), Some(seen), Some(end));
+                assert_eq!(output, NewOutput::Lines(vec!["ready".into()]));
+            }
+        }
+    }
+
+    #[test]
     fn moving_past_a_command_releases_its_wrapped_rows() {
         let (mut term, mut parser, mut history) = output_reader(8, 5);
         parser.advance(&mut term, b"echo abctail");
@@ -1113,23 +1185,30 @@ mod tests {
 
     #[test]
     fn reflow_does_not_bind_evicted_text_to_a_surviving_row() {
-        let config = Config {
-            scrolling_history: 0,
-            ..Config::default()
-        };
-        let mut term = Term::new(config, &TermSize::new(20, 4), VoidListener);
-        let mut parser: Processor = Processor::new();
-        let mut history = OutputHistory::default();
-        parser.advance(
-            &mut term,
-            b"alpha\r\nbravo\r\n12345678901234567890\r\ncharlie\x1b[2;1H",
-        );
-        let (seen, _) = history.read(term.output_snapshot(), None, None);
-        parser.advance(&mut term, b"\x1b[H");
-        term.resize(TermSize::new(4, 4));
-        parser.advance(&mut term, b"\rbrav\r\n");
-        let (_, output) = history.read(term.output_snapshot(), Some(seen), None);
-        assert_eq!(output, NewOutput::Lines(vec!["brav".into()]));
+        let long = "alpha\r\nbravo\r\n12345678901234567890\r\ncharlie\x1b[2;1H";
+        let top = "1234567890\r\nbravo\r\ncharlie\r\ndelta\x1b[H";
+        let moved = "1234567890\r\nalpha\r\nbravo\r\ncharlie\x1b[H";
+        for (width, initial, movement, after, finish, want) in [
+            (20, long, "\x1b[H", 4, "\rbrav\r\n", "brav"),
+            (10, top, "", 8, "\rbravo\r\n", "bravo"),
+            (10, top, "", 8, "\x1b[1;3Hready\r\n", "ready"),
+            (10, moved, "\x1b[4;1H", 5, "\x1b[H\rbravo\r\n", "bravo"),
+        ] {
+            let config = Config {
+                scrolling_history: 0,
+                ..Config::default()
+            };
+            let mut term = Term::new(config, &TermSize::new(width, 4), VoidListener);
+            let mut parser: Processor = Processor::new();
+            let mut history = OutputHistory::default();
+            parser.advance(&mut term, initial.as_bytes());
+            let (seen, _) = history.read(term.output_snapshot(), None, None);
+            parser.advance(&mut term, movement.as_bytes());
+            term.resize(TermSize::new(after, 4));
+            parser.advance(&mut term, finish.as_bytes());
+            let (_, output) = history.read(term.output_snapshot(), Some(seen), None);
+            assert_eq!(output, NewOutput::Lines(vec![want.into()]));
+        }
     }
 
     #[test]

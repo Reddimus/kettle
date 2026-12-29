@@ -203,7 +203,7 @@ impl<T: EventListener> Term<T> {
                 .flags
                 .contains(Flags::PARTIAL_WRAPLINE);
             self.clear_linked_leading_wide_spacer(line, area.columns.start, respect);
-            let cells = &mut self.grid[line];
+            let mut cells = &mut self.grid[line];
             let mut start = area.columns.start.0;
             let mut end = area.columns.end.0;
             if start > 0 && cells[Column(start)].flags.contains(Flags::WIDE_CHAR_SPACER) {
@@ -212,6 +212,7 @@ impl<T: EventListener> Term<T> {
             if end < cells.len() && cells[Column(end - 1)].flags.contains(Flags::WIDE_CHAR) {
                 end += 1;
             }
+            let mut run = Column(start);
             for col in start..end {
                 let flags = cells[Column(col)].flags;
                 let protected = flags.contains(Flags::PROTECTED)
@@ -222,6 +223,11 @@ impl<T: EventListener> Term<T> {
                         && col > 0
                         && cells[Column(col - 1)].flags.contains(Flags::PROTECTED));
                 if respect && protected {
+                    if run < col {
+                        self.grid.record_edit(line, run..Column(col), 0);
+                        cells = &mut self.grid[line];
+                    }
+                    run = Column(col + 1);
                     continue;
                 }
                 let wrap = flags.contains(Flags::WRAPLINE);
@@ -233,7 +239,10 @@ impl<T: EventListener> Term<T> {
                 blank.flags.set(Flags::WRAPLINE, wrap);
                 cells[Column(col)] = blank;
             }
-            cells[partial_column]
+            if run < end {
+                self.record_cell_edit(line, run..Column(end), 0);
+            }
+            self.grid[line][partial_column]
                 .flags
                 .set(Flags::PARTIAL_WRAPLINE, partial_wrap);
         }

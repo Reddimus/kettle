@@ -1607,6 +1607,12 @@ impl<T> Term<T> {
             .selection
             .take()
             .filter(|selection| self.selection_outside_region(selection, origin, bottom, &columns));
+        let delta = if down { lines as i32 } else { -(lines as i32) };
+        self.grid.record_scroll(
+            &(origin..bottom),
+            delta,
+            Some(columns.start.0..columns.end.0),
+        );
         for offset in 0..height {
             let offset = if down { height - 1 - offset } else { offset };
             let line = origin + offset;
@@ -1619,7 +1625,13 @@ impl<T> Term<T> {
             // its outside half, as xterm's scrollInMargins does.
             // Erase split wide glyphs at both boundaries before replacing this slice.
             let row = source.map(|source| self.grid[origin + source][columns.clone()].to_vec());
-            self.erase_cells(line, columns.start, columns.end);
+            let cleared = self.clear_cells(line, columns.start, columns.end);
+            if cleared.start < columns.start {
+                self.grid.record_edit(line, cleared.start..columns.start, 0);
+            }
+            if cleared.end > columns.end {
+                self.grid.record_edit(line, columns.end..cleared.end, 0);
+            }
             if let Some(mut row) = row {
                 if row[0].flags.contains(Flags::WIDE_CHAR_SPACER) {
                     row[0] = bg.into();
@@ -2330,7 +2342,7 @@ impl<T> Term<T> {
         self.record_cell_edit(line, Column(start)..Column(columns), -(count as i32));
     }
 
-    fn erase_cells(&mut self, line: Line, mut start: Column, mut end: Column) -> Range<Column> {
+    fn clear_cells(&mut self, line: Line, mut start: Column, mut end: Column) -> Range<Column> {
         if start >= end {
             return start..start;
         }
@@ -2349,18 +2361,23 @@ impl<T> Term<T> {
         for cell in &mut row[start..end] {
             *cell = bg.into();
         }
-        if start == 0 && end == columns {
-            self.grid.record_erase(line..line + 1, 0);
-        } else {
-            self.record_cell_edit(line, start..end, 0);
-        }
         start..end
+    }
+
+    fn erase_cells(&mut self, line: Line, start: Column, end: Column) -> Range<Column> {
+        let cleared = self.clear_cells(line, start, end);
+        if cleared.start == 0 && cleared.end == self.columns() {
+            self.grid.record_erase(line..line + 1, 0);
+        } else if !cleared.is_empty() {
+            self.record_cell_edit(line, cleared.clone(), 0);
+        }
+        cleared
     }
 
     /// Write `c` to the cell at the cursor position.
     #[inline(always)]
     fn write_at_cursor(&mut self, c: char) {
-        self.grid.skip_command_rows(true);
+        self.grid.record_write();
         let c = self.grid.cursor.charsets[self.active_charset].map(c);
         let fg = self.grid.cursor.template.fg;
         let bg = self.grid.cursor.template.bg;
@@ -2826,7 +2843,7 @@ impl<T: EventListener> Term<T> {
                 }
             }
         }
-        self.grid.skip_command_rows(true);
+        self.grid.record_write();
         let last = Point::new(start.line, start.column + (taken - 1));
         if start.column.0 + taken < right {
             self.grid.cursor.point.column = start.column + taken;

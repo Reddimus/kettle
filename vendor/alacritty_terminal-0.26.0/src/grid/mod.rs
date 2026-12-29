@@ -200,7 +200,7 @@ struct MarkedLine {
     start: u64,
     end: u64,
     open: bool,
-    continuation: Range<u64>,
+    continuation: Vec<Range<u64>>,
 }
 
 /// Maximum number of recent rows tracked for output announcements.
@@ -213,10 +213,11 @@ pub enum OutputChange {
     // A zero shift erases the range. Insertions shift right and deletions shift left.
     Edited(u64, Range<usize>, i32),
     Archived(Range<u64>),
-    Scrolled(Range<u64>, i32),
+    Scrolled(Range<u64>, i32, Option<Range<usize>>),
     Reflow {
         mark: u64,
         row: u64,
+        origin: u64,
         starts: Vec<u64>,
         columns: usize,
         ends: Vec<RowEnd>,
@@ -364,12 +365,21 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
     }
 
     pub(crate) fn mark_output(&mut self) -> Vec<OutputChange> {
-        self.skip_command_rows(false);
         let row = self.cursor_row();
         if row > self.marked_line.end {
             self.marked_line.open = false;
         }
         self.output_mark = Some(row);
+        // Delay excluding untouched input until the last write in the batch.
+        let mut tails = mem::take(&mut self.marked_line.continuation);
+        tails.retain_mut(|tail| {
+            if row > tail.start {
+                self.record_output_change(OutputChange::Archived(tail.start..row.min(tail.end)));
+                tail.start = row;
+            }
+            !tail.is_empty()
+        });
+        self.marked_line.continuation = tails;
         mem::take(&mut self.output_changes).into()
     }
 
@@ -386,7 +396,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             start: row - wraps as u64,
             end: row,
             open: true,
-            continuation: 0..0,
+            continuation: Vec::new(),
         };
         row
     }
@@ -422,23 +432,25 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         } else if line.open && (line.start..line.end).contains(&row) {
             // The shell redrew a command on fewer lines. Its untouched continuation
             // remains input even if the cursor moves through it.
-            line.continuation = row + 1..line.end + 1;
+            line.continuation.push(row + 1..line.end + 1);
             line.end = row;
             line.open = false;
         }
     }
 
-    pub(crate) fn skip_command_rows(&mut self, writing: bool) {
+    pub(crate) fn record_write(&mut self) {
         if self.marked_line.continuation.is_empty() {
             return;
         }
         let row = self.cursor_row();
-        let tail = &mut self.marked_line.continuation;
-        if row >= tail.start {
-            let skipped = tail.start..row.min(tail.end);
-            tail.start = row + u64::from(writing);
-            if !skipped.is_empty() {
-                self.record_output_change(OutputChange::Archived(skipped));
+        let tails = &mut self.marked_line.continuation;
+        if let Some(i) = tails.iter().position(|tail| tail.contains(&row)) {
+            let tail = tails.swap_remove(i);
+            if tail.start < row {
+                tails.push(tail.start..row);
+            }
+            if row + 1 < tail.end {
+                tails.push(row + 1..tail.end);
             }
         }
     }
@@ -548,7 +560,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             return;
         }
 
-        self.record_scroll(region, positions as i32);
+        self.record_scroll(region, positions as i32, None);
 
         // Which implementation we can use depends on the existence of a scrollback history.
         //
@@ -677,7 +689,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             let fixed = region.end - positions..Line(screen_lines);
             if region.end.0 < screen_lines {
                 // Only the region scrolled into history. Fixed rows now have later document indices.
-                self.record_scroll(&fixed, positions as i32);
+                self.record_scroll(&fixed, positions as i32, None);
             }
             if region.end.0 < screen_lines && !self.raw.rotate_lines(fixed, positions, false) {
                 for i in (region.end.0..screen_lines).rev().map(Line::from) {
@@ -686,7 +698,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             }
         } else {
             // Rotate lines without moving anything into history.
-            self.record_scroll(region, -(positions as i32));
+            self.record_scroll(region, -(positions as i32), None);
             self.raw.unwrap_lines(region);
             if !self.raw.rotate_lines(region.clone(), positions, true) {
                 for i in (region.start.0..region.end.0 - positions as i32).map(Line::from) {
@@ -839,20 +851,45 @@ impl<T> Grid<T> {
         self.output_changes.push_back(change);
     }
 
-    fn record_scroll(&mut self, lines: &Range<Line>, delta: i32) {
+    pub(crate) fn record_scroll(
+        &mut self,
+        lines: &Range<Line>,
+        delta: i32,
+        columns: Option<Range<usize>>,
+    ) {
         let rows = self.document_row(lines.start)..self.document_row(lines.end);
-        if rows.start < self.after_break && self.after_break <= rows.end {
+        if columns.is_none() && rows.start < self.after_break && self.after_break <= rows.end {
             self.after_break = self
                 .after_break
                 .saturating_add_signed(i64::from(delta))
                 .clamp(rows.start, rows.end);
         }
-        self.record_output_change(OutputChange::Scrolled(rows, delta));
+        self.record_output_change(OutputChange::Scrolled(rows, delta, columns));
     }
 
     pub(crate) fn record_edit(&mut self, line: Line, cols: Range<Column>, shift: i32) {
         let row = self.document_row(line);
-        self.record_output_change(OutputChange::Edited(row, cols.start.0..cols.end.0, shift));
+        let cols = cols.start.0..cols.end.0;
+        // Erasing a range twice has the same effect. A shift after its
+        // entire suffix was erased cannot move any saved text either.
+        for change in self.output_changes.iter_mut().rev() {
+            match change {
+                OutputChange::Edited(line, old, 0) => {
+                    if shift == 0 && *line == row && cols.start <= old.end && cols.end >= old.start
+                    {
+                        old.start = min(old.start, cols.start);
+                        old.end = max(old.end, cols.end);
+                        return;
+                    }
+                }
+                OutputChange::Erased(rows, keep) if rows.contains(&row) && *keep <= cols.start => {
+                    return;
+                }
+                OutputChange::Erased(..) | OutputChange::Archived(_) => (),
+                _ => break,
+            }
+        }
+        self.record_output_change(OutputChange::Edited(row, cols, shift));
     }
 
     pub(crate) fn record_erase(&mut self, lines: Range<Line>, keep: usize) {
@@ -867,6 +904,7 @@ impl<T> Grid<T> {
         // locates the reader. Overlapping erases invalidate the same text.
         for change in self.output_changes.iter_mut().rev() {
             match change {
+                OutputChange::Edited(_, _, 0) => (),
                 OutputChange::Reflow { .. }
                 | OutputChange::Scrolled(..)
                 | OutputChange::Edited(..) => break,

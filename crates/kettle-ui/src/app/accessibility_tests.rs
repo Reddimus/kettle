@@ -1651,6 +1651,18 @@ fn accessibility_output_keeps_unfocused_text_out_after_carriage_return() {
 }
 
 #[test]
+fn accessibility_repeated_edits_keep_the_first_erase() {
+    for edit in ["\x1b[X", "\x1b[@\x1b[P"] {
+        let edits = edit.repeat(200);
+        let output = observed_output(&[
+            ("foo\r", false),
+            (&format!("\x1b[2Kfoo ready\r\x1b[3C{edits}\r\n"), true),
+        ]);
+        assert_eq!(output, ["foo ready"]);
+    }
+}
+
+#[test]
 fn accessibility_deleting_a_suffix_does_not_announce_the_remaining_text() {
     for (edit, leave) in [("", "\x1b[3D\x1b[K\r\n"), ("\x1b[3D\x1b[K", "\r\n"), ("\x1b[3Dxyz", "\x1b[3D\x1b[K\r\n")] {
         let output = observed_output(&[("background...", false), (edit, true), (leave, true)]);
@@ -1689,6 +1701,11 @@ fn accessibility_follows_rows_moved_by_insert_and_delete_line() {
 #[test]
 fn accessibility_replacing_a_suffix_announces_only_the_replacement() {
     let output = observed_output(&[
+        ("foo bar baz", false),
+        ("\x1b[1;5H\x1b[3XNEW\x1b[1;9H\x1b[2XOK\r\n", true),
+    ]);
+    assert_eq!(output, ["NEW OKz"]);
+    let output = observed_output(&[
         ("foo stuff\r", false),
         ("\x1b[3C\x1b[K ready\r\n", true),
     ]);
@@ -1697,7 +1714,14 @@ fn accessibility_replacing_a_suffix_announces_only_the_replacement() {
 
 #[test]
 fn accessibility_erasing_a_word_allows_the_same_word_again() {
-    for erase in ["\x1b[3X", "\x1b[2C\x1b[1K\r", "\x1b[3P\x1b[3@", "\x1b[3@"] {
+    for erase in [
+        "\x1b[3X",
+        "\x1b[2C\x1b[1K\r",
+        "\x1b[3P\x1b[3@",
+        "\x1b[3@",
+        "\x1b[1;1;1;3$z",
+        "\x1b[1;1;1;3${",
+    ] {
         let output = observed_output(&[
             ("foo bar\r", false),
             (&format!("{erase}foo\x1b[K ready\r\n"), true),
@@ -1722,6 +1746,11 @@ fn accessibility_erasing_indented_text_allows_the_same_prefix_again() {
 #[test]
 fn accessibility_scrolling_a_partial_region_keeps_fixed_rows() {
     let output = observed_output(&[
+        ("\x1b[?69h\x1b[1;10spwd\r\n/home", true),
+        ("\x1b[T\r\n", true),
+    ]);
+    assert_eq!(output, ["pwd"]);
+    let output = observed_output(&[
         ("\x1b[3;1Hfoo\x1b[1;2r", false),
         ("\r\n\r\nfoo ready\r\n", true),
     ]);
@@ -1744,6 +1773,12 @@ fn accessibility_cursor_motion_does_not_repeat_output() {
         ]);
         assert_eq!(output, ["alpha\nbravo"], "{motion:?}");
     }
+}
+
+#[test]
+fn accessibility_a_redraw_above_the_cursor_keeps_its_start() {
+    let output = observed_output(&[("ok\r\n", true), ("\x1b[H\x1b[2Kresult\r", true), ("\n", true)]);
+    assert_eq!(output, ["ok", "result"]);
 }
 
 #[test]

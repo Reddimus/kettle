@@ -33,7 +33,7 @@ pub struct RowEnd {
 impl RowEnd {
     /// The end of `row`, whose last column is `last`.
     #[inline]
-    fn of<T: GridCell>(row: &Row<T>, last: Column) -> Self {
+    pub(super) fn of<T: GridCell>(row: &Row<T>, last: Column) -> Self {
         let flags = *row[last].flags();
         Self {
             wraps: flags.contains(Flags::WRAPLINE),
