@@ -1634,6 +1634,8 @@ fn terminal_node_text_keeps_the_blanks_typed_before_the_cursor() {
 fn accessibility_output_keeps_unfocused_text_out_after_carriage_return() {
     for (before, after, expected) in [
         ("result\r", "\n", "result"),
+        ("\x1b[2K", "\rbackground result\r\n", "background result"),
+        ("\r\x1b[2Kback", "ground result\r\n", "background result"),
         ("\r\x1b[42m\x1b[2K", "background result\r\n", "background result"),
         ("\r\x1b[2Kres", "ult\r\n", "result"),
         ("\r", "\x1b[2Kresult\r\n", "result"),
@@ -1645,8 +1647,20 @@ fn accessibility_output_keeps_unfocused_text_out_after_carriage_return() {
 }
 
 #[test]
+fn accessibility_deleting_a_suffix_does_not_announce_the_remaining_text() {
+    for (before, after) in [("", "\x1b[3D\x1b[K\r\n"), ("\x1b[3D\x1b[K", "\r\n")] {
+        let output = observed_output(&[("background...", false), (before, true), (after, true)]);
+        assert!(output.is_empty(), "{output:?}");
+    }
+}
+
+#[test]
 fn accessibility_cursor_motion_does_not_repeat_output() {
-    for (start, motion) in [("\x1b[1;6H", "\x1b[B"), ("\x1b[H", "\x1b[5C")] {
+    for (start, motion) in [
+        ("\x1b[1;6H", "\x1b[B"),
+        ("\x1b[1;6H", "\x1b[K\x1b[B"),
+        ("\x1b[H", "\x1b[5C"),
+    ] {
         let output = observed_output(&[
             ("alpha\r\nbravo\r\n", true),
             (start, true),
@@ -1689,7 +1703,8 @@ fn accessibility_pane_lifetime_prunes_churn_and_moves_without_an_adapter() {
         state.seen = Some(kettle_core::grid_text::OutputCursor::default());
         state.text = text.into();
         state.serial = 7;
-        state.input_row = Some(23);
+        let term = ws.mux.panes[&pane].term.term.lock().unwrap();
+        state.input_row = Some(kettle_core::grid_text::InputRow::new(term.grid()));
         ws.accessibility_text_rows
             .borrow_mut()
             .insert(pane, vec![accesskit::NodeId(pane)]);

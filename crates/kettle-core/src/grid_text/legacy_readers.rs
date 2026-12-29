@@ -17,7 +17,6 @@ pub(crate) fn legacy_new_output(
     let now = OutputCursor {
         row: origin + history + cursor.line.0.max(0) as u64,
         column: cursor.column.0,
-        prefix: None,
     };
     let Some(seen) = seen.filter(|seen| seen.row < now.row) else {
         return (now, NewOutput::Lines(Vec::new()));
@@ -340,7 +339,6 @@ fn text_readers_match_legacy() {
             let seen = OutputCursor {
                 row: near(&mut rng),
                 column: rng.below(columns + 2),
-                prefix: None,
             };
             let input = (rng.below(3) == 0).then(|| near(&mut rng));
             assert_eq!(
@@ -369,7 +367,6 @@ fn text_reader_timings() {
         let seen = OutputCursor {
             row: cursor_row(grid) - OUTPUT_READ_ROWS,
             column: 3,
-            prefix: None,
         };
         report(
             "new_output, 200 rows (x100)",

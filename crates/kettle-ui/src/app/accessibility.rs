@@ -4698,11 +4698,11 @@ fn accessibility_output_id(pane: u64, serial: u64) -> NodeId {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct OutputAnnouncement {
     pub(crate) seen: Option<kettle_core::grid_text::OutputCursor>,
-    revision: u64,
+    history: kettle_core::grid_text::OutputHistory,
     pub(crate) text: String,
     pub(crate) serial: u64,
     /// The row a command was last entered on; output starts below it.
-    pub(crate) input_row: Option<u64>,
+    pub(crate) input_row: Option<kettle_core::grid_text::InputRow>,
     /// Text has been typed since the last Enter: rows the cursor leaves are
     /// the line being typed wrapping, so they are not read as output.
     pub(crate) typing: bool,
@@ -4715,13 +4715,11 @@ impl OutputAnnouncement {
         focused: bool,
         tr: &kettle_i18n::Translator,
     ) {
-        use kettle_core::grid_text::{input_end, new_output};
         let seen = self.seen.filter(|_| focused && !self.typing);
-        let input = self.input_row.map(|row| input_end(grid, row));
-        let (now, output) = new_output(grid, seen, input);
-        self.input_row = input.filter(|&row| row >= now.row());
-        self.seen = Some(now.unread_since(seen, grid, self.revision));
-        self.revision = grid.revision();
+        let input = self.input_row.map(|row| row.follow(grid));
+        let (now, output) = self.history.read(grid, seen, input.map(|row| row.row()));
+        self.input_row = input.filter(|row| row.row() >= now.row());
+        self.seen = Some(now);
         let spoken = output_announcement(&output, tr);
         if !spoken.is_empty() {
             self.text = spoken;
@@ -4792,7 +4790,7 @@ impl App {
                         .term
                         .lock()
                         .ok()
-                        .map(|term| kettle_core::grid_text::cursor_row(term.grid()))
+                        .map(|term| kettle_core::grid_text::InputRow::new(term.grid()))
                 });
             }
             state.typing = typing;

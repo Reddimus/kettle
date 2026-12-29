@@ -8,6 +8,7 @@
 //! wide text. This single helper skips the spacer cells while keeping the
 //! byte→column map exact. Every consumer shares it, so they can't drift apart.
 
+use std::collections::VecDeque;
 use std::ops::ControlFlow;
 
 use alacritty_terminal::grid::{Dimensions, Grid, Row};
@@ -29,55 +30,12 @@ pub(crate) fn is_spacer(flags: Flags) -> bool {
 pub struct OutputCursor {
     row: u64,
     column: usize,
-    prefix: Option<u64>,
-}
-
-// A program can erase and replace the prefix between observations. Keep no copy of it.
-fn prefix_hash(cells: &Row<Cell>, columns: usize) -> u64 {
-    use std::hash::{DefaultHasher, Hash, Hasher};
-    let mut hash = DefaultHasher::new();
-    for cell in cells.into_iter().take(columns) {
-        if !is_spacer(cell.flags) {
-            crate::inline_text::text_parts(cell.c, cell.zerowidth().unwrap_or_default())
-                .hash(&mut hash);
-        }
-    }
-    hash.finish()
 }
 
 impl OutputCursor {
     /// The document row.
     pub fn row(&self) -> u64 {
         self.row
-    }
-
-    /// Keep the first unread column until the line ends or its text is erased.
-    pub fn unread_since(self, seen: Option<Self>, grid: &TerminalGrid, revision: u64) -> Self {
-        let changed = grid.revision() != revision;
-        let line = grid.cursor.point.line;
-        if let Some(old) = seen {
-            if old.row == self.row {
-                if changed
-                    && self.column < old.column
-                    && grid.with_row(line, LineLength::line_length).0 == 0
-                {
-                    return Self { column: 0, ..self };
-                }
-                return old;
-            }
-            if old.row < self.row && changed {
-                return Self { column: 0, ..self };
-            }
-        }
-        grid.with_row(line, |cells| {
-            let column = cells.line_length().0;
-            let prefix = (column > 0).then(|| prefix_hash(cells, column));
-            Self {
-                column,
-                prefix,
-                ..self
-            }
-        })
     }
 }
 
@@ -97,17 +55,118 @@ pub fn cursor_row(grid: &Grid<Cell>) -> u64 {
     grid.history_origin() + grid.history_size() as u64 + grid.cursor.point.line.0.max(0) as u64
 }
 
-/// Follow delayed command echo across soft wraps up to the cursor or the output flood limit.
-pub fn input_end(grid: &TerminalGrid, row: u64) -> u64 {
-    let distance = cursor_row(grid).saturating_sub(row);
-    if row < grid.history_origin() || distance > OUTPUT_READ_ROWS + 1 {
-        return row;
+/// The row submitted with Enter and whether it already continued on the next row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InputRow {
+    row: u64,
+    wrapped: bool,
+}
+
+impl InputRow {
+    /// Record the wrap before any delayed echo reaches the screen.
+    pub fn new(grid: &TerminalGrid) -> Self {
+        Self {
+            row: cursor_row(grid),
+            wrapped: grid.row_end(grid.cursor.point.line).wraps,
+        }
     }
-    let line = grid.cursor.point.line;
-    let wraps = grid
-        .row_ends(line - distance as i32..line)
-        .take_while(|(_, end)| end.wraps);
-    row + wraps.count() as u64
+
+    /// The last row occupied by the command.
+    pub fn row(self) -> u64 {
+        self.row
+    }
+
+    /// Follow delayed echo across new soft wraps up to the output flood limit.
+    pub fn follow(mut self, grid: &TerminalGrid) -> Self {
+        let distance = cursor_row(grid).saturating_sub(self.row);
+        if !self.wrapped
+            && self.row >= grid.history_origin()
+            && (1..=OUTPUT_READ_ROWS + 1).contains(&distance)
+        {
+            let end = grid.cursor.point.line;
+            self.row += grid
+                .row_ends(end - distance as i32..end)
+                .take_while(|(_, end)| end.wraps)
+                .count() as u64;
+        }
+        self
+    }
+}
+
+/// Text already on screen when the reader starts following output or moves back up.
+#[derive(Clone, Debug, Default)]
+pub struct OutputHistory {
+    baseline: Option<(u64, u64)>,
+    rows: VecDeque<Vec<u64>>,
+}
+
+// A deletion can leave any prefix intact. Compare visible text without
+// retaining the contents of a background pane or a command being typed.
+fn prefixes(cells: &Row<Cell>) -> impl ExactSizeIterator<Item = u64> + '_ {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hash = DefaultHasher::new();
+    cells
+        .into_iter()
+        .take(cells.line_length().0)
+        .map(move |cell| {
+            if !is_spacer(cell.flags) {
+                crate::inline_text::text_parts(cell.c, cell.zerowidth().unwrap_or_default())
+                    .hash(&mut hash);
+            }
+            hash.finish()
+        })
+}
+
+fn unchanged_columns(cells: &Row<Cell>, old: &[u64], seen: OutputCursor, row: u64) -> usize {
+    let mut current = prefixes(cells);
+    let n = old.len().min(current.len());
+    // A prefix that grew back after a visible erase is new output.
+    if n > 0 && (row != seen.row || n <= seen.column) && current.nth(n - 1) == Some(old[n - 1]) {
+        n
+    } else {
+        0
+    }
+}
+
+impl OutputHistory {
+    /// Read only completed rows. Bind pre-existing text to its row across cursor motion.
+    pub fn read(
+        &mut self,
+        grid: &TerminalGrid,
+        seen: Option<OutputCursor>,
+        input: Option<u64>,
+    ) -> (OutputCursor, NewOutput) {
+        let row = cursor_row(grid);
+        let line = grid.cursor.point.line;
+        let key = (grid.revision(), row);
+        let reuse = self.baseline == Some(key) && input.is_none();
+        let Some(seen) = seen.filter(|old| old.row <= row && !reuse) else {
+            if !reuse {
+                self.baseline = Some(key);
+                self.rows.clear();
+                let _ = grid.visit_rows(line..line + OUTPUT_READ_ROWS as i32, |_, cells| {
+                    self.rows.push_back(prefixes(cells).collect());
+                    ControlFlow::<()>::Continue(())
+                });
+                while self.rows.back().is_some_and(Vec::is_empty) {
+                    self.rows.pop_back();
+                }
+            }
+            let column = self.rows.front().map_or(0, Vec::len);
+            return (OutputCursor { row, column }, NewOutput::Lines(Vec::new()));
+        };
+        self.baseline = None;
+        if input.is_some() {
+            self.rows.clear();
+        }
+        let (mut now, output) = read_output(grid, Some(seen), input, &self.rows);
+        self.rows
+            .drain(..self.rows.len().min((row - seen.row) as usize));
+        now.column = self.rows.front().map_or(0, |old| {
+            grid.with_row(line, |cells| unchanged_columns(cells, old, seen, row))
+        });
+        (now, output)
+    }
 }
 
 /// Read the rest of the row at `seen` and each row the cursor has left since.
@@ -117,13 +176,21 @@ pub fn new_output(
     seen: Option<OutputCursor>,
     input: Option<u64>,
 ) -> (OutputCursor, NewOutput) {
+    read_output(grid, seen, input, &VecDeque::new())
+}
+
+fn read_output(
+    grid: &TerminalGrid,
+    seen: Option<OutputCursor>,
+    input: Option<u64>,
+    prior: &VecDeque<Vec<u64>>,
+) -> (OutputCursor, NewOutput) {
     let origin = grid.history_origin();
     let history = grid.history_size() as u64;
     let cursor = grid.cursor.point;
     let now = OutputCursor {
         row: origin + history + cursor.line.0.max(0) as u64,
         column: cursor.column.0,
-        prefix: None,
     };
     let Some(seen) = seen.filter(|seen| seen.row < now.row) else {
         return (now, NewOutput::Lines(Vec::new()));
@@ -145,11 +212,9 @@ pub fn new_output(
         columns.clear();
         append_row_cells(cells, grid.columns(), &mut text, &mut |c| columns.push(c));
         let row = (origin + history).saturating_add_signed(i64::from(line.0));
-        let from = if row == seen.row
-            && seen
-                .prefix
-                .is_none_or(|hash| prefix_hash(cells, seen.column) == hash)
-        {
+        let from = if let Some(old) = prior.get((row - seen.row) as usize) {
+            unchanged_columns(cells, old, seen, row)
+        } else if row == seen.row {
             seen.column
         } else {
             0
