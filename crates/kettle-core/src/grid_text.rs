@@ -99,7 +99,7 @@ fn wraps(cells: &Row<Cell>) -> bool {
 fn previous_row(cells: &Row<Cell>) -> PreviousRow {
     PreviousRow {
         hashes: prefixes(cells).collect(),
-        boundary: 0,
+        boundary: None,
         joined: 0,
         wrapped: wraps(cells),
     }
@@ -116,8 +116,10 @@ fn unread_from(old: &PreviousRow, cells: &Row<Cell>) -> usize {
         .count();
     if matching == n {
         n
-    } else if matching >= old.boundary {
-        old.boundary
+    } else if let Some(at) = old.boundary
+        && matching >= at
+    {
+        at
     } else if matching >= old.joined {
         old.joined
     } else {
@@ -224,6 +226,17 @@ impl OutputHistory {
             saved.rows.push_front(previous_row(cells));
             ControlFlow::<()>::Continue(())
         });
+        // A downward jump can bring untouched rows from beyond the original window.
+        let below = row.max(saved.reader + OUTPUT_READ_ROWS);
+        let end = saved.bottom.min(row + limit as u64);
+        if seen.is_some() && below < end {
+            let i = (below - row) as usize;
+            saved.rows.resize_with(i, PreviousRow::default);
+            let _ = grid.visit_rows(line + i..line + (end - row) as usize, |_, cells| {
+                saved.rows.push_back(previous_row(cells));
+                ControlFlow::<()>::Continue(())
+            });
+        }
         for (at, old) in saved.distant.drain(..) {
             if seen.is_some()
                 && let Some(i) = at.checked_sub(row)
@@ -253,16 +266,7 @@ impl OutputHistory {
                         }
                     }
                     if let Some(from) = erased {
-                        if !previous.wrapped {
-                            while previous.hashes.last() == Some(&blank) {
-                                previous.hashes.pop();
-                            }
-                        }
-                        if previous.boundary == 0 || from < previous.boundary {
-                            previous.boundary = from;
-                        }
-                        previous.boundary = previous.boundary.min(previous.hashes.len());
-                        previous.joined = previous.joined.min(previous.boundary);
+                        previous.edited_from(from, blank);
                     }
                     ControlFlow::<()>::Continue(())
                 });
@@ -344,6 +348,10 @@ fn read_output(
         text.clear();
         let from = if let Some(old) = previous(row) {
             unread_from(old, cells)
+        } else if prior.is_some_and(|p| row >= p.reader + OUTPUT_READ_ROWS && row < p.bottom) {
+            // A longer jump can leave a short unread tail beyond the saved
+            // rows. Only edits in that part of the old viewport are new.
+            return ControlFlow::Continue(());
         } else if prior.is_none() && row == seen.row {
             seen.column
         } else {
@@ -1219,6 +1227,11 @@ mod tests {
             ("", "one\r\ntwo\r\n\x1b[H$  ", vec!["two".into()]),
             (
                 "",
+                "one\r\ntwo\r\n\x1b[H\x1b[6G ",
+                vec!["one".into(), "two".into()],
+            ),
+            (
+                "",
                 "one\r\ntwo\r\n\x1b[H\x1b[6G\x1b[K",
                 vec!["one".into(), "two".into()],
             ),
@@ -1231,6 +1244,89 @@ mod tests {
             parser.advance(&mut term, b"\x1b[H\x1b[2J$ ");
             let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
             assert_eq!(out, NewOutput::Lines(want));
+        }
+    }
+
+    #[test]
+    fn moving_below_the_saved_rows_keeps_just_the_old_prefix_silent() {
+        let row = OUTPUT_READ_ROWS + 1;
+        for (write, want) in [
+            ("", "ready"),
+            ("\rresult", "result ready"),
+            ("\r \rb\x1b[6G", "bravo ready"),
+            ("\x1b[2H\x1b[M\x1b[200;6H", "ready"),
+            (
+                "\x1b[?69h\x1b[1;12s\x1b[2H\x1b[M\x1b[?69l\x1b[200;6H",
+                "ready",
+            ),
+        ] {
+            let (mut term, mut parser, mut history) = output_reader(40, row as usize + 1);
+            parser.advance(&mut term, format!("\x1b[{row}Hbravo\x1b[H").as_bytes());
+            let (seen, _) = history.read(term.output_snapshot(), None, None);
+            parser.advance(&mut term, format!("\x1b[{row};6H{write}").as_bytes());
+            let (seen, _) = history.read(term.output_snapshot(), Some(seen), None);
+            parser.advance(&mut term, b" ready\r\n");
+            let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+            assert_eq!(out, NewOutput::Lines(vec![want.into()]));
+        }
+    }
+
+    #[test]
+    fn overwriting_with_spaces_before_a_refresh_allows_repeated_text() {
+        let (mut term, mut parser, mut history) = output_reader(40, 4);
+        parser.advance(&mut term, b"foo\r");
+        let (seen, _) = history.read(term.output_snapshot(), None, None);
+        parser.advance(&mut term, b"   \rfoo ready\r\n");
+        let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+        assert_eq!(out, NewOutput::Lines(vec!["foo ready".into()]));
+    }
+
+    #[test]
+    fn widening_can_leave_fewer_saved_rows_above_the_reader() {
+        let lines = "123456789012345\r\n".repeat(OUTPUT_READ_ROWS as usize / 2 + 1);
+        for (action, finish, want) in [
+            ("result\r", "\n", "result"),
+            ("\x1b[2L\x1b[104;6H", " ready\r\n", "ready"),
+        ] {
+            let (mut term, mut parser, mut history) = output_reader(10, 305);
+            parser.advance(&mut term, format!("\x1b[102Hbravo\r\n{lines}").as_bytes());
+            let (seen, _) = history.read(term.output_snapshot(), None, None);
+            term.resize(TermSize::new(20, 305));
+            parser.advance(&mut term, format!("\x1b[102H{action}").as_bytes());
+            let (seen, _) = history.read(term.output_snapshot(), Some(seen), None);
+            parser.advance(&mut term, finish.as_bytes());
+            let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+            assert_eq!(out, NewOutput::Lines(vec![want.into()]));
+        }
+    }
+
+    #[test]
+    fn widening_can_bring_lower_rows_into_the_saved_window() {
+        let (mut term, mut parser, mut history) = output_reader(10, 205);
+        let rows = "123456789012345\r\n".repeat(101) + "bravo\x1b[H";
+        parser.advance(&mut term, rows.as_bytes());
+        let (seen, _) = history.read(term.output_snapshot(), None, None);
+        term.resize(TermSize::new(20, 205));
+        parser.advance(&mut term, b"\x1b[102;6H");
+        let (seen, old) = history.read(term.output_snapshot(), Some(seen), None);
+        assert_eq!(old, NewOutput::Lines(vec![]));
+        parser.advance(&mut term, b" ready\r\n");
+        let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+        assert_eq!(out, NewOutput::Lines(vec!["ready".into()]));
+    }
+
+    #[test]
+    fn editing_a_continuation_keeps_the_joined_prefix_silent() {
+        for edit in ["\x1b[2XYY", "YY"] {
+            let out = after_distant_reflow(
+                8,
+                4,
+                "12345678abcdef\r\n",
+                &format!("\x1b[2H{edit}"),
+                20,
+                "\x1b[1;9H",
+            );
+            assert_eq!(out, NewOutput::Lines(vec!["YYcdef".into()]));
         }
     }
 

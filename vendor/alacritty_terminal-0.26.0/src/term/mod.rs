@@ -1596,12 +1596,7 @@ impl<T> Term<T> {
             .selection
             .take()
             .filter(|selection| self.selection_outside_region(selection, origin, bottom, &columns));
-        let delta = if down { lines as i32 } else { -(lines as i32) };
-        self.grid.record_scroll(
-            &(origin..bottom),
-            delta,
-            Some(columns.start.0..columns.end.0),
-        );
+        self.grid.record_scroll(&(origin..bottom), None);
         for offset in 0..height {
             let offset = if down { height - 1 - offset } else { offset };
             let line = origin + offset;
@@ -2373,8 +2368,8 @@ impl<T> Term<T> {
     /// Write `c` to the cell at the cursor position.
     #[inline(always)]
     fn write_at_cursor(&mut self, c: char) {
-        self.grid.record_print();
         let c = self.grid.cursor.charsets[self.active_charset].map(c);
+        self.grid.record_print(std::iter::once(c));
         let fg = self.grid.cursor.template.fg;
         let bg = self.grid.cursor.template.bg;
         let flags = self.grid.cursor.template.flags | Flags::DRAWN;
@@ -2791,7 +2786,7 @@ impl<T: EventListener> Term<T> {
                 template.extra.as_ref().map(Arc::clone),
             )
         };
-        let row = &mut self.grid[start.line];
+        let row = &self.grid[start.line];
         // Sample `row.occ` and the untouched tail sentinel before `IndexMut` raises `row.occ`.
         let tail_clean = start.column.0 >= row.occ
             && row.last().is_some_and(|cell| {
@@ -2800,15 +2795,18 @@ impl<T: EventListener> Term<T> {
                     .intersects(Flags::WIDE_CHAR | Flags::WIDE_CHAR_SPACER)
                     && cell.extra.is_none()
             });
-        let cells = &mut row[start.column..start.column + taken];
+        let range = start.column..start.column + taken;
         if !tail_clean
-            && cells.iter().any(|cell| {
+            && row[range.clone()].iter().any(|cell| {
                 cell.flags
                     .intersects(Flags::WIDE_CHAR | Flags::WIDE_CHAR_SPACER)
             })
         {
             return 0;
         }
+        self.grid
+            .record_print(run[..taken].iter().map(|&b| b as char));
+        let cells = &mut self.grid[start.line][range];
         match extra {
             Some(extra) => {
                 for (cell, &byte) in cells.iter_mut().zip(run) {
@@ -2839,7 +2837,6 @@ impl<T: EventListener> Term<T> {
                 }
             }
         }
-        self.grid.record_print();
         let last = Point::new(start.line, start.column + (taken - 1));
         if start.column.0 + taken < right {
             self.grid.cursor.point.column = start.column + taken;

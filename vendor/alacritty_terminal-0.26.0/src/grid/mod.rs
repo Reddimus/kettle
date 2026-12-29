@@ -387,20 +387,6 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         }
     }
 
-    // An unfinished redraw above a break must not hide completed lines below it.
-    pub(crate) fn record_print(&mut self) {
-        if !self.tracks_output() {
-            return;
-        }
-        let row = self.cursor_row();
-        if row < self.after_break
-            && let Some(output) = &mut self.output
-            && !output.redraw.contains(&row)
-        {
-            output.redraw = row..row + 1;
-        }
-    }
-
     pub(crate) fn record_wrap(&mut self, from: u64) {
         if let Some(output) = &mut self.output
             && output.redraw.contains(&from)
@@ -596,7 +582,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             return;
         }
 
-        self.record_scroll(region, positions as i32, None);
+        self.record_scroll(region, Some(positions as i32));
 
         // Which implementation we can use depends on the existence of a scrollback history.
         //
@@ -725,7 +711,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             let fixed = region.end - positions..Line(screen_lines);
             if region.end.0 < screen_lines {
                 // Only the region scrolled into history. Fixed rows now have later document indices.
-                self.record_scroll(&fixed, positions as i32, None);
+                self.record_scroll(&fixed, Some(positions as i32));
             }
             if region.end.0 < screen_lines && !self.raw.rotate_lines(fixed, positions, false) {
                 for i in (region.end.0..screen_lines).rev().map(Line::from) {
@@ -734,7 +720,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             }
         } else {
             // Rotate lines without moving anything into history.
-            self.record_scroll(region, -(positions as i32), None);
+            self.record_scroll(region, Some(-(positions as i32)));
             self.raw.unwrap_lines(region);
             if !self.raw.rotate_lines(region.clone(), positions, true) {
                 for i in (region.start.0..region.end.0 - positions as i32).map(Line::from) {
@@ -1069,6 +1055,51 @@ impl<T> Grid<T> {
     }
 }
 
+impl Grid<Cell> {
+    // Spaces over text act like an erase even if a new word replaces them
+    // before the reader refreshes. Padding over blanks isn't a redraw.
+    pub(crate) fn record_print(&mut self, text: impl Iterator<Item = char>) {
+        let Some(output) = &self.output else {
+            return;
+        };
+        let point = self.cursor.point;
+        let row = self.cursor_row();
+        let mut redraw = row < self.after_break && !output.redraw.contains(&row);
+        let end = self[point.line].occ;
+        for (i, c) in (point.column.0..).zip(text) {
+            if i >= end && !redraw {
+                break;
+            }
+            let old = &self.raw[point.line][Column(i)];
+            if old.c == c && old.zerowidth().unwrap_or_default().is_empty() {
+                continue;
+            }
+            if redraw {
+                self.output.as_mut().unwrap().redraw = row..row + 1;
+                redraw = false;
+            }
+            // A change at the start of a continuation must survive a join.
+            let continuation = i == 0
+                && old.c != ' '
+                && row > self.history_origin
+                && self.row_end(point.line - 1i32).wraps;
+            if (c == ' ' || continuation)
+                && !self
+                    .cursor
+                    .template
+                    .flags
+                    .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+            {
+                self.output
+                    .as_mut()
+                    .unwrap()
+                    .remember(row, &self.raw[point.line]);
+                self.record_edit(point.line, Column(i)..Column(i + 1), 0);
+            }
+        }
+    }
+}
+
 impl<T: PartialEq> PartialEq for Grid<T> {
     fn eq(&self, other: &Self) -> bool {
         // Compare struct fields and check result of grid comparison.
@@ -1095,9 +1126,7 @@ impl<T> IndexMut<Line> for Grid<T> {
         if self.tracks_output() {
             let row = self.document_row(index);
             let output = self.output.as_mut().unwrap();
-            if row < output.saved_start() {
-                output.remember(row, &self.raw[index]);
-            }
+            output.remember(row, &self.raw[index]);
             output.touch(row..row + 1);
         }
         &mut self.raw[index]
