@@ -55,20 +55,23 @@ pub fn cursor_row(grid: &Grid<Cell>) -> u64 {
     grid.history_origin() + grid.history_size() as u64 + grid.cursor.point.line.0.max(0) as u64
 }
 
-/// The row submitted with Enter and whether it already continued on the next row.
+/// The row submitted with Enter and the first soft wrap already on screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InputRow {
     row: u64,
-    wrapped: bool,
+    old_wrap: Option<u64>,
 }
 
 impl InputRow {
     /// Record the wrap before any delayed echo reaches the screen.
     pub fn new(grid: &TerminalGrid) -> Self {
-        Self {
-            row: cursor_row(grid),
-            wrapped: grid.row_end(grid.cursor.point.line).wraps,
-        }
+        let row = cursor_row(grid);
+        let old_wrap = grid
+            .row_ends(grid.cursor.point.line..)
+            .take(OUTPUT_READ_ROWS as usize + 1)
+            .position(|(_, end)| end.wraps)
+            .map(|offset| row + offset as u64);
+        Self { row, old_wrap }
     }
 
     /// The last row occupied by the command.
@@ -79,15 +82,14 @@ impl InputRow {
     /// Follow delayed echo across new soft wraps up to the output flood limit.
     pub fn follow(mut self, grid: &TerminalGrid) -> Self {
         let distance = cursor_row(grid).saturating_sub(self.row);
-        if !self.wrapped
-            && self.row >= grid.history_origin()
-            && (1..=OUTPUT_READ_ROWS + 1).contains(&distance)
-        {
+        if self.row >= grid.history_origin() && (1..=OUTPUT_READ_ROWS + 1).contains(&distance) {
             let end = grid.cursor.point.line;
-            self.row += grid
-                .row_ends(end - distance as i32..end)
-                .take_while(|(_, end)| end.wraps)
-                .count() as u64;
+            for (_, edge) in grid.row_ends(end - distance as i32..end) {
+                if !edge.wraps || self.old_wrap == Some(self.row) {
+                    break;
+                }
+                self.row += 1;
+            }
         }
         self
     }
@@ -96,8 +98,14 @@ impl InputRow {
 /// Text already on screen when the reader starts following output or moves back up.
 #[derive(Clone, Debug, Default)]
 pub struct OutputHistory {
-    baseline: Option<(u64, u64)>,
-    rows: VecDeque<Vec<u64>>,
+    last: Option<(u64, u64, bool)>,
+    rows: VecDeque<PreviousRow>,
+}
+
+#[derive(Clone, Debug)]
+struct PreviousRow {
+    hashes: Vec<u64>,
+    original: usize,
 }
 
 // A deletion can leave any prefix intact. Compare visible text without
@@ -117,14 +125,32 @@ fn prefixes(cells: &Row<Cell>) -> impl ExactSizeIterator<Item = u64> + '_ {
         })
 }
 
-fn unchanged_columns(cells: &Row<Cell>, old: &[u64], seen: OutputCursor, row: u64) -> usize {
-    let mut current = prefixes(cells);
-    let n = old.len().min(current.len());
-    // A prefix that grew back after a visible erase is new output.
-    if n > 0 && (row != seen.row || n <= seen.column) && current.nth(n - 1) == Some(old[n - 1]) {
-        n
-    } else {
-        0
+impl PreviousRow {
+    fn new(cells: &Row<Cell>) -> Self {
+        let hashes: Vec<_> = prefixes(cells).collect();
+        Self {
+            original: hashes.len(),
+            hashes,
+        }
+    }
+
+    fn observe(&mut self, cells: &Row<Cell>) {
+        let kept = prefixes(cells)
+            .zip(&self.hashes)
+            .take_while(|(new, old)| new == *old)
+            .count();
+        self.hashes.truncate(kept);
+    }
+
+    fn unread_from(&self, cells: &Row<Cell>) -> usize {
+        let mut current = prefixes(cells);
+        let n = self.original.min(current.len());
+        // An unchanged suffix deletion is silent. Text that grew back after an erase is new.
+        if n > 0 && n <= self.hashes.len() && current.nth(n - 1) == Some(self.hashes[n - 1]) {
+            n
+        } else {
+            0
+        }
     }
 }
 
@@ -138,33 +164,36 @@ impl OutputHistory {
     ) -> (OutputCursor, NewOutput) {
         let row = cursor_row(grid);
         let line = grid.cursor.point.line;
-        let key = (grid.revision(), row);
-        let reuse = self.baseline == Some(key) && input.is_none();
-        let Some(seen) = seen.filter(|old| old.row <= row && !reuse) else {
-            if !reuse {
-                self.baseline = Some(key);
-                self.rows.clear();
-                let _ = grid.visit_rows(line..line + OUTPUT_READ_ROWS as i32, |_, cells| {
-                    self.rows.push_back(prefixes(cells).collect());
-                    ControlFlow::<()>::Continue(())
-                });
-                while self.rows.back().is_some_and(Vec::is_empty) {
-                    self.rows.pop_back();
-                }
-            }
-            let column = self.rows.front().map_or(0, Vec::len);
-            return (OutputCursor { row, column }, NewOutput::Lines(Vec::new()));
-        };
-        self.baseline = None;
-        if input.is_some() {
-            self.rows.clear();
+        let seen = seen.filter(|old| old.row <= row);
+        let key = (grid.revision(), row, seen.is_some());
+        let now = OutputCursor { row, column: 0 };
+        if self.last == Some(key) {
+            return (now, NewOutput::Lines(Vec::new()));
         }
-        let (mut now, output) = read_output(grid, Some(seen), input, &self.rows);
-        self.rows
-            .drain(..self.rows.len().min((row - seen.row) as usize));
-        now.column = self.rows.front().map_or(0, |old| {
-            grid.with_row(line, |cells| unchanged_columns(cells, old, seen, row))
-        });
+        self.last = Some(key);
+        let output = if let Some(seen) = seen {
+            if input.is_some() {
+                self.rows.clear();
+            }
+            let (_, output) = read_output(grid, Some(seen), input, &self.rows);
+            self.rows
+                .drain(..self.rows.len().min((row - seen.row) as usize));
+            let _ = grid.visit_rows(line..line + self.rows.len() as i32, |at, cells| {
+                self.rows[(at.0 - line.0) as usize].observe(cells);
+                ControlFlow::<()>::Continue(())
+            });
+            output
+        } else {
+            self.rows.clear();
+            let _ = grid.visit_rows(line..line + OUTPUT_READ_ROWS as i32, |_, cells| {
+                self.rows.push_back(PreviousRow::new(cells));
+                ControlFlow::<()>::Continue(())
+            });
+            NewOutput::Lines(Vec::new())
+        };
+        while self.rows.back().is_some_and(|old| old.hashes.is_empty()) {
+            self.rows.pop_back();
+        }
         (now, output)
     }
 }
@@ -183,7 +212,7 @@ fn read_output(
     grid: &TerminalGrid,
     seen: Option<OutputCursor>,
     input: Option<u64>,
-    prior: &VecDeque<Vec<u64>>,
+    prior: &VecDeque<PreviousRow>,
 ) -> (OutputCursor, NewOutput) {
     let origin = grid.history_origin();
     let history = grid.history_size() as u64;
@@ -213,7 +242,7 @@ fn read_output(
         append_row_cells(cells, grid.columns(), &mut text, &mut |c| columns.push(c));
         let row = (origin + history).saturating_add_signed(i64::from(line.0));
         let from = if let Some(old) = prior.get((row - seen.row) as usize) {
-            unchanged_columns(cells, old, seen, row)
+            old.unread_from(cells)
         } else if row == seen.row {
             seen.column
         } else {

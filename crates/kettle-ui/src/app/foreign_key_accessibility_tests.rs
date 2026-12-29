@@ -156,6 +156,8 @@ fn foreign_broadcast_enter_resumes_receiver_output_announcements() {
     let mut parser: alacritty_terminal::vte::ansi::Processor = Default::default();
     {
         let mut term = fixture.ws.mux.panes[&accepted].term.term.lock().unwrap();
+        // The echo can wrap onto the next row, which already has a soft wrap.
+        parser.advance(&mut *term, b"\x1b[2;80H z\x1b[H");
         parser.advance(&mut *term, &[b'x'; 80]);
     }
     observe_foreign_output(&fixture.ws, accepted);

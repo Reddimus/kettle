@@ -1648,10 +1648,21 @@ fn accessibility_output_keeps_unfocused_text_out_after_carriage_return() {
 
 #[test]
 fn accessibility_deleting_a_suffix_does_not_announce_the_remaining_text() {
-    for (before, after) in [("", "\x1b[3D\x1b[K\r\n"), ("\x1b[3D\x1b[K", "\r\n")] {
-        let output = observed_output(&[("background...", false), (before, true), (after, true)]);
+    for (edit, leave) in [("", "\x1b[3D\x1b[K\r\n"), ("\x1b[3D\x1b[K", "\r\n"), ("\x1b[3Dxyz", "\x1b[3D\x1b[K\r\n")] {
+        let output = observed_output(&[("background...", false), (edit, true), (leave, true)]);
         assert!(output.is_empty(), "{output:?}");
     }
+}
+
+#[test]
+fn accessibility_erase_below_the_cursor_allows_repeated_output() {
+    let output = observed_output(&[
+        ("alpha\r\nbravo\r\n", true),
+        ("\x1b[H", true),
+        ("\x1b[J", true),
+        ("new\r\nbravo ready\r\n", true),
+    ]);
+    assert_eq!(output, ["alpha\nbravo", "new\nbravo ready"]);
 }
 
 #[test]
