@@ -1465,8 +1465,9 @@ class GhosttyFrame:
         self.tracked: Optional[float] = None
 
     def restore_command(self) -> str:
-        return (f"defaults delete {self.domain} {self.key}" if self.saved is None
-                else f"defaults write {self.domain} {self.key} '{plist_fragment(self.saved)}'")
+        if self.saved is None:
+            return shlex.join(["defaults", "delete", self.domain, self.key])
+        return shlex.join(["defaults", "write", self.domain, self.key, plist_fragment(self.saved)])
 
     def __enter__(self) -> "GhosttyFrame":
         self.saved = read_default(self.domain, self.key)

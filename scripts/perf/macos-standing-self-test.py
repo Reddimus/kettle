@@ -483,6 +483,10 @@ class GhosttyFrame(unittest.TestCase):
     def value(self):
         return standing.read_default(self.domain, self.KEY)
 
+    def check_restore_write(self, command, saved):
+        self.assertEqual(shlex.split(command),
+                         ["defaults", "write", self.domain, self.KEY, standing.plist_fragment(saved)])
+
     def wait_for_value(self, expected, timeout: float = 15.0):
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline and self.value() != expected:
@@ -504,7 +508,8 @@ class GhosttyFrame(unittest.TestCase):
         self.assertEqual(frame.keeper.returncode, 0)
 
     def test_an_absent_frame_stays_absent(self) -> None:
-        with self.frame():
+        with self.frame() as frame:
+            self.assertEqual(shlex.split(frame.restore_command()), ["defaults", "delete", self.domain, self.KEY])
             standing.write_default(self.domain, self.KEY, [1.0, 2.0, 3.0, 4.0])
         self.assertIsNone(self.value())
 
@@ -729,7 +734,7 @@ class GhosttyFrame(unittest.TestCase):
         standing.write_default(self.domain, self.KEY, saved)
         recovery = self.dir / "restore.txt"
         with standing.GhosttyFrame(self.domain, self.KEY, recovery=recovery):
-            self.assertIn(f"defaults write {self.domain} {self.KEY} '<array>", recovery.read_text())
+            self.check_restore_write(recovery.read_text(), saved)
         self.assertFalse(recovery.exists())
         self.assertEqual(self.value(), saved)
 
@@ -793,7 +798,7 @@ class GhosttyFrame(unittest.TestCase):
                 with mock.patch.object(standing, "group_has_live_members", side_effect=KeyboardInterrupt):
                     frame._restore()
         frame.keeper.wait(10)
-        self.assertIn(f"restore it with: defaults write {self.domain} {self.KEY}", err.getvalue())
+        self.check_restore_write(err.getvalue().partition("restore it with: ")[2], saved)
 
     def test_a_lost_keeper_leaves_the_restore_to_the_harness(self) -> None:
         saved = [3.0, 1.0, 4.0, 1.0]
@@ -879,7 +884,7 @@ class GhosttyFrame(unittest.TestCase):
             with self.frame():
                 self.dir.chmod(0o500)
                 self.addCleanup(self.dir.chmod, 0o700)
-        self.assertIn(f"restore it with: defaults write {self.domain} {self.KEY} '<array>", err.getvalue())
+        self.check_restore_write(err.getvalue().partition("restore it with: ")[2], saved)
         self.dir.chmod(0o700)
         # A delete that did not take is not reported as done.
         from unittest import mock
