@@ -52,53 +52,14 @@ const OUTPUT_READ_ROWS: u64 = 200;
 
 /// The document row the cursor is on.
 pub fn cursor_row(grid: &Grid<Cell>) -> u64 {
-    grid.history_origin() + grid.history_size() as u64 + grid.cursor.point.line.0.max(0) as u64
-}
-
-/// The row submitted with Enter and the first soft wrap already on screen.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct InputRow {
-    row: u64,
-    old_wrap: Option<u64>,
-}
-
-impl InputRow {
-    /// Record the wrap before any delayed echo reaches the screen.
-    pub fn new(grid: &TerminalGrid) -> Self {
-        let row = cursor_row(grid);
-        let old_wrap = grid
-            .row_ends(grid.cursor.point.line..)
-            .take(OUTPUT_READ_ROWS as usize + 1)
-            .position(|(_, end)| end.wraps)
-            .map(|offset| row + offset as u64);
-        Self { row, old_wrap }
-    }
-
-    /// The last row occupied by the command.
-    pub fn row(self) -> u64 {
-        self.row
-    }
-
-    /// Follow delayed echo across new soft wraps up to the output flood limit.
-    pub fn follow(mut self, grid: &TerminalGrid) -> Self {
-        let distance = cursor_row(grid).saturating_sub(self.row);
-        if self.row >= grid.history_origin() && (1..=OUTPUT_READ_ROWS + 1).contains(&distance) {
-            let end = grid.cursor.point.line;
-            for (_, edge) in grid.row_ends(end - distance as i32..end) {
-                if !edge.wraps || self.old_wrap == Some(self.row) {
-                    break;
-                }
-                self.row += 1;
-            }
-        }
-        self
-    }
+    grid.cursor_row()
 }
 
 /// Text already on screen when the reader starts following output or moves back up.
 #[derive(Clone, Debug, Default)]
 pub struct OutputHistory {
     last: Option<(u64, u64, bool)>,
+    line: usize,
     rows: VecDeque<PreviousRow>,
 }
 
@@ -164,33 +125,44 @@ impl OutputHistory {
     ) -> (OutputCursor, NewOutput) {
         let row = cursor_row(grid);
         let line = grid.cursor.point.line;
-        let seen = seen.filter(|old| old.row <= row);
         let key = (grid.revision(), row, seen.is_some());
         let now = OutputCursor { row, column: 0 };
         if self.last == Some(key) {
             return (now, NewOutput::Lines(Vec::new()));
         }
-        self.last = Some(key);
-        let output = if let Some(seen) = seen {
+        let limit = grid
+            .screen_lines()
+            .saturating_sub(line.0 as usize)
+            .min(OUTPUT_READ_ROWS as usize);
+        let (back, output) = if let Some(seen) = seen {
             if input.is_some() {
                 self.rows.clear();
             }
-            let (_, output) = read_output(grid, Some(seen), input, &self.rows);
+            // Shrinking drops rows below the cursor. Output may reuse their
+            // document numbers before the next refresh.
             self.rows
-                .drain(..self.rows.len().min((row - seen.row) as usize));
-            let _ = grid.visit_rows(line..line + self.rows.len() as i32, |at, cells| {
-                self.rows[(at.0 - line.0) as usize].observe(cells);
-                ControlFlow::<()>::Continue(())
-            });
-            output
+                .truncate(grid.screen_lines().saturating_sub(self.line).max(1));
+            let (_, output) = read_output(grid, Some(seen), input, Some(self));
+            let left = row.saturating_sub(seen.row) as usize;
+            self.rows.drain(..left.min(self.rows.len()));
+            (limit.min(seen.row.saturating_sub(row) as usize), output)
         } else {
-            self.rows.clear();
-            let _ = grid.visit_rows(line..line + OUTPUT_READ_ROWS as i32, |_, cells| {
-                self.rows.push_back(PreviousRow::new(cells));
-                ControlFlow::<()>::Continue(())
-            });
-            NewOutput::Lines(Vec::new())
+            (limit, NewOutput::Lines(Vec::new()))
         };
+        self.last = Some(key);
+        self.line = line.0 as usize;
+        // Moving up revisits completed rows. Keep the unread start of the
+        // unfinished line below them, even when it has no saved prefix.
+        self.rows.truncate(limit - back);
+        let start = line + back as i32;
+        let _ = grid.visit_rows(start..start + self.rows.len() as i32, |at, cells| {
+            self.rows[(at.0 - start.0) as usize].observe(cells);
+            ControlFlow::<()>::Continue(())
+        });
+        let _ = grid.visit_rows_rev(line..start, |_, cells| {
+            self.rows.push_front(PreviousRow::new(cells));
+            ControlFlow::<()>::Continue(())
+        });
         while self.rows.back().is_some_and(|old| old.hashes.is_empty()) {
             self.rows.pop_back();
         }
@@ -205,21 +177,20 @@ pub fn new_output(
     seen: Option<OutputCursor>,
     input: Option<u64>,
 ) -> (OutputCursor, NewOutput) {
-    read_output(grid, seen, input, &VecDeque::new())
+    read_output(grid, seen, input, None)
 }
 
 fn read_output(
     grid: &TerminalGrid,
     seen: Option<OutputCursor>,
     input: Option<u64>,
-    prior: &VecDeque<PreviousRow>,
+    prior: Option<&OutputHistory>,
 ) -> (OutputCursor, NewOutput) {
     let origin = grid.history_origin();
     let history = grid.history_size() as u64;
-    let cursor = grid.cursor.point;
     let now = OutputCursor {
-        row: origin + history + cursor.line.0.max(0) as u64,
-        column: cursor.column.0,
+        row: cursor_row(grid),
+        column: grid.cursor.point.column.0,
     };
     let Some(seen) = seen.filter(|seen| seen.row < now.row) else {
         return (now, NewOutput::Lines(Vec::new()));
@@ -237,11 +208,16 @@ fn read_output(
     let (mut text, mut columns, mut lines) = (String::new(), Vec::new(), Vec::new());
     let line_of = |row: u64| Line(((row - origin) as i64 - history as i64) as i32);
     let _ = grid.visit_rows(line_of(first)..line_of(now.row), |line, cells| {
+        let row = (origin + history).saturating_add_signed(i64::from(line.0));
+        if let Some((revision, ..)) = prior.and_then(|h| h.last)
+            && grid.cleared_unfinished(row, revision)
+        {
+            return ControlFlow::Continue(());
+        }
         text.clear();
         columns.clear();
         append_row_cells(cells, grid.columns(), &mut text, &mut |c| columns.push(c));
-        let row = (origin + history).saturating_add_signed(i64::from(line.0));
-        let from = if let Some(old) = prior.get((row - seen.row) as usize) {
+        let from = if let Some(old) = prior.and_then(|h| h.rows.get((row - seen.row) as usize)) {
             old.unread_from(cells)
         } else if row == seen.row {
             seen.column
@@ -727,6 +703,28 @@ mod tests {
         feed(&mut term, &flood);
         let (_, output) = new_output(term.grid(), Some(seen), None);
         assert_eq!(output, NewOutput::Many(300));
+    }
+
+    #[test]
+    fn output_after_a_resize_can_repeat_discarded_rows() {
+        use alacritty_terminal::event::VoidListener;
+        use alacritty_terminal::term::{Term, test::TermSize};
+        use alacritty_terminal::vte::ansi::Processor;
+
+        for refresh in [false, true] {
+            let mut term = Term::new(Default::default(), &TermSize::new(20, 4), VoidListener);
+            let mut parser: Processor = Processor::new();
+            let mut history = OutputHistory::default();
+            parser.advance(&mut term, b"\x1b[3;1Hdone\x1b[H");
+            let (mut seen, _) = history.read(term.grid(), None, None);
+            term.resize(TermSize::new(20, 2));
+            if refresh {
+                (seen, _) = history.read(term.grid(), Some(seen), None);
+            }
+            parser.advance(&mut term, b"\r\n\r\ndone again\r\n");
+            let (_, output) = history.read(term.grid(), Some(seen), None);
+            assert_eq!(output, NewOutput::Lines(vec!["done again".into()]));
+        }
     }
 
     #[test]

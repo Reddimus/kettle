@@ -44,7 +44,9 @@ date. Recheck that before upgrading a crate or dropping a patch.
   remain synchronized with the active stack entry. The grid also exposes a
   monotonic `history_origin` which advances when bounded scrollback evicts or
   explicitly purges rows; Kettle uses it to keep OSC 133 prompt anchors from
-  aliasing unrelated rows after the history buffer wraps. After a scroll, the
+  aliasing unrelated rows after the history buffer wraps. For screen readers,
+  the parser tracks new soft wraps of a submitted command and distinguishes
+  unfinished rows moved into history by a viewport clear. After a scroll, the
   terminal also removes a selection whose complete range has left retained
   history, while preserving selections that merely moved into still-retained
   scrollback. DEC private modes 47, 1047, and 1049 now preserve/clear the

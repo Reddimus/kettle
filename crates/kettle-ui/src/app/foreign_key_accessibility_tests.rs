@@ -141,7 +141,7 @@ fn foreign_announcement_state(
     let state = &outputs[&pane];
     (
         state.typing,
-        state.input_row.map(|input| input.row()),
+        state.input_row,
         state.seen,
         state.text.clone(),
         state.serial,
@@ -185,7 +185,7 @@ fn foreign_broadcast_enter_resumes_receiver_output_announcements() {
     for capture in &captures[1..] {
         assert!(capture().is_empty());
     }
-    let input_row = foreign_announcement_state(&fixture.ws, accepted).1;
+    let input_row = fixture.ws.accessibility_output.borrow()[&accepted].input_row;
     // The last echoed character wraps after Enter has already reached the pane.
     for chunk in ["y", "\r\nres", "ult ready", "\r\n"] {
         let mut term = fixture.ws.mux.panes[&accepted].term.term.lock().unwrap();
@@ -213,19 +213,37 @@ fn foreign_broadcast_enter_does_not_follow_an_old_soft_wrap() {
     let (mut fixture, _captures) = foreign_key_fixture();
     let pane = fixture.ids[0];
     let mut parser: alacritty_terminal::vte::ansi::Processor = Default::default();
-    {
-        let mut term = fixture.ws.mux.panes[&pane].term.term.lock().unwrap();
-        parser.advance(&mut *term, &[b'x'; 81]);
-        parser.advance(&mut *term, b"\x1b[Hcmd");
+    let wraps = b"\x1b[2;80H z\x1b[H";
+    let result = b"\r\nresult ready\r\n";
+    let mut redraw = b"\r\n\x1b[H".to_vec();
+    redraw.extend([b'a'; 80]);
+    redraw.extend(b"result ready\r\n");
+    let cases: [(&[u8], &[&[u8]]); 4] = [
+        (b"\x1b[Hcmd", &[result]),
+        (wraps, &[&[b'a'; 80], b"tail", result]),
+        (wraps, &[&[b'x'; 84], result]),
+        (wraps, &[&redraw]),
+    ];
+    for (home, chunks) in cases {
+        {
+            let mut term = fixture.ws.mux.panes[&pane].term.term.lock().unwrap();
+            parser.advance(&mut *term, b"\x1b[H\x1b[J");
+            parser.advance(&mut *term, &[b'x'; 81]);
+            parser.advance(&mut *term, home);
+        }
+        observe_foreign_output(&fixture.ws, pane);
+        foreign_key_delivery(&mut fixture, &Key::Named(NamedKey::Enter), Some("\r"));
+        let before = foreign_announcement_state(&fixture.ws, pane).4;
+        for chunk in chunks {
+            let mut term = fixture.ws.mux.panes[&pane].term.term.lock().unwrap();
+            parser.advance(&mut *term, chunk);
+            drop(term);
+            observe_foreign_output(&fixture.ws, pane);
+        }
+        let state = foreign_announcement_state(&fixture.ws, pane);
+        assert_eq!(state.3, "result ready");
+        assert_eq!(state.4, before + 1);
     }
-    observe_foreign_output(&fixture.ws, pane);
-    foreign_key_delivery(&mut fixture, &Key::Named(NamedKey::Enter), Some("\r"));
-    {
-        let mut term = fixture.ws.mux.panes[&pane].term.term.lock().unwrap();
-        parser.advance(&mut *term, b"\r\nresult ready\r\n");
-    }
-    observe_foreign_output(&fixture.ws, pane);
-    assert_eq!(foreign_announcement_state(&fixture.ws, pane).3, "result ready");
 }
 
 #[test]

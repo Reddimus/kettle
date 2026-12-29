@@ -4702,7 +4702,7 @@ pub(crate) struct OutputAnnouncement {
     pub(crate) text: String,
     pub(crate) serial: u64,
     /// The row a command was last entered on; output starts below it.
-    pub(crate) input_row: Option<kettle_core::grid_text::InputRow>,
+    pub(crate) input_row: Option<u64>,
     /// Text has been typed since the last Enter: rows the cursor leaves are
     /// the line being typed wrapping, so they are not read as output.
     pub(crate) typing: bool,
@@ -4716,9 +4716,11 @@ impl OutputAnnouncement {
         tr: &kettle_i18n::Translator,
     ) {
         let seen = self.seen.filter(|_| focused && !self.typing);
-        let input = self.input_row.map(|row| row.follow(grid));
-        let (now, output) = self.history.read(grid, seen, input.map(|row| row.row()));
-        self.input_row = input.filter(|row| row.row() >= now.row());
+        let input = self.input_row.map(|row| grid.marked_line_end(row));
+        let (now, output) = self.history.read(grid, seen, input);
+        if input.is_some_and(|row| row < now.row()) {
+            self.input_row = None;
+        }
         self.seen = Some(now);
         let spoken = output_announcement(&output, tr);
         if !spoken.is_empty() {
@@ -4790,7 +4792,7 @@ impl App {
                         .term
                         .lock()
                         .ok()
-                        .map(|term| kettle_core::grid_text::InputRow::new(term.grid()))
+                        .map(|mut term| term.mark_cursor_line())
                 });
             }
             state.typing = typing;

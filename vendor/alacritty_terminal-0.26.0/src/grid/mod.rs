@@ -1,6 +1,7 @@
 //! A specialized 2D grid implementation optimized for use in a terminal.
 
 use std::cmp::{max, min};
+use std::collections::VecDeque;
 use std::mem;
 use std::ops::{Bound, Deref, Index, IndexMut, Range, RangeBounds};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -193,6 +194,13 @@ pub enum Scroll {
     Bottom,
 }
 
+#[derive(Clone, Debug, Default)]
+struct MarkedLine {
+    start: u64,
+    end: u64,
+    open: bool,
+}
+
 /// Grid based terminal content storage.
 ///
 /// ```notrust
@@ -279,6 +287,13 @@ pub struct Grid<T> {
     /// Changes with every change to the cells, the size or the history.
     #[cfg_attr(feature = "serde", serde(skip))]
     revision: Revision,
+
+    #[cfg_attr(feature = "serde", serde(skip))]
+    marked_line: MarkedLine,
+    #[cfg_attr(feature = "serde", serde(skip))]
+    after_break: u64,
+    #[cfg_attr(feature = "serde", serde(skip))]
+    cleared: VecDeque<(u64, Range<u64>)>,
 }
 
 impl<T: GridCell + Default + PartialEq> Grid<T> {
@@ -298,6 +313,9 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             history_origin: 0,
             spare_rows: Vec::new(),
             revision: Revision::new(),
+            marked_line: MarkedLine::default(),
+            after_break: 0,
+            cleared: VecDeque::new(),
         }
     }
 
@@ -310,6 +328,52 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
     #[inline]
     pub fn revision(&self) -> u64 {
         self.revision.0
+    }
+
+    /// The cursor's document row, including evicted history.
+    pub fn cursor_row(&self) -> u64 {
+        self.history_origin + self.history_size() as u64 + self.cursor.point.line.0.max(0) as u64
+    }
+
+    pub(crate) fn mark_cursor_line(&mut self) -> u64 {
+        let row = self.cursor_row();
+        self.marked_line = MarkedLine {
+            start: row,
+            end: row,
+            open: true,
+        };
+        row
+    }
+
+    /// The last row reached by soft wraps since the line at `start` was marked.
+    pub fn marked_line_end(&self, start: u64) -> u64 {
+        if self.marked_line.start == start {
+            self.marked_line.end
+        } else {
+            start
+        }
+    }
+
+    pub(crate) fn record_break(&mut self, wrap: bool) {
+        let row = self.cursor_row();
+        self.after_break = row + 1;
+        let line = &mut self.marked_line;
+        if line.open && line.end == row {
+            if wrap {
+                line.end += 1;
+            } else {
+                line.open = false;
+            }
+        }
+    }
+
+    /// Whether a viewport clear since `revision` moved an unfinished row into history.
+    pub fn cleared_unfinished(&self, row: u64, revision: u64) -> bool {
+        self.cleared
+            .iter()
+            .rev()
+            .take_while(|(at, _)| *at > revision)
+            .any(|(_, rows)| rows.contains(&row))
     }
 
     /// Change [`Grid::revision`] without changing the cells, for a change
@@ -643,7 +707,16 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         let positions = last_content.map_or(0, |line| (line.0 + 1) as usize);
         let region = Line(0)..Line(self.lines as i32);
 
-        // Clear the viewport.
+        // Clearing moves even the unfinished prompt into history, without a line break.
+        let top = self.history_origin + self.history_size() as u64;
+        let unfinished = self.after_break.max(top)..top + positions as u64;
+        if !unfinished.is_empty() {
+            // Each entry accounts for at least one row of the reader's 200-row window.
+            if self.cleared.len() == 200 {
+                self.cleared.pop_front();
+            }
+            self.cleared.push_back((self.revision(), unfinished));
+        }
         self.scroll_up(&region, positions);
 
         // Reset rotated lines.

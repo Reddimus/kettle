@@ -1301,6 +1301,11 @@ impl<T> Term<T> {
         &self.grid
     }
 
+    /// Track soft wraps of the cursor line from now on, returning its document row.
+    pub fn mark_cursor_line(&mut self) -> u64 {
+        self.grid.mark_cursor_line()
+    }
+
     /// Oldest retained row of the screen hidden by the active one.
     pub fn inactive_history_origin(&self) -> u64 {
         self.inactive_grid.history_origin()
@@ -2002,6 +2007,7 @@ impl<T> Term<T> {
         }
 
         trace!("Wrapping input");
+        self.grid.record_break(true);
 
         let margins = self.horizontal_region();
         if margins.start == 0 && margins.end == self.columns() {
@@ -3542,6 +3548,7 @@ impl<T: EventListener> Handler for Term<T> {
     fn linefeed(&mut self) {
         self.stop_grapheme();
         trace!("Linefeed");
+        self.grid.record_break(false);
         let next = self.grid.cursor.point.line + 1;
         if next == self.scroll_region.end {
             if self.cursor_in_horizontal_region() {

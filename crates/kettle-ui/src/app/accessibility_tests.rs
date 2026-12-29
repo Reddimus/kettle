@@ -1682,6 +1682,33 @@ fn accessibility_cursor_motion_does_not_repeat_output() {
     }
 }
 
+#[test]
+fn accessibility_returning_to_an_unfinished_line_keeps_its_start() {
+    let output = observed_output(&[
+        ("ok\r\nres", true),
+        ("\x1b[A", true),
+        (concat!("\x1b[B", "ult ready\r\n"), true),
+    ]);
+    assert_eq!(output, ["ok", "result ready"]);
+}
+
+#[test]
+fn accessibility_clearing_the_screen_does_not_read_the_old_prompt() {
+    for (home, clear) in [
+        ("", "\x1b[H\x1b[2J$ "),
+        ("\x1b[H", "\x1b[2J$ "),
+        ("", "\x1b[H\x1b[2J\x1b[2J$ "),
+    ] {
+        let output = observed_output(&[("ok\r\n$ ", true), (home, true), (clear, true)]);
+        assert_eq!(output, ["ok"]);
+    }
+    let output = observed_output(&[
+        ("ok\r\nres", true),
+        ("ult\r\n\x1b[H\x1b[2J$ \x1b[H\x1b[2Jdone\r\n", true),
+    ]);
+    assert_eq!(output, ["ok", "result\ndone"]);
+}
+
 fn observed_output(chunks: &[(&str, bool)]) -> Vec<String> {
     use alacritty_terminal::{Term, event::VoidListener, vte::ansi::Processor};
 
@@ -1714,8 +1741,7 @@ fn accessibility_pane_lifetime_prunes_churn_and_moves_without_an_adapter() {
         state.seen = Some(kettle_core::grid_text::OutputCursor::default());
         state.text = text.into();
         state.serial = 7;
-        let term = ws.mux.panes[&pane].term.term.lock().unwrap();
-        state.input_row = Some(kettle_core::grid_text::InputRow::new(term.grid()));
+        state.input_row = Some(23);
         ws.accessibility_text_rows
             .borrow_mut()
             .insert(pane, vec![accesskit::NodeId(pane)]);
