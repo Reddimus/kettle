@@ -210,7 +210,9 @@ pub const OUTPUT_READ_ROWS: usize = 200;
 pub enum OutputChange {
     Erased(Range<u64>),
     Archived(Range<u64>),
+    Scrolled(Range<u64>, i32),
     Reflow {
+        mark: u64,
         row: u64,
         starts: Vec<u64>,
         columns: usize,
@@ -391,7 +393,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
 
     pub(crate) fn record_break(&mut self, wrap: bool) {
         let row = self.cursor_row();
-        self.after_break = row + 1;
+        self.after_break = self.after_break.max(row + 1);
         let line = &mut self.marked_line;
         // A shell can redraw a wrapped command on fewer rows before submitting it.
         if line.open && (line.end == row || (!wrap && (line.start..line.end).contains(&row))) {
@@ -497,12 +499,15 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         self.revision.bump();
         // When rotating the entire region, just reset everything.
         if region.end - region.start <= positions {
+            self.record_erase(region.clone());
             for i in (region.start.0..region.end.0).map(Line::from) {
                 self.raw[i].reset(&self.cursor.template);
             }
 
             return;
         }
+
+        self.record_scroll(region, positions as i32);
 
         // Which implementation we can use depends on the existence of a scrollback history.
         //
@@ -562,6 +567,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         self.revision.bump();
         // When rotating the entire region with fixed lines at the top, just reset everything.
         if region.end - region.start <= positions && region.start != 0 {
+            self.record_erase(region.clone());
             for i in (region.start.0..region.end.0).map(Line::from) {
                 self.raw[i].reset(&self.cursor.template);
             }
@@ -635,6 +641,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             }
         } else {
             // Rotate lines without moving anything into history.
+            self.record_scroll(region, -(positions as i32));
             self.raw.unwrap_lines(region);
             if !self.raw.rotate_lines(region.clone(), positions, true) {
                 for i in (region.start.0..region.end.0 - positions as i32).map(Line::from) {
@@ -782,6 +789,18 @@ impl<T> Grid<T> {
         self.output_changes.push_back(change);
     }
 
+    fn record_scroll(&mut self, lines: &Range<Line>, delta: i32) {
+        let top = self.history_origin + self.history_size() as u64;
+        let rows = top + lines.start.0 as u64..top + lines.end.0 as u64;
+        if rows.start < self.after_break && self.after_break <= rows.end {
+            self.after_break = self
+                .after_break
+                .saturating_add_signed(i64::from(delta))
+                .clamp(rows.start, rows.end);
+        }
+        self.record_output_change(OutputChange::Scrolled(rows, delta));
+    }
+
     pub(crate) fn record_erase(&mut self, lines: Range<Line>) {
         if lines.is_empty() {
             return;
@@ -792,15 +811,11 @@ impl<T> Grid<T> {
         if rows.start < self.after_break && self.after_break <= rows.end {
             self.after_break = rows.start;
         }
-        let line = &mut self.marked_line;
-        if line.open && rows.start < line.end && rows.end > line.start {
-            line.end = rows.start;
-        }
         // Repeated redraws in one layout must not evict the resize that
         // locates the reader. Overlapping erases invalidate the same text.
         for change in self.output_changes.iter_mut().rev() {
             match change {
-                OutputChange::Reflow { .. } => break,
+                OutputChange::Reflow { .. } | OutputChange::Scrolled(..) => break,
                 OutputChange::Erased(old) if rows.start <= old.end && rows.end >= old.start => {
                     old.start = min(old.start, rows.start);
                     old.end = max(old.end, rows.end);

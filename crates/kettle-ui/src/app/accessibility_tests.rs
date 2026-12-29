@@ -1640,6 +1640,9 @@ fn accessibility_output_keeps_unfocused_text_out_after_carriage_return() {
         ("\r\x1b[2Kres", "ult\r\n", "result"),
         ("\r", "\x1b[2Kresult\r\n", "result"),
         ("\r", "\x1b[10Xbackground result\r\n", "background result"),
+        ("\r", "\x1b[40@background result\r\n", "background result"),
+        ("\r", "\x1b[0\"q\x1b[?2Kbackground result\r\n", "background result"),
+        ("\r", "\x1b[11Pbackground result\r\n", "background result"),
         ("\r\x1b]8;;https://example.org\x07background \x1b]8;;\x07", "result\r\n", "result"),
     ] {
         let output = observed_output(&[("background ", false), (before, true), (after, true)]);
@@ -1668,6 +1671,18 @@ fn accessibility_erase_below_the_cursor_allows_repeated_output() {
             (write, true),
         ]);
         assert_eq!(output, ["alpha\nbravo", "new\nbravo ready"]);
+    }
+}
+
+#[test]
+fn accessibility_follows_rows_moved_by_insert_and_delete_line() {
+    for (edit, expected) in [
+        ("\x1b[Lbravo ready\r\n\r\n", "bravo ready"),
+        ("\x1b[M\x1b[7C ready\r\n", "ready"),
+        ("\x1b[2Mbravo ready\r\n", "bravo ready"),
+    ] {
+        let output = observed_output(&[("top\r\nbravo\r\ncharlie\r\x1b[A", false), (edit, true)]);
+        assert_eq!(output, [expected], "{edit:?}");
     }
 }
 
@@ -1720,6 +1735,8 @@ fn accessibility_clearing_the_screen_does_not_read_the_old_prompt() {
         ("ult\r\n\x1b[H\x1b[2J$ \x1b[H\x1b[2Jdone\r\n", true),
     ]);
     assert_eq!(output, ["ok", "result\ndone"]);
+    let output = observed_output(&[("one\r\ntwo\r\n\x1b[H\r\n\x1b[H\x1b[2J$ ", true)]);
+    assert_eq!(output, ["one\ntwo"]);
 }
 
 fn observed_output(chunks: &[(&str, bool)]) -> Vec<String> {

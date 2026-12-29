@@ -61,11 +61,12 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         }
 
         let before = (reflow && columns != self.columns && self.output_mark.is_some())
-            .then(|| (self.cursor_row(), self.output_rows()));
+            .then(|| (self.cursor_row(), self.output_rows(0)));
         let from_top = above_view.map_or(0, |above| self.total_lines() - above);
+        let mut clamped = 0;
         match self.columns.cmp(&columns) {
             Ordering::Less => self.grow_columns(reflow, columns, from_top.saturating_sub(1)),
-            Ordering::Greater => self.shrink_columns(reflow, columns, from_top),
+            Ordering::Greater => clamped = self.shrink_columns(reflow, columns, from_top),
             Ordering::Equal => (),
         }
 
@@ -78,7 +79,10 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         self.history_limit_on_growth = history_limit_on_growth;
 
         if let Some((cursor, (before, old))) = before {
-            let (after, new) = self.output_rows();
+            // Reflow can push the original cursor row into history. Align the
+            // logical lines there, even if the terminal cursor had to stay on screen.
+            let (after, new) = self.output_rows(clamped);
+            let mapped = self.cursor_row().saturating_sub(clamped as u64);
             let remap = |i: usize| after.get((i + new).checked_sub(old)?).copied();
             let boundary = |row| remap(before.binary_search(&row).ok()?);
             if self.marked_line.open
@@ -87,11 +91,11 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                 self.marked_line.start = start;
             }
             if self.marked_line.open && self.marked_line.end == cursor {
-                self.marked_line.end = self.cursor_row();
+                self.marked_line.end = mapped;
             } else if let Some(next) = boundary(self.marked_line.end + 1) {
                 self.marked_line.end = next.saturating_sub(1);
             }
-            self.after_break = boundary(self.after_break).unwrap_or_else(|| self.cursor_row());
+            self.after_break = boundary(self.after_break).unwrap_or(mapped);
             // Archived prompts are skipped in the final layout. Erases, by
             // contrast, apply to the rows as they were when the erase arrived.
             for change in &mut self.output_changes {
@@ -117,6 +121,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                     .collect();
                 self.output_mark = Some(row);
                 self.record_output_change(OutputChange::Reflow {
+                    mark,
                     row,
                     starts: before,
                     columns,
@@ -128,12 +133,12 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
 
     // Hard breaks stay in order relative to the cursor, including those
     // below it when a program moves back up to edit an earlier row.
-    fn output_rows(&self) -> (Vec<u64>, usize) {
-        let cursor = self.cursor_row();
-        let line = self.cursor.point.line;
+    fn output_rows(&self, clamped: usize) -> (Vec<u64>, usize) {
+        let cursor = self.cursor_row().saturating_sub(clamped as u64);
+        let line = self.cursor.point.line - clamped;
         let limit = OUTPUT_READ_ROWS as i32;
         let mut starts = Vec::new();
-        if cursor - self.history_origin <= OUTPUT_READ_ROWS as u64 {
+        if cursor.saturating_sub(self.history_origin) <= OUTPUT_READ_ROWS as u64 {
             starts.push(self.history_origin);
         }
         for (at, end) in self.row_ends(line - limit..line + limit) {
@@ -480,7 +485,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
     }
 
     /// Shrink number of columns in each row, reflowing if necessary.
-    fn shrink_columns(&mut self, reflow: bool, columns: usize, mut below: usize) {
+    fn shrink_columns(&mut self, reflow: bool, columns: usize, mut below: usize) -> usize {
         self.columns = columns;
         let (carry, _) = self.reflow_cold(columns, &mut below);
 
@@ -645,6 +650,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
 
         // Reverse iterator and use it as the new grid storage.
         let mut reversed: Vec<Row<T>> = new_raw.drain(..).rev().collect();
+        let mut clamped = 0;
         // Wrapped rows are added above the cursor, which pushes the top of the
         // screen into history. Take them from blank rows below the cursor
         // first, so narrowing a pane with room to spare keeps all of its
@@ -659,6 +665,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                 .take_while(|row| row.is_clear())
                 .count();
             let room = min(added_on_screen, blank);
+            clamped = (cursor_line + room as isize).min(0).unsigned_abs();
             if room > 0 {
                 reversed.drain(..room);
                 self.cursor.point.line = Line((cursor_line + room as isize).max(0) as i32);
@@ -703,5 +710,6 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
 
         // Clamp the saved cursor to the grid.
         self.saved_cursor.point.column = min(self.saved_cursor.point.column, Column(columns - 1));
+        clamped
     }
 }

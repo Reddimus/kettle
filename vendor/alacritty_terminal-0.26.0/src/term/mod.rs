@@ -2226,7 +2226,16 @@ impl<T> Term<T> {
                 erased = true;
             }
         }
+        if erased {
+            self.record_empty_row(line, start);
+        }
         erased
+    }
+
+    fn record_empty_row(&mut self, line: Line, start: Column) {
+        if start == 0 && self.grid[line].line_length() == 0 {
+            self.grid.record_erase(line..line + 1);
+        }
     }
 
     pub(super) fn insert_blank_cells(&mut self, count: usize) {
@@ -2266,6 +2275,7 @@ impl<T> Term<T> {
             *cell = bg.into();
         }
         self.repair_wide_cells(line);
+        self.record_empty_row(line, source);
     }
 
     pub(super) fn delete_char_cells(&mut self, count: usize) {
@@ -2305,6 +2315,7 @@ impl<T> Term<T> {
             *cell = bg.into();
         }
         self.repair_wide_cells(line);
+        self.record_empty_row(line, Column(start));
     }
 
     fn erase_cells(&mut self, line: Line, mut start: Column, mut end: Column) -> Range<Column> {
