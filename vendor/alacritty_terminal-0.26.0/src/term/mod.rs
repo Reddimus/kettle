@@ -686,7 +686,7 @@ impl GraphicsEventJournal {
 pub struct OutputSnapshot<'a> {
     pub grid: &'a Grid<Cell>,
     pub changes: Vec<OutputChange>,
-    pub changed_above: bool,
+    pub changed: Option<Range<u64>>,
 }
 
 /// Configuration options for the [`Term`].
@@ -1313,7 +1313,7 @@ impl<T> Term<T> {
     pub fn output_snapshot(&mut self) -> OutputSnapshot<'_> {
         OutputSnapshot {
             changes: self.grid.mark_output(),
-            changed_above: std::mem::take(&mut self.grid.changed_above),
+            changed: self.grid.changed.take(),
             grid: &self.grid,
         }
     }
@@ -7017,6 +7017,17 @@ mod tests {
             assert_eq!(term.grid[Line(1)][Column(0)].c, '\u{754c}');
             assert_eq!(term.grid[Line(1)][Column(2)].c, 'x');
         }
+    }
+
+    #[test]
+    fn later_wide_wraps_leave_the_cursor_on_its_original_fragment() {
+        let mut term = Term::new(Config::default(), &TermSize::new(12, 4), VoidListener);
+        let mut parser: ansi::Processor = ansi::Processor::new();
+        parser.advance(&mut term, "abcdefg\u{754c}\x1b[1;4H".as_bytes());
+        term.resize(TermSize::new(4, 4));
+        parser.advance(&mut term, b"X");
+        assert_eq!(term.grid[Line(0)][Column(3)].c, 'X');
+        assert_eq!(term.grid[Line(1)][Column(0)].c, 'e');
     }
 
     /// Narrowing the grid to one column blanks each wide glyph in place and

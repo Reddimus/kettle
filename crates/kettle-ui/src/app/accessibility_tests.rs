@@ -1658,6 +1658,10 @@ fn accessibility_repeated_edits_keep_the_first_erase() {
         ("\r\x1b[3C", "\x1b[@\x1b[P", ""),
         ("\x1b[2;1Hx\r", "\x1b[@\x1b[P", "\x1b[H"),
         ("\x1b[2;1Hx\r", "\x1b[L\x1b[M", "\x1b[H"),
+        ("\x1b[2;1H", "\x1b[L\x1b[2K\x1b[M", "\x1b[H"),
+        ("\x1b[?69h\x1b[1;10s\x1b[2;1H", "\x1b[L\x1b[2K\x1b[M", "\x1b[H"),
+        ("\x1b[2;1H", "\x1b[M\x1b[2K\x1b[L", "\x1b[H"),
+        ("\x1b[2;1H", "\x1b[L\x1b[3;1H\x1b[@\x1b[2;1H\x1b[M", "\x1b[H"),
     ] {
         let edits = edit.repeat(200);
         let output = observed_output(&[
@@ -1680,6 +1684,7 @@ fn accessibility_deleting_a_suffix_does_not_announce_the_remaining_text() {
 fn accessibility_erase_below_the_cursor_allows_repeated_output() {
     for (clear, write) in [
         ("\x1b[J", "new\r\nbravo ready\r\n"),
+        ("\x1b[2;1H     \x1b[H\x1b[2K", "new\r\nbravo ready\r\n"),
         ("", "\x1b[Jnew\r\nbravo ready\r\n"),
     ] {
         let output = observed_output(&[
@@ -1734,6 +1739,12 @@ fn accessibility_erasing_a_word_allows_the_same_word_again() {
         ]);
         assert_eq!(output, ["foo ready"], "{erase:?}");
     }
+    let output = observed_output(&[
+        ("foo bar", false),
+        ("\r   \r", true),
+        ("foo\x1b[K ready\r\n", true),
+    ]);
+    assert_eq!(output, ["foo ready"]);
     for (after, expected) in [
         ("\x1b[P\r\n", vec![]),
         ("\x1b[P\x1b[3Cready\r\n", vec!["ready"]),
@@ -1756,6 +1767,13 @@ fn accessibility_erasing_indented_text_allows_the_same_prefix_again() {
 
 #[test]
 fn accessibility_scrolling_a_partial_region_keeps_fixed_rows() {
+    for prefix in ["xx", "xxxx", "xxxxa"] {
+        let output = observed_output(&[
+            (&format!("\x1b[?69h\x1b[5;10saaaabbbbcc\x1b[2;1H{prefix}"), false),
+            ("\x1b[T\x1b[2;5HNEW\r\n", true),
+        ]);
+        assert_eq!(output, ["NEWbcc"], "{prefix}");
+    }
     let output = observed_output(&[
         ("\x1b[?69h\x1b[1;10spwd\r\n/home", true),
         ("\x1b[T\r\n", true),

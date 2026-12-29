@@ -61,6 +61,9 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             }
         }
 
+        if !reflow && columns < self.columns {
+            self.record_erase(Line(0)..Line(self.lines as i32), columns);
+        }
         let before = (reflow && columns != self.columns && self.output_mark.is_some())
             .then(|| (self.cursor_row(), self.output_rows(0, &[])));
         let from_top = above_view.map_or(0, |above| self.total_lines() - above);
@@ -183,7 +186,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                 // The reader's line was evicted. No saved column belongs
                 // to the same row number in the new layout.
                 self.output_mark = Some(self.history_origin);
-                self.record_output_change(OutputChange::Erased(0..u64::MAX, 0));
+                self.record_output_change(OutputChange::Reset);
             }
         }
     }
@@ -572,8 +575,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         let mut rows = self.raw.take_all();
         // Rows wrapped at or below the cursor push it up; count them even past
         // the top of the screen, where the cursor itself is clamped.
-        let cursor_line_before = self.cursor.point.line;
-        let mut cursor_pushed_up = 0;
+        let mut cursor_buffer_line = self.lines - self.cursor.point.line.0 as usize - 1;
         // Rows that wrapping added to the screen. Those added in history
         // move nothing on screen.
         let mut added_on_screen = 0;
@@ -582,7 +584,6 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             if let Some(buffered) = buffered.take() {
                 // Add a column for every cell added before the cursor, if it goes beyond the new
                 // width it is then later reflown.
-                let cursor_buffer_line = self.lines - self.cursor.point.line.0 as usize - 1;
                 if i == cursor_buffer_line {
                     self.cursor.point.column += buffered.len();
                 }
@@ -603,7 +604,6 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                             head[0].flags_mut().insert(Flags::WRAPLINE);
                         }
                         row.append_front(head);
-                        let cursor_buffer_line = self.lines - self.cursor.point.line.0 as usize - 1;
                         // A cursor past the spacer, or on it, moves back one.
                         if i == cursor_buffer_line && self.cursor.point.column > 0 {
                             self.cursor.point.column -= 1;
@@ -615,7 +615,6 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                 let mut wrapped = match row.shrink(columns) {
                     Some(wrapped) if reflow => wrapped,
                     _ => {
-                        let cursor_buffer_line = self.lines - self.cursor.point.line.0 as usize - 1;
                         if reflow && i == cursor_buffer_line && self.cursor.point.column > columns {
                             // If there are empty cells before the cursor, we assume it is explicit
                             // whitespace and need to wrap it like normal content.
@@ -638,7 +637,6 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                     let wide_char = mem::replace(&mut row[Column(columns - 1)], spacer);
                     wrapped.insert(0, wide_char);
                     // The inserted spacer also shifts the cursor past the margin.
-                    let cursor_buffer_line = self.lines - self.cursor.point.line.0 as usize - 1;
                     if i == cursor_buffer_line && self.cursor.point.column >= columns - 1 {
                         self.cursor.point.column += 1;
                     }
@@ -684,22 +682,11 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                     buffered = Some(wrapped);
                     break;
                 } else {
-                    // Reflow cursor if a line below it is deleted.
-                    let cursor_buffer_line = self.lines - self.cursor.point.line.0 as usize - 1;
-                    if (i == cursor_buffer_line && self.cursor.point.column < columns)
-                        || i < cursor_buffer_line
-                    {
-                        self.cursor.point.line = max(self.cursor.point.line - 1, Line(0));
-                        cursor_pushed_up += 1;
-                    }
-
-                    // Reflow the cursor if it is on this line beyond the width.
                     if i == cursor_buffer_line && self.cursor.point.column >= columns {
-                        // Since only a single new line is created, we subtract only `columns`
-                        // from the cursor instead of reflowing it completely.
                         self.cursor.point.column -= columns;
+                    } else if i <= cursor_buffer_line {
+                        cursor_buffer_line += 1;
                     }
-
                     if i < self.lines {
                         added_on_screen += 1;
                     }
@@ -727,18 +714,18 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         // content in view and moves the cursor down with it.
         if reflow {
             // The cursor's row, which may now be above the screen.
-            let cursor_line = cursor_line_before.0 as isize - cursor_pushed_up;
-            let below_cursor = (self.lines as isize - 1 - cursor_line).max(0) as usize;
+            let cursor_line = self.lines as isize - 1 - cursor_buffer_line as isize;
             let blank = reversed
                 .iter()
-                .take(below_cursor)
+                .take(cursor_buffer_line)
                 .take_while(|row| row.is_clear())
                 .count();
             let room = min(added_on_screen, blank);
             clamped = (cursor_line + room as isize).min(0).unsigned_abs();
+            self.cursor.point.line = Line((cursor_line + room as isize).max(0) as i32);
             if room > 0 {
                 reversed.drain(..room);
-                self.cursor.point.line = Line((cursor_line + room as isize).max(0) as i32);
+
                 below = below.saturating_sub(room);
             }
         }

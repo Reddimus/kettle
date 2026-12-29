@@ -1589,13 +1589,11 @@ impl Hot {
         let mut buffered: Option<Vec<Cell>> = (!carry.is_empty()).then_some(carry);
         let rows = std::mem::take(&mut self.rows);
         let n = rows.len();
-        let cursor_line_before = self.cursor.line;
-        let mut cursor_pushed_up = 0;
+        let mut cursor_buffer_line = self.lines - self.cursor.line.0 as usize - 1;
         let mut added_on_screen = 0;
         for (j, mut row) in rows.into_iter().enumerate() {
             let i = n - 1 - j;
             if let Some(buffered) = buffered.take() {
-                let cursor_buffer_line = self.lines - self.cursor.line.0 as usize - 1;
                 if i == cursor_buffer_line {
                     self.cursor.column += buffered.len();
                 }
@@ -1611,7 +1609,6 @@ impl Hot {
                             head[0].flags.insert(Flags::WRAPLINE);
                         }
                         row.append_front(head);
-                        let cursor_buffer_line = self.lines - self.cursor.line.0 as usize - 1;
                         if i == cursor_buffer_line && self.cursor.column > 0 {
                             self.cursor.column -= 1;
                         }
@@ -1620,7 +1617,6 @@ impl Hot {
                 let mut wrapped = match row.shrink(columns) {
                     Some(wrapped) => wrapped,
                     None => {
-                        let cursor_buffer_line = self.lines - self.cursor.line.0 as usize - 1;
                         if i == cursor_buffer_line && self.cursor.column > columns {
                             Vec::new()
                         } else {
@@ -1634,7 +1630,6 @@ impl Hot {
                     let wide_char =
                         std::mem::replace(&mut row[Column(columns - 1)], leading_spacer());
                     wrapped.insert(0, wide_char);
-                    let cursor_buffer_line = self.lines - self.cursor.line.0 as usize - 1;
                     if i == cursor_buffer_line && self.cursor.column >= columns - 1 {
                         self.cursor.column += 1;
                     }
@@ -1670,15 +1665,10 @@ impl Hot {
                     buffered = Some(wrapped);
                     break;
                 } else {
-                    let cursor_buffer_line = self.lines - self.cursor.line.0 as usize - 1;
-                    if (i == cursor_buffer_line && self.cursor.column < columns)
-                        || i < cursor_buffer_line
-                    {
-                        self.cursor.line = max(self.cursor.line - 1, Line(0));
-                        cursor_pushed_up += 1;
-                    }
                     if i == cursor_buffer_line && self.cursor.column >= columns {
                         self.cursor.column -= columns;
+                    } else if i <= cursor_buffer_line {
+                        cursor_buffer_line += 1;
                     }
                     if i < self.lines {
                         added_on_screen += 1;
@@ -1695,17 +1685,17 @@ impl Hot {
             }
         }
         let mut reversed: Vec<Row<Cell>> = new_raw.into_iter().rev().collect();
-        let cursor_line = cursor_line_before.0 as isize - cursor_pushed_up;
-        let below = (self.lines as isize - 1 - cursor_line).max(0) as usize;
+        let cursor_line = self.lines as isize - 1 - cursor_buffer_line as isize;
         let blank = reversed
             .iter()
-            .take(below)
+            .take(cursor_buffer_line)
             .take_while(|row| row.is_clear())
             .count();
         let room = min(added_on_screen, blank);
+        self.cursor.line = Line((cursor_line + room as isize).max(0) as i32);
         if room > 0 {
             reversed.drain(..room);
-            self.cursor.line = Line((cursor_line + room as isize).max(0) as i32);
+
             self.display_offset = self.display_offset.saturating_sub(room);
         }
         reversed.reverse();
