@@ -196,6 +196,7 @@ pub enum Scroll {
 
 #[derive(Clone, Debug, Default)]
 struct MarkedLine {
+    submitted: u64,
     start: u64,
     end: u64,
     open: bool,
@@ -204,18 +205,17 @@ struct MarkedLine {
 /// Maximum number of recent rows tracked for output announcements.
 pub const OUTPUT_READ_ROWS: usize = 200;
 
+/// Layout changes since the reader last observed the grid, in terminal order.
 #[derive(Clone, Debug)]
-struct ReflowRows {
-    revision: u64,
-    cursor: u64,
-    starts: Vec<u64>,
-}
-
-/// Whether a clear left an unfinished row in history or erased it in place.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum RowClear {
-    Archived,
-    Erased,
+pub enum OutputChange {
+    Erased(Range<u64>),
+    Archived(Range<u64>),
+    Reflow {
+        row: u64,
+        starts: Vec<u64>,
+        columns: usize,
+        ends: Vec<RowEnd>,
+    },
 }
 
 /// Grid based terminal content storage.
@@ -310,9 +310,9 @@ pub struct Grid<T> {
     #[cfg_attr(feature = "serde", serde(skip))]
     after_break: u64,
     #[cfg_attr(feature = "serde", serde(skip))]
-    cleared: VecDeque<(u64, Range<u64>, RowClear)>,
+    output_changes: VecDeque<OutputChange>,
     #[cfg_attr(feature = "serde", serde(skip))]
-    reflow: Option<(ReflowRows, ReflowRows)>,
+    output_mark: Option<u64>,
 }
 
 impl<T: GridCell + Default + PartialEq> Grid<T> {
@@ -334,8 +334,8 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             revision: Revision::new(),
             marked_line: MarkedLine::default(),
             after_break: 0,
-            cleared: VecDeque::new(),
-            reflow: None,
+            output_changes: VecDeque::new(),
+            output_mark: None,
         }
     }
 
@@ -355,22 +355,37 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         self.history_origin + self.history_size() as u64 + self.cursor.point.line.0.max(0) as u64
     }
 
+    pub(crate) fn mark_output(&mut self) -> Vec<OutputChange> {
+        self.output_mark = Some(self.cursor_row());
+        mem::take(&mut self.output_changes).into()
+    }
+
+    /// Number of rows wrapped into the cursor row within the announcement window.
+    pub fn cursor_line_wraps(&self) -> usize {
+        self.row_ends(..self.cursor.point.line)
+            .rev()
+            .take(OUTPUT_READ_ROWS)
+            .take_while(|(_, end)| end.wraps)
+            .count()
+    }
+
     pub(crate) fn mark_cursor_line(&mut self) -> u64 {
         let row = self.cursor_row();
         self.marked_line = MarkedLine {
-            start: row,
+            submitted: row,
+            start: row - self.cursor_line_wraps() as u64,
             end: row,
             open: true,
         };
         row
     }
 
-    /// The last row reached by soft wraps since the line at `start` was marked.
-    pub fn marked_line_end(&self, start: u64) -> u64 {
-        if self.marked_line.start == start {
+    /// The last row of the command submitted on the marked row, including soft wraps.
+    pub fn marked_line_end(&self, submitted: u64) -> u64 {
+        if self.marked_line.submitted == submitted {
             self.marked_line.end
         } else {
-            start
+            submitted
         }
     }
 
@@ -378,22 +393,11 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         let row = self.cursor_row();
         self.after_break = row + 1;
         let line = &mut self.marked_line;
-        if line.open && line.end == row {
-            if wrap {
-                line.end += 1;
-            } else {
-                line.open = false;
-            }
+        // A shell can redraw a wrapped command on fewer rows before submitting it.
+        if line.open && (line.end == row || (!wrap && (line.start..line.end).contains(&row))) {
+            line.end = row + u64::from(wrap);
+            line.open = wrap;
         }
-    }
-
-    /// The most recent whole-row clear since the reader's last update.
-    pub fn row_clear(&self, row: u64, revision: u64) -> Option<RowClear> {
-        self.cleared
-            .iter()
-            .rev()
-            .take_while(|(at, ..)| *at > revision)
-            .find_map(|(_, rows, kind)| rows.contains(&row).then_some(*kind))
     }
 
     /// Change [`Grid::revision`] without changing the cells, for a change
@@ -730,7 +734,9 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         // Clearing moves even the unfinished prompt into history, without a line break.
         let top = self.history_origin + self.history_size() as u64;
         let unfinished = self.after_break.max(top)..top + positions as u64;
-        self.record_clear(unfinished, RowClear::Archived);
+        if !unfinished.is_empty() {
+            self.record_output_change(OutputChange::Archived(unfinished));
+        }
         self.scroll_up(&region, positions);
 
         // Reset rotated lines.
@@ -766,20 +772,44 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
 }
 
 impl<T> Grid<T> {
-    fn record_clear(&mut self, rows: Range<u64>, kind: RowClear) {
-        if rows.is_empty() {
+    fn record_output_change(&mut self, change: OutputChange) {
+        if self.output_mark.is_none() {
             return;
         }
-        if self.cleared.len() == OUTPUT_READ_ROWS {
-            self.cleared.pop_front();
+        if self.output_changes.len() == OUTPUT_READ_ROWS {
+            self.output_changes.pop_front();
         }
-        self.cleared.push_back((self.revision.0, rows, kind));
+        self.output_changes.push_back(change);
     }
 
     pub(crate) fn record_erase(&mut self, lines: Range<Line>) {
+        if lines.is_empty() {
+            return;
+        }
         let top = self.history_origin + self.history_size() as u64;
         let row = |line: Line| top.saturating_add_signed(i64::from(line.0));
-        self.record_clear(row(lines.start)..row(lines.end), RowClear::Erased);
+        let rows = row(lines.start)..row(lines.end);
+        if rows.start < self.after_break && self.after_break <= rows.end {
+            self.after_break = rows.start;
+        }
+        let line = &mut self.marked_line;
+        if line.open && rows.start < line.end && rows.end > line.start {
+            line.end = rows.start;
+        }
+        // Repeated redraws in one layout must not evict the resize that
+        // locates the reader. Overlapping erases invalidate the same text.
+        for change in self.output_changes.iter_mut().rev() {
+            match change {
+                OutputChange::Reflow { .. } => break,
+                OutputChange::Erased(old) if rows.start <= old.end && rows.end >= old.start => {
+                    old.start = min(old.start, rows.start);
+                    old.end = max(old.end, rows.end);
+                    return;
+                }
+                _ => (),
+            }
+        }
+        self.record_output_change(OutputChange::Erased(rows));
     }
 
     /// Reset a visible region within the grid.

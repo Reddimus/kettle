@@ -121,10 +121,10 @@ fn foreign_key_delivery(
 }
 
 fn observe_foreign_output(ws: &WindowState, pane: u64) {
-    let term = ws.mux.panes[&pane].term.term.lock().unwrap();
+    let mut term = ws.mux.panes[&pane].term.term.lock().unwrap();
     let mut outputs = ws.accessibility_output.borrow_mut();
     let state = outputs.entry(pane).or_default();
-    state.update(term.grid(), ws.mux.active_focus() == Some(pane), &EN_TEXT);
+    state.update(term.output_snapshot(), ws.mux.active_focus() == Some(pane), &EN_TEXT);
 }
 
 fn foreign_announcement_state(
@@ -218,10 +218,12 @@ fn foreign_broadcast_enter_does_not_follow_an_old_soft_wrap() {
     let mut redraw = b"\r\n\x1b[H".to_vec();
     redraw.extend([b'a'; 80]);
     redraw.extend(b"result ready\r\n");
-    let cases: [(&[u8], &[&[u8]]); 4] = [
+    let cases: [(&[u8], &[&[u8]]); 6] = [
         (b"\x1b[Hcmd", &[result]),
         (wraps, &[&[b'a'; 80], b"tail", result]),
         (wraps, &[&[b'x'; 84], result]),
+        (wraps, &[&[b'x'; 84], b"\x1b[H\x1b[Jcmd\r\nresult ready\r\n"]),
+        (wraps, &[&[b'x'; 84], b"\x1b[Hcmd\x1b[K\r\nresult ready\r\n"]),
         (wraps, &[&redraw]),
     ];
     for (home, chunks) in cases {

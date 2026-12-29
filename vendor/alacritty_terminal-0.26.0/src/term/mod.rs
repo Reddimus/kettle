@@ -14,7 +14,7 @@ use log::{debug, trace};
 use unicode_width::UnicodeWidthChar;
 
 use crate::event::{Event, EventListener};
-use crate::grid::{Dimensions, Grid, GridIterator, Row, Scroll};
+use crate::grid::{Dimensions, Grid, GridIterator, OutputChange, Row, Scroll};
 use crate::index::{self, Boundary, Column, Direction, Line, Point, Side};
 use crate::selection::{Selection, SelectionRange, SelectionType};
 use crate::term::cell::{Cell, Flags, HyperlinkBudget, LineLength};
@@ -681,6 +681,13 @@ impl GraphicsEventJournal {
     }
 }
 
+/// The active grid and the layout changes since the last output read.
+#[derive(Clone)]
+pub struct OutputSnapshot<'a> {
+    pub grid: &'a Grid<Cell>,
+    pub changes: Vec<OutputChange>,
+}
+
 /// Configuration options for the [`Term`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
@@ -1299,6 +1306,14 @@ impl<T> Term<T> {
     /// Access to the raw grid data structure.
     pub fn grid(&self) -> &Grid<Cell> {
         &self.grid
+    }
+
+    /// Mark the cursor for the next read without interrupting a grapheme in progress.
+    pub fn output_snapshot(&mut self) -> OutputSnapshot<'_> {
+        OutputSnapshot {
+            changes: self.grid.mark_output(),
+            grid: &self.grid,
+        }
     }
 
     /// Track soft wraps of the cursor line from now on, returning its document row.
@@ -2020,7 +2035,7 @@ impl<T> Term<T> {
         }
 
         if self.grid.cursor.point.line + 1 >= self.scroll_region.end {
-            self.linefeed();
+            self.advance_line();
         } else {
             self.damage_cursor();
             self.grid.cursor.point.line += 1;
@@ -2311,7 +2326,7 @@ impl<T> Term<T> {
         for cell in &mut row[start..end] {
             *cell = bg.into();
         }
-        if start == 0 && end == columns {
+        if start == 0 && (end == columns || row.line_length() == 0) {
             self.grid.record_erase(line..line + 1);
         }
         start..end
@@ -2527,6 +2542,24 @@ impl<T> Term<T> {
 }
 
 impl<T: EventListener> Term<T> {
+    #[inline]
+    fn advance_line(&mut self) {
+        self.stop_grapheme();
+        trace!("Linefeed");
+        let next = self.grid.cursor.point.line + 1;
+        if next == self.scroll_region.end {
+            if self.cursor_in_horizontal_region() {
+                self.scroll_up(1);
+            }
+        } else if next < self.screen_lines() {
+            self.damage_cursor();
+            self.grid.cursor.point.line += 1;
+            self.damage_cursor();
+        }
+        // xterm's xtermIndex clears pending wrap via CursorDown on every path.
+        self.grid.cursor.input_needs_wrap = false;
+    }
+
     fn input_char(&mut self, c: char, width: usize) -> Option<Point> {
         // Handle zero-width characters.
         if width == 0 {
@@ -3548,21 +3581,8 @@ impl<T: EventListener> Handler for Term<T> {
     /// Linefeed.
     #[inline]
     fn linefeed(&mut self) {
-        self.stop_grapheme();
-        trace!("Linefeed");
         self.grid.record_break(false);
-        let next = self.grid.cursor.point.line + 1;
-        if next == self.scroll_region.end {
-            if self.cursor_in_horizontal_region() {
-                self.scroll_up(1);
-            }
-        } else if next < self.screen_lines() {
-            self.damage_cursor();
-            self.grid.cursor.point.line += 1;
-            self.damage_cursor();
-        }
-        // xterm's xtermIndex clears pending wrap via CursorDown on every path.
-        self.grid.cursor.input_needs_wrap = false;
+        self.advance_line();
     }
 
     /// Set current position as a tabstop.

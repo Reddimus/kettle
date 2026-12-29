@@ -277,7 +277,7 @@ impl App {
                 ));
             }
             let scale = ws.window.as_ref().map_or(1.0, |w| w.scale_factor() as f32);
-            if let Ok(term) = pane.term.term.lock() {
+            if let Ok(mut term) = pane.term.term.lock() {
                 use kettle_core::Dimensions as _;
                 let origin = term.grid().history_origin();
                 let history = term.grid().history_size();
@@ -293,7 +293,11 @@ impl App {
                 if alt {
                     state.seen = None;
                 } else {
-                    state.update(term.grid(), Some(pane_id) == focused, &self.ui_text);
+                    state.update(
+                        term.output_snapshot(),
+                        Some(pane_id) == focused,
+                        &self.ui_text,
+                    );
                 }
                 if Some(pane_id) == focused && !alt && !state.text.is_empty() {
                     let id = accessibility_output_id(pane_id, state.serial);
@@ -4711,13 +4715,13 @@ pub(crate) struct OutputAnnouncement {
 impl OutputAnnouncement {
     pub(super) fn update(
         &mut self,
-        grid: &kettle_core::grid_text::TerminalGrid,
+        snapshot: kettle_core::grid_text::OutputSnapshot<'_>,
         focused: bool,
         tr: &kettle_i18n::Translator,
     ) {
         let seen = self.seen.filter(|_| focused && !self.typing);
-        let input = self.input_row.map(|row| grid.marked_line_end(row));
-        let (now, output) = self.history.read(grid, seen, input);
+        let input = self.input_row.map(|row| snapshot.grid.marked_line_end(row));
+        let (now, output) = self.history.read(snapshot, seen, input);
         if input.is_some_and(|row| row < now.row()) {
             self.input_row = None;
         }

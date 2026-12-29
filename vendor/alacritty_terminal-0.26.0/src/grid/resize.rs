@@ -7,7 +7,7 @@ use crate::index::{Boundary, Column, Line};
 use crate::term::cell::{Flags, ResetDiscriminant};
 
 use crate::grid::row::Row;
-use crate::grid::{Dimensions, Grid, GridCell, OUTPUT_READ_ROWS, ReflowRows};
+use crate::grid::{Dimensions, Grid, GridCell, OUTPUT_READ_ROWS, OutputChange};
 
 impl<T: GridCell + Default + PartialEq> Grid<T> {
     /// Resize the grid's width and/or height.
@@ -32,7 +32,6 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         T: ResetDiscriminant<D>,
         D: PartialEq,
     {
-        let before = (reflow && columns != self.columns).then(|| self.output_rows());
         self.mark_changed();
         // Resize can scroll internally; only output may enforce this budget.
         let history_limit_on_growth = self.history_limit_on_growth.take();
@@ -61,6 +60,8 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             }
         }
 
+        let before = (reflow && columns != self.columns && self.output_mark.is_some())
+            .then(|| (self.cursor_row(), self.output_rows()));
         let from_top = above_view.map_or(0, |above| self.total_lines() - above);
         match self.columns.cmp(&columns) {
             Ordering::Less => self.grow_columns(reflow, columns, from_top.saturating_sub(1)),
@@ -76,79 +77,72 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         self.cursor.template = template;
         self.history_limit_on_growth = history_limit_on_growth;
 
-        if let Some(before) = before {
-            let after = self.output_rows();
-            let boundary = |row: u64| {
-                let i = before
-                    .starts
-                    .binary_search_by(|start| row.cmp(start))
-                    .ok()?;
-                after.starts.get(i).copied()
-            };
-            if self.marked_line.open && self.marked_line.end == before.cursor {
-                self.marked_line.end = after.cursor;
+        if let Some((cursor, (before, old))) = before {
+            let (after, new) = self.output_rows();
+            let remap = |i: usize| after.get((i + new).checked_sub(old)?).copied();
+            let boundary = |row| remap(before.binary_search(&row).ok()?);
+            if self.marked_line.open
+                && let Some(start) = boundary(self.marked_line.start)
+            {
+                self.marked_line.start = start;
+            }
+            if self.marked_line.open && self.marked_line.end == cursor {
+                self.marked_line.end = self.cursor_row();
             } else if let Some(next) = boundary(self.marked_line.end + 1) {
                 self.marked_line.end = next.saturating_sub(1);
             }
-            self.after_break = boundary(self.after_break).unwrap_or(after.cursor);
-            for (_, range, _) in &mut self.cleared {
-                if let (Some(start), Some(end)) = (boundary(range.start), boundary(range.end)) {
+            self.after_break = boundary(self.after_break).unwrap_or_else(|| self.cursor_row());
+            // Archived prompts are skipped in the final layout. Erases, by
+            // contrast, apply to the rows as they were when the erase arrived.
+            for change in &mut self.output_changes {
+                if let OutputChange::Archived(range) = change
+                    && let Some(start) = boundary(range.start)
+                    && let Some(end) = boundary(range.end)
+                {
                     *range = start..end;
                 }
             }
-            // A drag can reflow several times between reader updates.
-            let first = match self.reflow.take() {
-                Some((first, last))
-                    if last.revision == before.revision && last.cursor == before.cursor =>
-                {
-                    first
-                }
-                _ => before,
-            };
-            self.reflow = Some((first, after));
+            if let Some(mark) = self.output_mark
+                && let Some(i) = before
+                    .partition_point(|&start| start <= mark)
+                    .checked_sub(1)
+                && let Some(row) = remap(i)
+            {
+                let top = self.history_origin + self.history_size() as u64;
+                let line = Line((row as i64 - top as i64) as i32);
+                let ends = self
+                    .row_ends(line..)
+                    .take(OUTPUT_READ_ROWS)
+                    .map(|(_, end)| end)
+                    .collect();
+                self.output_mark = Some(row);
+                self.record_output_change(OutputChange::Reflow {
+                    row,
+                    starts: before,
+                    columns,
+                    ends,
+                });
+            }
         }
     }
 
-    // Reflow changes the number of physical rows, but the hard breaks
-    // before the cursor stay in order, even if a write follows the resize.
-    fn output_rows(&self) -> ReflowRows {
+    // Hard breaks stay in order relative to the cursor, including those
+    // below it when a program moves back up to edit an earlier row.
+    fn output_rows(&self) -> (Vec<u64>, usize) {
         let cursor = self.cursor_row();
-        let mut starts: Vec<_> = self
-            .row_ends(..self.cursor.point.line)
-            .rev()
-            .take(OUTPUT_READ_ROWS)
-            .enumerate()
-            .filter_map(|(i, (_, end))| (!end.wraps).then_some(cursor - i as u64))
-            .collect();
+        let line = self.cursor.point.line;
+        let limit = OUTPUT_READ_ROWS as i32;
+        let mut starts = Vec::new();
         if cursor - self.history_origin <= OUTPUT_READ_ROWS as u64 {
             starts.push(self.history_origin);
         }
-        ReflowRows {
-            revision: self.revision(),
-            cursor,
-            starts,
+        for (at, end) in self.row_ends(line - limit..line + limit) {
+            if !end.wraps {
+                starts.push(cursor.saturating_add_signed(i64::from(at.0 - line.0) + 1));
+            }
         }
-    }
-
-    /// New start of the logical line containing the reader's previous row.
-    pub fn reflowed_line(&self, revision: u64, row: u64) -> Option<u64> {
-        let (before, after) = self.reflow.as_ref()?;
-        if revision >= after.revision {
-            return None;
-        }
-        let i = if revision > before.revision {
-            // The reader observed an intermediate width during a drag.
-            0
-        } else if row <= before.cursor {
-            before.starts.partition_point(|&start| start > row)
-        } else {
-            return None;
-        };
-        after
-            .starts
-            .get(i)
-            .copied()
-            .filter(|&start| start >= self.history_origin)
+        let above = starts.partition_point(|&start| start <= cursor);
+        (starts, above)
     }
 
     /// Promotion (design section 5.5, step 1): before a resize, move the
@@ -303,6 +297,10 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         // Clamp saved cursor, since only primary cursor is scrolled into viewport.
         self.saved_cursor.point.line = min(self.saved_cursor.point.line, Line(target as i32 - 1));
 
+        let retained = self.lines - required_scrolling;
+        if target < retained {
+            self.record_erase(Line(target as i32)..Line(retained as i32));
+        }
         self.raw.rotate((self.lines - target) as isize);
         self.raw.shrink_visible_lines(target);
         // Drop discarded bottom rows immediately so hidden ring slots do not

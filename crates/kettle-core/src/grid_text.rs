@@ -11,12 +11,10 @@
 use std::collections::VecDeque;
 use std::ops::ControlFlow;
 
-use alacritty_terminal::grid::{Dimensions, Grid, Row, RowClear};
+use alacritty_terminal::grid::{Dimensions, Grid, OutputChange, Row, RowEnd};
 use alacritty_terminal::index::{Column, Line};
+pub use alacritty_terminal::term::OutputSnapshot;
 use alacritty_terminal::term::cell::{Cell, Flags, LineLength};
-
-/// The terminal cell grid shared by text readers and the accessibility tree.
-pub type TerminalGrid = Grid<Cell>;
 
 /// True for a cell that only pads out a wide glyph (the trailing space cell, or
 /// the leading spacer used when a wide glyph would straddle the last column).
@@ -59,7 +57,6 @@ pub fn cursor_row(grid: &Grid<Cell>) -> u64 {
 #[derive(Clone, Debug, Default)]
 pub struct OutputHistory {
     last: Option<(u64, u64, bool)>,
-    line: usize,
     width: usize,
     preceding: Vec<u64>,
     rows: VecDeque<PreviousRow>,
@@ -70,7 +67,6 @@ struct PreviousRow {
     hashes: Vec<u64>,
     original: usize,
     joined: usize,
-    wraps: bool,
 }
 
 // A deletion can leave any prefix intact. Compare visible text without
@@ -98,9 +94,6 @@ impl PreviousRow {
             original: hashes.len(),
             hashes,
             joined: 0,
-            wraps: cells[Column(cells.len() - 1)]
-                .flags
-                .contains(Flags::WRAPLINE),
         }
     }
 
@@ -130,57 +123,61 @@ impl PreviousRow {
 impl OutputHistory {
     // Reflow can join an already spoken row to the cursor row, or split
     // the old prefix over several rows. New writes can follow before we read.
-    fn reflow(&mut self, grid: &TerminalGrid, seen: &mut OutputCursor) {
-        let Some(row) = self
-            .last
-            .and_then(|(rev, ..)| grid.reflowed_line(rev, seen.row))
-        else {
-            return;
-        };
+    fn reflow(
+        &mut self,
+        seen: &mut OutputCursor,
+        row: u64,
+        starts: &[u64],
+        columns: usize,
+        ends: &[RowEnd],
+    ) {
+        let mut previous = seen.row;
         seen.row = row;
         let mut old = std::mem::take(&mut self.rows);
-        let mut line =
-            Line(((row - grid.history_origin()) as i64 - grid.history_size() as i64) as i32);
+        let mut ends = ends.iter().peekable();
         let mut column = self.preceding.len();
-        for (_, end) in grid.row_ends(line..) {
-            let width = grid.columns() - usize::from(end.leading_spacer);
+        while let Some(end) = ends.peek() {
+            let width = columns - usize::from(end.leading_spacer);
             if column < width || !end.wraps {
                 break;
             }
             column -= width;
             seen.row += 1;
-            line += 1;
+            ends.next();
         }
         let mut saved = self.preceding.split_off(self.preceding.len() - column);
         while !old.is_empty() || !saved.is_empty() {
             let mut original = saved.len();
             while let Some(part) = old.pop_front() {
+                if part.joined > 0 {
+                    column = original + part.joined;
+                }
                 if original == saved.len() {
                     saved.extend(part.hashes);
                 }
                 original += part.original;
-                if !part.wraps {
+                previous += 1;
+                if starts.binary_search(&previous).is_ok() {
                     break;
                 }
             }
             let mut hashes = saved.drain(..);
             loop {
-                if line > grid.bottommost_line() || self.rows.len() == OUTPUT_READ_ROWS as usize {
+                let Some(end) = ends.next() else {
                     return;
-                }
-                let width = grid.columns() - usize::from(grid.row_end(line).leading_spacer);
+                };
+                let width = columns - usize::from(end.leading_spacer);
                 self.rows.push_back(PreviousRow {
                     hashes: hashes.by_ref().take(width).collect(),
                     original: original.min(width),
-                    joined: column,
-                    wraps: original > width,
+                    joined: column.min(width),
                 });
-                column = 0;
-                line += 1;
-                if original <= width {
+                if !end.wraps {
+                    column = 0;
                     break;
                 }
-                original -= width;
+                column = column.saturating_sub(width);
+                original = original.saturating_sub(width);
             }
         }
     }
@@ -188,10 +185,11 @@ impl OutputHistory {
     /// Read only completed rows. Bind pre-existing text to its row across cursor motion.
     pub fn read(
         &mut self,
-        grid: &TerminalGrid,
+        snapshot: OutputSnapshot<'_>,
         seen: Option<OutputCursor>,
         input: Option<u64>,
     ) -> (OutputCursor, NewOutput) {
+        let grid = snapshot.grid;
         let row = cursor_row(grid);
         let line = grid.cursor.point.line;
         let key = (grid.revision(), row, seen.is_some());
@@ -208,21 +206,26 @@ impl OutputHistory {
                 self.rows.clear();
                 seen.row = end;
             } else {
-                // Shrinking drops rows below the cursor. Output may reuse their
-                // document numbers before the next refresh.
-                self.rows
-                    .truncate(grid.screen_lines().saturating_sub(self.line).max(1));
-                self.reflow(grid, &mut seen);
-            }
-            if let Some((revision, ..)) = self.last {
-                for (offset, old) in self.rows.iter_mut().enumerate() {
-                    if grid.row_clear(seen.row + offset as u64, revision) == Some(RowClear::Erased)
-                    {
-                        *old = PreviousRow::default();
+                for change in &snapshot.changes {
+                    match change {
+                        OutputChange::Erased(range) => {
+                            let start = range.start.saturating_sub(seen.row) as usize;
+                            let count = range.end.saturating_sub(seen.row) as usize;
+                            for old in self.rows.iter_mut().take(count).skip(start) {
+                                *old = PreviousRow::default();
+                            }
+                        }
+                        OutputChange::Reflow {
+                            row,
+                            starts,
+                            columns,
+                            ends,
+                        } => self.reflow(&mut seen, *row, starts, *columns, ends),
+                        OutputChange::Archived(_) => (),
                     }
                 }
             }
-            let (_, output) = read_output(grid, Some(seen), input, Some(self));
+            let (_, output) = read_output(grid, Some(seen), input, Some(self), &snapshot.changes);
             let left = row.saturating_sub(seen.row) as usize;
             self.rows.drain(..left.min(self.rows.len()));
             (limit.min(seen.row.saturating_sub(row) as usize), output)
@@ -231,19 +234,12 @@ impl OutputHistory {
         };
         if self.last.is_none_or(|(_, last, _)| row != last) || self.width != grid.columns() {
             self.preceding.clear();
-            let count = grid
-                .row_ends(..line)
-                .rev()
-                .take(OUTPUT_READ_ROWS as usize)
-                .take_while(|(_, end)| end.wraps)
-                .count();
-            let _ = grid.visit_rows(line - count as i32..line, |_, cells| {
+            let _ = grid.visit_rows(line - grid.cursor_line_wraps()..line, |_, cells| {
                 self.preceding.extend(prefixes(cells));
                 ControlFlow::<()>::Continue(())
             });
         }
         self.last = Some(key);
-        self.line = line.0 as usize;
         self.width = grid.columns();
         // Moving up revisits completed rows. Keep the unread start of the
         // unfinished line below them, even when it has no saved prefix.
@@ -273,14 +269,15 @@ pub fn new_output(
     seen: Option<OutputCursor>,
     input: Option<u64>,
 ) -> (OutputCursor, NewOutput) {
-    read_output(grid, seen, input, None)
+    read_output(grid, seen, input, None, &[])
 }
 
 fn read_output(
-    grid: &TerminalGrid,
+    grid: &Grid<Cell>,
     seen: Option<OutputCursor>,
     input: Option<u64>,
     prior: Option<&OutputHistory>,
+    changes: &[OutputChange],
 ) -> (OutputCursor, NewOutput) {
     let origin = grid.history_origin();
     let history = grid.history_size() as u64;
@@ -305,8 +302,9 @@ fn read_output(
     let line_of = |row: u64| Line(((row - origin) as i64 - history as i64) as i32);
     let _ = grid.visit_rows(line_of(first)..line_of(now.row), |line, cells| {
         let row = (origin + history).saturating_add_signed(i64::from(line.0));
-        if let Some((revision, ..)) = prior.and_then(|h| h.last)
-            && grid.row_clear(row, revision) == Some(RowClear::Archived)
+        if changes
+            .iter()
+            .any(|change| matches!(change, OutputChange::Archived(lines) if lines.contains(&row)))
         {
             return ControlFlow::Continue(());
         }
@@ -617,7 +615,10 @@ pub(crate) mod legacy_readers;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alacritty_terminal::event::VoidListener;
     use alacritty_terminal::index::Point;
+    use alacritty_terminal::term::{Config, Term, test::TermSize};
+    use alacritty_terminal::vte::ansi::Processor;
 
     #[test]
     fn grid_motion_preserves_columns_across_scrollback() {
@@ -640,10 +641,7 @@ mod tests {
     /// trimmed text.
     #[test]
     fn accessible_text_keeps_the_blanks_typed_before_the_cursor() {
-        use alacritty_terminal::event::VoidListener;
         use alacritty_terminal::grid::Scroll;
-        use alacritty_terminal::term::{Config, Term, test::TermSize};
-        use alacritty_terminal::vte::ansi::Processor;
         let mut term = Term::new(Config::default(), &TermSize::new(20, 4), VoidListener);
         let mut parser: Processor = Processor::new();
         let mut feed =
@@ -705,10 +703,8 @@ mod tests {
     /// gone while a program hides the cursor or the view leaves its row.
     #[test]
     fn visible_cursor_row_follows_the_view_and_dec_25() {
-        use alacritty_terminal::event::VoidListener;
         use alacritty_terminal::grid::Scroll;
-        use alacritty_terminal::term::{Config, Term, TermMode, test::TermSize};
-        use alacritty_terminal::vte::ansi::Processor;
+        use alacritty_terminal::term::TermMode;
         let mut term = Term::new(Config::default(), &TermSize::new(20, 4), VoidListener);
         let mut parser: Processor = Processor::new();
         let mut feed =
@@ -740,9 +736,6 @@ mod tests {
     /// count rather than the text of a flood.
     #[test]
     fn new_output_is_what_the_cursor_left_since_last_time() {
-        use alacritty_terminal::event::VoidListener;
-        use alacritty_terminal::term::{Config, Term, test::TermSize};
-        use alacritty_terminal::vte::ansi::Processor;
         let mut term = Term::new(Config::default(), &TermSize::new(30, 5), VoidListener);
         let mut parser: Processor = Processor::new();
         let mut feed =
@@ -801,77 +794,153 @@ mod tests {
         assert_eq!(output, NewOutput::Many(300));
     }
 
+    fn output_reader(
+        columns: usize,
+        lines: usize,
+    ) -> (Term<VoidListener>, Processor, OutputHistory) {
+        let term = Term::new(
+            Default::default(),
+            &TermSize::new(columns, lines),
+            VoidListener,
+        );
+        (term, Processor::new(), OutputHistory::default())
+    }
+
     #[test]
     fn output_after_a_resize_can_repeat_discarded_rows() {
-        use alacritty_terminal::event::VoidListener;
-        use alacritty_terminal::term::{Term, test::TermSize};
-        use alacritty_terminal::vte::ansi::Processor;
-
-        for refresh in [false, true] {
-            let mut term = Term::new(Default::default(), &TermSize::new(20, 4), VoidListener);
-            let mut parser: Processor = Processor::new();
-            let mut history = OutputHistory::default();
+        for (refresh, restore) in [(false, false), (true, false), (false, true)] {
+            let (mut term, mut parser, mut history) = output_reader(20, 4);
             parser.advance(&mut term, b"\x1b[3;1Hdone\x1b[H");
-            let (mut seen, _) = history.read(term.grid(), None, None);
+            let (mut seen, _) = history.read(term.output_snapshot(), None, None);
             term.resize(TermSize::new(20, 2));
             if refresh {
-                (seen, _) = history.read(term.grid(), Some(seen), None);
+                (seen, _) = history.read(term.output_snapshot(), Some(seen), None);
+            }
+            if restore {
+                term.resize(TermSize::new(20, 4));
             }
             parser.advance(&mut term, b"\r\n\r\ndone again\r\n");
-            let (_, output) = history.read(term.grid(), Some(seen), None);
+            let (_, output) = history.read(term.output_snapshot(), Some(seen), None);
             assert_eq!(output, NewOutput::Lines(vec!["done again".into()]));
         }
     }
 
     #[test]
     fn reflow_keeps_submitted_input_out_of_the_result() {
-        use alacritty_terminal::event::VoidListener;
-        use alacritty_terminal::term::{Term, test::TermSize};
-        use alacritty_terminal::vte::ansi::Processor;
-
-        for (before, after) in [(20, 8), (8, 20)] {
-            let mut term = Term::new(Default::default(), &TermSize::new(before, 4), VoidListener);
-            let mut parser: Processor = Processor::new();
-            let mut history = OutputHistory::default();
+        for (before, after, interrupted) in [(20, 8, false), (8, 20, false), (20, 8, true)] {
+            let (mut term, mut parser, mut history) = output_reader(before, 4);
             parser.advance(&mut term, b"echo ready");
-            let (seen, _) = history.read(term.grid(), None, None);
+            let (mut seen, _) = history.read(term.output_snapshot(), None, None);
             let input = term.mark_cursor_line();
-            parser.advance(&mut term, b"\r\nready\r\n");
-            term.resize(TermSize::new(after, 4));
-            let grid = term.grid();
-            let (_, output) = history.read(grid, Some(seen), Some(grid.marked_line_end(input)));
+            parser.advance(&mut term, b"\r\n");
+            if interrupted {
+                (seen, _) = history.read(term.output_snapshot(), Some(seen), Some(input));
+                term.resize(TermSize::new(after, 4));
+                parser.advance(&mut term, b"rea");
+                term.resize(TermSize::new(before, 4));
+                parser.advance(&mut term, b"dy\r\n");
+            } else {
+                parser.advance(&mut term, b"ready\r\n");
+                term.resize(TermSize::new(after, 4));
+            }
+            let command = (!interrupted).then(|| term.grid().marked_line_end(input));
+            let (_, output) = history.read(term.output_snapshot(), Some(seen), command);
             assert_eq!(output, NewOutput::Lines(vec!["ready".into()]));
         }
     }
 
     #[test]
-    fn reflow_keeps_the_unread_part_of_a_line() {
-        use alacritty_terminal::event::VoidListener;
-        use alacritty_terminal::term::{Term, test::TermSize};
-        use alacritty_terminal::vte::ansi::Processor;
+    fn redrawing_a_submitted_command_keeps_only_the_result() {
+        for (before, after, typed, redraw) in [
+            (8, 8, "echo ready", "\x1b[Hcmd\x1b[J"),
+            (8, 12, "123456789\r\nlonger command", "\x1b[2;1Hcmd\x1b[J"),
+            (12, 8, "123456789\r\ncmd", "\x1b[2;1H9\r\n\x1b[3;4H"),
+        ] {
+            let (mut term, mut parser, mut history) = output_reader(before, 4);
+            parser.advance(&mut term, typed.as_bytes());
+            let (seen, _) = history.read(term.output_snapshot(), None, None);
+            let input = term.mark_cursor_line();
+            term.resize(TermSize::new(after, 4));
+            parser.advance(&mut term, redraw.as_bytes());
+            parser.advance(&mut term, b"\r\nready\r\n");
+            let end = term.grid().marked_line_end(input);
+            let (_, output) = history.read(term.output_snapshot(), Some(seen), Some(end));
+            assert_eq!(output, NewOutput::Lines(vec!["ready".into()]), "{typed:?}");
+        }
+    }
 
+    #[test]
+    fn reflow_keeps_edits_on_their_own_line() {
+        let redraw = "\x1b[2K".repeat(OUTPUT_READ_ROWS as usize) + "done\r\n";
+        for (initial, edit, width, finish, expected) in [
+            ("command\r\nabc\r", "", 4, redraw.as_str(), "done"),
+            ("12345678\r\nbravo\x1b[H", "\x1b[C\x1b[K", 4, "\x1b[5H", ""),
+            (
+                "a\r\nbravo\x1b[H",
+                "\x1b[Cbcdefgh",
+                4,
+                "\x1b[5H",
+                "bcd\nefgh",
+            ),
+            ("1234567890\r\nbravo\x1b[H", "\x1b[2K", 16, "\x1b[5H", ""),
+            (
+                "1234567890\r\nbravo\r",
+                "\x1b[2Kbr",
+                4,
+                "avoend\r\n",
+                "brav\noend",
+            ),
+            (
+                "1234567890\r\nbravo\r",
+                "\x1b[2K",
+                16,
+                "bravo ready\r\n",
+                "bravo ready",
+            ),
+            ("", "ok\r\n$ \x1b[H", 16, "\x1b[2J$ ", "ok"),
+        ] {
+            for intermediate in [8, 9] {
+                let (mut term, mut parser, mut history) = output_reader(8, 5);
+                parser.advance(&mut term, initial.as_bytes());
+                let (seen, _) = history.read(term.output_snapshot(), None, None);
+                term.resize(TermSize::new(intermediate, 5));
+                parser.advance(&mut term, edit.as_bytes());
+                term.resize(TermSize::new(width, 5));
+                parser.advance(&mut term, finish.as_bytes());
+                let (_, output) = history.read(term.output_snapshot(), Some(seen), None);
+                assert_eq!(
+                    output,
+                    NewOutput::Lines(expected.lines().map(str::to_owned).collect()),
+                    "{initial:?} {intermediate} {edit:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn reflow_keeps_the_unread_part_of_a_line() {
         for (before, after, focused, tail, expected) in [
             (20, 8, false, " end\r\n", "end"),
             (8, 20, true, " end\r\n", "line end"),
             (8, 20, true, "\rtext changed\r\n", "text changed"),
+            (8, 20, false, "\x1b[4Dxxxx\r\n", "xxxx"),
         ] {
             for refresh in [false, true] {
-                let mut term =
-                    Term::new(Default::default(), &TermSize::new(before, 4), VoidListener);
-                let mut parser: Processor = Processor::new();
-                let mut history = OutputHistory::default();
-                let (start, _) = history.read(term.grid(), None, None);
+                let (mut term, mut parser, mut history) = output_reader(before, 4);
+                let (start, _) = history.read(term.output_snapshot(), None, None);
                 parser.advance(&mut term, b"readableline");
-                let (mut seen, _) = history.read(term.grid(), focused.then_some(start), None);
+                let (mut seen, _) =
+                    history.read(term.output_snapshot(), focused.then_some(start), None);
                 term.resize(TermSize::new(10, 4));
                 term.resize(TermSize::new(after, 4));
                 if refresh {
-                    let (now, output) = history.read(term.grid(), Some(seen), None);
+                    let (now, output) = history.read(term.output_snapshot(), Some(seen), None);
                     assert_eq!(output, NewOutput::Lines(vec![]));
                     seen = now;
+                    term.resize(TermSize::new(16, 4));
                 }
                 parser.advance(&mut term, tail.as_bytes());
-                let (_, output) = history.read(term.grid(), Some(seen), None);
+                let (_, output) = history.read(term.output_snapshot(), Some(seen), None);
                 assert_eq!(output, NewOutput::Lines(vec![expected.into()]));
             }
         }

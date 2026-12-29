@@ -45,9 +45,9 @@ date. Recheck that before upgrading a crate or dropping a patch.
   monotonic `history_origin` which advances when bounded scrollback evicts or
   explicitly purges rows; Kettle uses it to keep OSC 133 prompt anchors from
   aliasing unrelated rows after the history buffer wraps. For screen readers,
-  the parser tracks wraps of a submitted command, whole-row erases and
-  unfinished rows moved into history by a viewport clear. It maps recent
-  line starts across resizes. When a wide glyph moves to the next row on
+  the parser tracks wraps of a submitted command, erased or discarded
+  rows and unfinished rows moved into history by a viewport clear. It maps
+  recent line starts across resizes. When a wide glyph moves to the next row on
   resize, the cursor follows it past the padding cell. After a scroll, the
   terminal also removes a selection whose complete range has left retained
   history, while preserving selections that merely moved into still-retained

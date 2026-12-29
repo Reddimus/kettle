@@ -1639,6 +1639,7 @@ fn accessibility_output_keeps_unfocused_text_out_after_carriage_return() {
         ("\r\x1b[42m\x1b[2K", "background result\r\n", "background result"),
         ("\r\x1b[2Kres", "ult\r\n", "result"),
         ("\r", "\x1b[2Kresult\r\n", "result"),
+        ("\r", "\x1b[10Xbackground result\r\n", "background result"),
         ("\r\x1b]8;;https://example.org\x07background \x1b]8;;\x07", "result\r\n", "result"),
     ] {
         let output = observed_output(&[("background ", false), (before, true), (after, true)]);
@@ -1708,6 +1709,13 @@ fn accessibility_clearing_the_screen_does_not_read_the_old_prompt() {
         assert_eq!(output, ["ok"]);
     }
     let output = observed_output(&[
+        ("ok\r\n", true),
+        ("\x1b[H\x1b[J", true),
+        ("$ ", true),
+        ("\x1b[H\x1b[2J$ ", true),
+    ]);
+    assert_eq!(output, ["ok"]);
+    let output = observed_output(&[
         ("ok\r\nres", true),
         ("ult\r\n\x1b[H\x1b[2J$ \x1b[H\x1b[2Jdone\r\n", true),
     ]);
@@ -1722,11 +1730,11 @@ fn observed_output(chunks: &[(&str, bool)]) -> Vec<String> {
     let mut parser: Processor = Default::default();
     let mut state = super::OutputAnnouncement::default();
     let mut spoken = Vec::new();
-    state.update(term.grid(), true, &EN_TEXT);
+    state.update(term.output_snapshot(), true, &EN_TEXT);
     for &(text, focused) in chunks {
         parser.advance(&mut term, text.as_bytes());
         let serial = state.serial;
-        state.update(term.grid(), focused, &EN_TEXT);
+        state.update(term.output_snapshot(), focused, &EN_TEXT);
         if state.serial != serial {
             spoken.push(state.text.clone());
         }
