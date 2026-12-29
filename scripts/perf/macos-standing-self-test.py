@@ -472,7 +472,7 @@ class GhosttyFrame(unittest.TestCase):
 
     def setUp(self) -> None:
         import tempfile
-        tmp = tempfile.TemporaryDirectory()
+        tmp = tempfile.TemporaryDirectory(prefix="ghostty frame ")
         self.addCleanup(tmp.cleanup)
         self.dir = Path(tmp.name)
         self.domain = str(self.dir / "frame.plist")
@@ -637,13 +637,17 @@ class GhosttyFrame(unittest.TestCase):
 
         saved = [3.0, 3.0, 8.0, 8.0]
         standing.write_default(self.domain, self.KEY, saved)
-        closing = self.dir / "closing.sh"
-        closing.write_text(f"sleep 1.5\ndefaults write {shlex.quote(self.domain)} {self.KEY} "
-                           f"{shlex.quote(standing.plist_fragment([1.0, 2.0, 1000.0, 700.0]))}\n")
         probe = self.dir / "probe.sh"
         probe.write_text("#!/bin/sh\n"
-                         f"trap '/bin/sh {shlex.quote(str(closing))}; exit 0' TERM\n"
-                         ': > "$1.ready"\nwhile :; do sleep 0.05; done\n')
+                         "close() {\n"
+                         "    sleep 1.5\n"
+                         f"    exec defaults write {shlex.quote(self.domain)} {self.KEY} "
+                         f"{shlex.quote(standing.plist_fragment([1.0, 2.0, 1000.0, 700.0]))}\n"
+                         "}\ntrap close TERM\n"
+                         ': > "$1.ready"\n'
+                         "remaining=200\n"
+                         'while [ "$remaining" -gt 0 ]; do sleep 0.05; remaining=$((remaining - 1)); done\n'
+                         "exit 1\n")
         probe.chmod(0o755)
         recovery = self.dir / "restore.txt"
         runner = standing.Runner({"launch": probe, "stamp": probe}, self.dir, {"kettle": "/bin/true"})
@@ -658,7 +662,7 @@ class GhosttyFrame(unittest.TestCase):
                 self.assertTrue(ready.exists(), "the stand-in probe never set its trap")
                 with mock.patch.object(process, "wait", side_effect=KeyboardInterrupt):
                     runner.stop_current()
-        process.wait(10)
+        self.assertEqual(process.wait(10), 0)
         self.assertEqual(self.value(), saved)
         self.assertFalse(recovery.exists())
 
