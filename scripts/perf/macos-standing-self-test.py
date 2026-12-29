@@ -472,7 +472,7 @@ class GhosttyFrame(unittest.TestCase):
 
     def setUp(self) -> None:
         import tempfile
-        tmp = tempfile.TemporaryDirectory(prefix="ghostty frame ")
+        tmp = tempfile.TemporaryDirectory(prefix="restore it with: ")
         self.addCleanup(tmp.cleanup)
         self.dir = Path(tmp.name)
         self.domain = str(self.dir / "frame.plist")
@@ -486,6 +486,10 @@ class GhosttyFrame(unittest.TestCase):
     def check_restore_write(self, command, saved):
         self.assertEqual(shlex.split(command),
                          ["defaults", "write", self.domain, self.KEY, standing.plist_fragment(saved)])
+
+    def check_restore_report(self, message, saved):
+        detail = message.partition(f"could not restore {self.domain} {self.KEY} ")[2]
+        self.check_restore_write(detail.partition("restore it with: ")[2], saved)
 
     def wait_for_value(self, expected, timeout: float = 15.0):
         deadline = time.monotonic() + timeout
@@ -798,7 +802,7 @@ class GhosttyFrame(unittest.TestCase):
                 with mock.patch.object(standing, "group_has_live_members", side_effect=KeyboardInterrupt):
                     frame._restore()
         frame.keeper.wait(10)
-        self.check_restore_write(err.getvalue().partition("restore it with: ")[2], saved)
+        self.check_restore_report(err.getvalue(), saved)
 
     def test_a_lost_keeper_leaves_the_restore_to_the_harness(self) -> None:
         saved = [3.0, 1.0, 4.0, 1.0]
@@ -870,7 +874,7 @@ class GhosttyFrame(unittest.TestCase):
             with mock.patch.object(standing.subprocess, "run", ps_fails), contextlib.redirect_stderr(err):
                 frame._restore()
             self.assertIsNone(self.value(), failure)
-            self.assertIn("restore it with: defaults write", err.getvalue(), failure)
+            self.check_restore_report(err.getvalue(), saved)
             keeper.wait(10)
 
     def test_a_restore_that_cannot_write_says_how_to_finish_it(self) -> None:
@@ -884,7 +888,7 @@ class GhosttyFrame(unittest.TestCase):
             with self.frame():
                 self.dir.chmod(0o500)
                 self.addCleanup(self.dir.chmod, 0o700)
-        self.check_restore_write(err.getvalue().partition("restore it with: ")[2], saved)
+        self.check_restore_report(err.getvalue(), saved)
         self.dir.chmod(0o700)
         # A delete that did not take is not reported as done.
         from unittest import mock
