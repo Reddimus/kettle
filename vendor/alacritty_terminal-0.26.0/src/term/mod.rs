@@ -1389,7 +1389,6 @@ impl<T> Term<T> {
 
         // Reset scrolling region.
         self.scroll_region = Line(0)..Line(self.screen_lines() as i32);
-        self.relocate_partial_wraps(self.last_column());
         self.horizontal_margins = Column(0)..Column(self.columns());
 
         // Resize damage information.
@@ -2311,6 +2310,9 @@ impl<T> Term<T> {
         self.damage.damage_line(line.0 as usize, start.0, end.0 - 1);
         for cell in &mut row[start..end] {
             *cell = bg.into();
+        }
+        if start == 0 && end == columns {
+            self.grid.record_erase(line..line + 1);
         }
         start..end
     }
@@ -6935,6 +6937,19 @@ mod tests {
         assert_eq!(cell.zerowidth(), Some(&['\u{fe0f}'][..]));
         assert!(!cell.flags.contains(Flags::WIDE_CHAR));
         assert!(term.grid.cursor.input_needs_wrap);
+    }
+
+    #[test]
+    fn reflow_keeps_the_next_write_after_a_wide_glyph_at_the_margin() {
+        for cols in [5, 12] {
+            let mut term = Term::new(Config::default(), &TermSize::new(cols, 4), VoidListener);
+            let mut parser: ansi::Processor = ansi::Processor::new();
+            parser.advance(&mut term, "abc\u{754c}".as_bytes());
+            term.resize(TermSize::new(4, 4));
+            parser.advance(&mut term, b"x");
+            assert_eq!(term.grid[Line(1)][Column(0)].c, '\u{754c}');
+            assert_eq!(term.grid[Line(1)][Column(2)].c, 'x');
+        }
     }
 
     /// Narrowing the grid to one column blanks each wide glyph in place and

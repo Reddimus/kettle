@@ -1656,13 +1656,18 @@ fn accessibility_deleting_a_suffix_does_not_announce_the_remaining_text() {
 
 #[test]
 fn accessibility_erase_below_the_cursor_allows_repeated_output() {
-    let output = observed_output(&[
-        ("alpha\r\nbravo\r\n", true),
-        ("\x1b[H", true),
-        ("\x1b[J", true),
-        ("new\r\nbravo ready\r\n", true),
-    ]);
-    assert_eq!(output, ["alpha\nbravo", "new\nbravo ready"]);
+    for (clear, write) in [
+        ("\x1b[J", "new\r\nbravo ready\r\n"),
+        ("", "\x1b[Jnew\r\nbravo ready\r\n"),
+    ] {
+        let output = observed_output(&[
+            ("alpha\r\nbravo\r\n", true),
+            ("\x1b[H", true),
+            (clear, true),
+            (write, true),
+        ]);
+        assert_eq!(output, ["alpha\nbravo", "new\nbravo ready"]);
+    }
 }
 
 #[test]

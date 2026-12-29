@@ -11,7 +11,7 @@
 use std::collections::VecDeque;
 use std::ops::ControlFlow;
 
-use alacritty_terminal::grid::{Dimensions, Grid, Row};
+use alacritty_terminal::grid::{Dimensions, Grid, Row, RowClear};
 use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::term::cell::{Cell, Flags, LineLength};
 
@@ -48,7 +48,7 @@ pub enum NewOutput {
 }
 
 /// Rows past which new output is counted rather than read.
-const OUTPUT_READ_ROWS: u64 = 200;
+const OUTPUT_READ_ROWS: u64 = alacritty_terminal::grid::OUTPUT_READ_ROWS as u64;
 
 /// The document row the cursor is on.
 pub fn cursor_row(grid: &Grid<Cell>) -> u64 {
@@ -60,30 +60,35 @@ pub fn cursor_row(grid: &Grid<Cell>) -> u64 {
 pub struct OutputHistory {
     last: Option<(u64, u64, bool)>,
     line: usize,
+    width: usize,
+    preceding: Vec<u64>,
     rows: VecDeque<PreviousRow>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 struct PreviousRow {
     hashes: Vec<u64>,
     original: usize,
+    joined: usize,
+    wraps: bool,
 }
 
 // A deletion can leave any prefix intact. Compare visible text without
 // retaining the contents of a background pane or a command being typed.
 fn prefixes(cells: &Row<Cell>) -> impl ExactSizeIterator<Item = u64> + '_ {
     use std::hash::{DefaultHasher, Hash, Hasher};
-    let mut hash = DefaultHasher::new();
-    cells
-        .into_iter()
-        .take(cells.line_length().0)
-        .map(move |cell| {
-            if !is_spacer(cell.flags) {
-                crate::inline_text::text_parts(cell.c, cell.zerowidth().unwrap_or_default())
-                    .hash(&mut hash);
-            }
-            hash.finish()
-        })
+    let padding = cells[Column(cells.len() - 1)]
+        .flags
+        .contains(Flags::LEADING_WIDE_CHAR_SPACER);
+    let length = cells.line_length().0.saturating_sub(usize::from(padding));
+    cells.into_iter().take(length).map(|cell| {
+        let mut hash = DefaultHasher::new();
+        if !is_spacer(cell.flags) {
+            crate::inline_text::text_parts(cell.c, cell.zerowidth().unwrap_or_default())
+                .hash(&mut hash);
+        }
+        hash.finish()
+    })
 }
 
 impl PreviousRow {
@@ -92,23 +97,30 @@ impl PreviousRow {
         Self {
             original: hashes.len(),
             hashes,
+            joined: 0,
+            wraps: cells[Column(cells.len() - 1)]
+                .flags
+                .contains(Flags::WRAPLINE),
         }
     }
 
-    fn observe(&mut self, cells: &Row<Cell>) {
-        let kept = prefixes(cells)
+    fn matching_prefix(&self, cells: &Row<Cell>) -> (usize, usize) {
+        let current = prefixes(cells);
+        let n = self.original.min(current.len());
+        let matching = current
             .zip(&self.hashes)
             .take_while(|(new, old)| new == *old)
             .count();
-        self.hashes.truncate(kept);
+        (matching, n)
     }
 
     fn unread_from(&self, cells: &Row<Cell>) -> usize {
-        let mut current = prefixes(cells);
-        let n = self.original.min(current.len());
+        let (matching, n) = self.matching_prefix(cells);
         // An unchanged suffix deletion is silent. Text that grew back after an erase is new.
-        if n > 0 && n <= self.hashes.len() && current.nth(n - 1) == Some(self.hashes[n - 1]) {
+        if matching >= n {
             n
+        } else if matching >= self.joined {
+            self.joined
         } else {
             0
         }
@@ -116,6 +128,63 @@ impl PreviousRow {
 }
 
 impl OutputHistory {
+    // Reflow can join an already spoken row to the cursor row, or split
+    // the old prefix over several rows. New writes can follow before we read.
+    fn reflow(&mut self, grid: &TerminalGrid, seen: &mut OutputCursor) {
+        let Some(row) = self
+            .last
+            .and_then(|(rev, ..)| grid.reflowed_line(rev, seen.row))
+        else {
+            return;
+        };
+        seen.row = row;
+        let mut old = std::mem::take(&mut self.rows);
+        let mut line =
+            Line(((row - grid.history_origin()) as i64 - grid.history_size() as i64) as i32);
+        let mut column = self.preceding.len();
+        for (_, end) in grid.row_ends(line..) {
+            let width = grid.columns() - usize::from(end.leading_spacer);
+            if column < width || !end.wraps {
+                break;
+            }
+            column -= width;
+            seen.row += 1;
+            line += 1;
+        }
+        let mut saved = self.preceding.split_off(self.preceding.len() - column);
+        while !old.is_empty() || !saved.is_empty() {
+            let mut original = saved.len();
+            while let Some(part) = old.pop_front() {
+                if original == saved.len() {
+                    saved.extend(part.hashes);
+                }
+                original += part.original;
+                if !part.wraps {
+                    break;
+                }
+            }
+            let mut hashes = saved.drain(..);
+            loop {
+                if line > grid.bottommost_line() || self.rows.len() == OUTPUT_READ_ROWS as usize {
+                    return;
+                }
+                let width = grid.columns() - usize::from(grid.row_end(line).leading_spacer);
+                self.rows.push_back(PreviousRow {
+                    hashes: hashes.by_ref().take(width).collect(),
+                    original: original.min(width),
+                    joined: column,
+                    wraps: original > width,
+                });
+                column = 0;
+                line += 1;
+                if original <= width {
+                    break;
+                }
+                original -= width;
+            }
+        }
+    }
+
     /// Read only completed rows. Bind pre-existing text to its row across cursor motion.
     pub fn read(
         &mut self,
@@ -134,14 +203,25 @@ impl OutputHistory {
             .screen_lines()
             .saturating_sub(line.0 as usize)
             .min(OUTPUT_READ_ROWS as usize);
-        let (back, output) = if let Some(seen) = seen {
-            if input.is_some() {
+        let (back, output) = if let Some(mut seen) = seen {
+            if let Some(end) = input {
                 self.rows.clear();
+                seen.row = end;
+            } else {
+                // Shrinking drops rows below the cursor. Output may reuse their
+                // document numbers before the next refresh.
+                self.rows
+                    .truncate(grid.screen_lines().saturating_sub(self.line).max(1));
+                self.reflow(grid, &mut seen);
             }
-            // Shrinking drops rows below the cursor. Output may reuse their
-            // document numbers before the next refresh.
-            self.rows
-                .truncate(grid.screen_lines().saturating_sub(self.line).max(1));
+            if let Some((revision, ..)) = self.last {
+                for (offset, old) in self.rows.iter_mut().enumerate() {
+                    if grid.row_clear(seen.row + offset as u64, revision) == Some(RowClear::Erased)
+                    {
+                        *old = PreviousRow::default();
+                    }
+                }
+            }
             let (_, output) = read_output(grid, Some(seen), input, Some(self));
             let left = row.saturating_sub(seen.row) as usize;
             self.rows.drain(..left.min(self.rows.len()));
@@ -149,14 +229,30 @@ impl OutputHistory {
         } else {
             (limit, NewOutput::Lines(Vec::new()))
         };
+        if self.last.is_none_or(|(_, last, _)| row != last) || self.width != grid.columns() {
+            self.preceding.clear();
+            let count = grid
+                .row_ends(..line)
+                .rev()
+                .take(OUTPUT_READ_ROWS as usize)
+                .take_while(|(_, end)| end.wraps)
+                .count();
+            let _ = grid.visit_rows(line - count as i32..line, |_, cells| {
+                self.preceding.extend(prefixes(cells));
+                ControlFlow::<()>::Continue(())
+            });
+        }
         self.last = Some(key);
         self.line = line.0 as usize;
+        self.width = grid.columns();
         // Moving up revisits completed rows. Keep the unread start of the
         // unfinished line below them, even when it has no saved prefix.
         self.rows.truncate(limit - back);
         let start = line + back as i32;
         let _ = grid.visit_rows(start..start + self.rows.len() as i32, |at, cells| {
-            self.rows[(at.0 - start.0) as usize].observe(cells);
+            let old = &mut self.rows[(at.0 - start.0) as usize];
+            let (kept, _) = old.matching_prefix(cells);
+            old.hashes.truncate(kept);
             ControlFlow::<()>::Continue(())
         });
         let _ = grid.visit_rows_rev(line..start, |_, cells| {
@@ -210,7 +306,7 @@ fn read_output(
     let _ = grid.visit_rows(line_of(first)..line_of(now.row), |line, cells| {
         let row = (origin + history).saturating_add_signed(i64::from(line.0));
         if let Some((revision, ..)) = prior.and_then(|h| h.last)
-            && grid.cleared_unfinished(row, revision)
+            && grid.row_clear(row, revision) == Some(RowClear::Archived)
         {
             return ControlFlow::Continue(());
         }
@@ -219,7 +315,7 @@ fn read_output(
         append_row_cells(cells, grid.columns(), &mut text, &mut |c| columns.push(c));
         let from = if let Some(old) = prior.and_then(|h| h.rows.get((row - seen.row) as usize)) {
             old.unread_from(cells)
-        } else if row == seen.row {
+        } else if prior.is_none() && row == seen.row {
             seen.column
         } else {
             0
@@ -724,6 +820,60 @@ mod tests {
             parser.advance(&mut term, b"\r\n\r\ndone again\r\n");
             let (_, output) = history.read(term.grid(), Some(seen), None);
             assert_eq!(output, NewOutput::Lines(vec!["done again".into()]));
+        }
+    }
+
+    #[test]
+    fn reflow_keeps_submitted_input_out_of_the_result() {
+        use alacritty_terminal::event::VoidListener;
+        use alacritty_terminal::term::{Term, test::TermSize};
+        use alacritty_terminal::vte::ansi::Processor;
+
+        for (before, after) in [(20, 8), (8, 20)] {
+            let mut term = Term::new(Default::default(), &TermSize::new(before, 4), VoidListener);
+            let mut parser: Processor = Processor::new();
+            let mut history = OutputHistory::default();
+            parser.advance(&mut term, b"echo ready");
+            let (seen, _) = history.read(term.grid(), None, None);
+            let input = term.mark_cursor_line();
+            parser.advance(&mut term, b"\r\nready\r\n");
+            term.resize(TermSize::new(after, 4));
+            let grid = term.grid();
+            let (_, output) = history.read(grid, Some(seen), Some(grid.marked_line_end(input)));
+            assert_eq!(output, NewOutput::Lines(vec!["ready".into()]));
+        }
+    }
+
+    #[test]
+    fn reflow_keeps_the_unread_part_of_a_line() {
+        use alacritty_terminal::event::VoidListener;
+        use alacritty_terminal::term::{Term, test::TermSize};
+        use alacritty_terminal::vte::ansi::Processor;
+
+        for (before, after, focused, tail, expected) in [
+            (20, 8, false, " end\r\n", "end"),
+            (8, 20, true, " end\r\n", "line end"),
+            (8, 20, true, "\rtext changed\r\n", "text changed"),
+        ] {
+            for refresh in [false, true] {
+                let mut term =
+                    Term::new(Default::default(), &TermSize::new(before, 4), VoidListener);
+                let mut parser: Processor = Processor::new();
+                let mut history = OutputHistory::default();
+                let (start, _) = history.read(term.grid(), None, None);
+                parser.advance(&mut term, b"readableline");
+                let (mut seen, _) = history.read(term.grid(), focused.then_some(start), None);
+                term.resize(TermSize::new(10, 4));
+                term.resize(TermSize::new(after, 4));
+                if refresh {
+                    let (now, output) = history.read(term.grid(), Some(seen), None);
+                    assert_eq!(output, NewOutput::Lines(vec![]));
+                    seen = now;
+                }
+                parser.advance(&mut term, tail.as_bytes());
+                let (_, output) = history.read(term.grid(), Some(seen), None);
+                assert_eq!(output, NewOutput::Lines(vec![expected.into()]));
+            }
         }
     }
 

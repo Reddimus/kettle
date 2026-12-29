@@ -201,6 +201,23 @@ struct MarkedLine {
     open: bool,
 }
 
+/// Maximum number of recent rows tracked for output announcements.
+pub const OUTPUT_READ_ROWS: usize = 200;
+
+#[derive(Clone, Debug)]
+struct ReflowRows {
+    revision: u64,
+    cursor: u64,
+    starts: Vec<u64>,
+}
+
+/// Whether a clear left an unfinished row in history or erased it in place.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RowClear {
+    Archived,
+    Erased,
+}
+
 /// Grid based terminal content storage.
 ///
 /// ```notrust
@@ -293,7 +310,9 @@ pub struct Grid<T> {
     #[cfg_attr(feature = "serde", serde(skip))]
     after_break: u64,
     #[cfg_attr(feature = "serde", serde(skip))]
-    cleared: VecDeque<(u64, Range<u64>)>,
+    cleared: VecDeque<(u64, Range<u64>, RowClear)>,
+    #[cfg_attr(feature = "serde", serde(skip))]
+    reflow: Option<(ReflowRows, ReflowRows)>,
 }
 
 impl<T: GridCell + Default + PartialEq> Grid<T> {
@@ -316,6 +335,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             marked_line: MarkedLine::default(),
             after_break: 0,
             cleared: VecDeque::new(),
+            reflow: None,
         }
     }
 
@@ -367,13 +387,13 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         }
     }
 
-    /// Whether a viewport clear since `revision` moved an unfinished row into history.
-    pub fn cleared_unfinished(&self, row: u64, revision: u64) -> bool {
+    /// The most recent whole-row clear since the reader's last update.
+    pub fn row_clear(&self, row: u64, revision: u64) -> Option<RowClear> {
         self.cleared
             .iter()
             .rev()
-            .take_while(|(at, _)| *at > revision)
-            .any(|(_, rows)| rows.contains(&row))
+            .take_while(|(at, ..)| *at > revision)
+            .find_map(|(_, rows, kind)| rows.contains(&row).then_some(*kind))
     }
 
     /// Change [`Grid::revision`] without changing the cells, for a change
@@ -710,13 +730,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         // Clearing moves even the unfinished prompt into history, without a line break.
         let top = self.history_origin + self.history_size() as u64;
         let unfinished = self.after_break.max(top)..top + positions as u64;
-        if !unfinished.is_empty() {
-            // Each entry accounts for at least one row of the reader's 200-row window.
-            if self.cleared.len() == 200 {
-                self.cleared.pop_front();
-            }
-            self.cleared.push_back((self.revision(), unfinished));
-        }
+        self.record_clear(unfinished, RowClear::Archived);
         self.scroll_up(&region, positions);
 
         // Reset rotated lines.
@@ -752,6 +766,22 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
 }
 
 impl<T> Grid<T> {
+    fn record_clear(&mut self, rows: Range<u64>, kind: RowClear) {
+        if rows.is_empty() {
+            return;
+        }
+        if self.cleared.len() == OUTPUT_READ_ROWS {
+            self.cleared.pop_front();
+        }
+        self.cleared.push_back((self.revision.0, rows, kind));
+    }
+
+    pub(crate) fn record_erase(&mut self, lines: Range<Line>) {
+        let top = self.history_origin + self.history_size() as u64;
+        let row = |line: Line| top.saturating_add_signed(i64::from(line.0));
+        self.record_clear(row(lines.start)..row(lines.end), RowClear::Erased);
+    }
+
     /// Reset a visible region within the grid.
     pub fn reset_region<D, R: RangeBounds<Line>>(&mut self, bounds: R)
     where
@@ -774,6 +804,7 @@ impl<T> Grid<T> {
         debug_assert!(start < self.screen_lines() as i32);
         debug_assert!(end <= self.screen_lines() as i32);
 
+        self.record_erase(start..end);
         for line in (start.0..end.0).map(Line::from) {
             self.raw[line].reset(&self.cursor.template);
         }

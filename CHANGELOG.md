@@ -16,7 +16,10 @@ condensed to user-visible changes; for the full original notes, run
 
 - Screen reader announcements no longer lose the start of a line when output
   arrives in pieces, or repeat earlier text when a carriage return and newline
-  arrive separately after a pane gains focus.
+  arrive separately after a pane gains focus. Resizing a pane keeps command
+  echoes separate from their results.
+- Typing after narrowing a pane no longer overwrites a wide character that
+  wrapped at the new right edge.
 - Shift+click and Shift+Home or End extend a plain click's selection anchor
   again, including in scrollback. At the live bottom, programs that own the
   keyboard keep Shift+Home and Shift+End after a click.

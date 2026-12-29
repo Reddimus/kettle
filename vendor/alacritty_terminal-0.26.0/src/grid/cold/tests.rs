@@ -1634,6 +1634,10 @@ impl Hot {
                     let wide_char =
                         std::mem::replace(&mut row[Column(columns - 1)], leading_spacer());
                     wrapped.insert(0, wide_char);
+                    let cursor_buffer_line = self.lines - self.cursor.line.0 as usize - 1;
+                    if i == cursor_buffer_line && self.cursor.column >= columns - 1 {
+                        self.cursor.column += 1;
+                    }
                 }
                 let len = wrapped.len();
                 if len > 0

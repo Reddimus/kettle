@@ -7,7 +7,7 @@ use crate::index::{Boundary, Column, Line};
 use crate::term::cell::{Flags, ResetDiscriminant};
 
 use crate::grid::row::Row;
-use crate::grid::{Dimensions, Grid, GridCell};
+use crate::grid::{Dimensions, Grid, GridCell, OUTPUT_READ_ROWS, ReflowRows};
 
 impl<T: GridCell + Default + PartialEq> Grid<T> {
     /// Resize the grid's width and/or height.
@@ -32,6 +32,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         T: ResetDiscriminant<D>,
         D: PartialEq,
     {
+        let before = (reflow && columns != self.columns).then(|| self.output_rows());
         self.mark_changed();
         // Resize can scroll internally; only output may enforce this budget.
         let history_limit_on_growth = self.history_limit_on_growth.take();
@@ -74,6 +75,80 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         // Restore template cell.
         self.cursor.template = template;
         self.history_limit_on_growth = history_limit_on_growth;
+
+        if let Some(before) = before {
+            let after = self.output_rows();
+            let boundary = |row: u64| {
+                let i = before
+                    .starts
+                    .binary_search_by(|start| row.cmp(start))
+                    .ok()?;
+                after.starts.get(i).copied()
+            };
+            if self.marked_line.open && self.marked_line.end == before.cursor {
+                self.marked_line.end = after.cursor;
+            } else if let Some(next) = boundary(self.marked_line.end + 1) {
+                self.marked_line.end = next.saturating_sub(1);
+            }
+            self.after_break = boundary(self.after_break).unwrap_or(after.cursor);
+            for (_, range, _) in &mut self.cleared {
+                if let (Some(start), Some(end)) = (boundary(range.start), boundary(range.end)) {
+                    *range = start..end;
+                }
+            }
+            // A drag can reflow several times between reader updates.
+            let first = match self.reflow.take() {
+                Some((first, last))
+                    if last.revision == before.revision && last.cursor == before.cursor =>
+                {
+                    first
+                }
+                _ => before,
+            };
+            self.reflow = Some((first, after));
+        }
+    }
+
+    // Reflow changes the number of physical rows, but the hard breaks
+    // before the cursor stay in order, even if a write follows the resize.
+    fn output_rows(&self) -> ReflowRows {
+        let cursor = self.cursor_row();
+        let mut starts: Vec<_> = self
+            .row_ends(..self.cursor.point.line)
+            .rev()
+            .take(OUTPUT_READ_ROWS)
+            .enumerate()
+            .filter_map(|(i, (_, end))| (!end.wraps).then_some(cursor - i as u64))
+            .collect();
+        if cursor - self.history_origin <= OUTPUT_READ_ROWS as u64 {
+            starts.push(self.history_origin);
+        }
+        ReflowRows {
+            revision: self.revision(),
+            cursor,
+            starts,
+        }
+    }
+
+    /// New start of the logical line containing the reader's previous row.
+    pub fn reflowed_line(&self, revision: u64, row: u64) -> Option<u64> {
+        let (before, after) = self.reflow.as_ref()?;
+        if revision >= after.revision {
+            return None;
+        }
+        let i = if revision > before.revision {
+            // The reader observed an intermediate width during a drag.
+            0
+        } else if row <= before.cursor {
+            before.starts.partition_point(|&start| start > row)
+        } else {
+            return None;
+        };
+        after
+            .starts
+            .get(i)
+            .copied()
+            .filter(|&start| start >= self.history_origin)
     }
 
     /// Promotion (design section 5.5, step 1): before a resize, move the
@@ -489,6 +564,11 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
 
                     let wide_char = mem::replace(&mut row[Column(columns - 1)], spacer);
                     wrapped.insert(0, wide_char);
+                    // The inserted spacer also shifts the cursor past the margin.
+                    let cursor_buffer_line = self.lines - self.cursor.point.line.0 as usize - 1;
+                    if i == cursor_buffer_line && self.cursor.point.column >= columns - 1 {
+                        self.cursor.point.column += 1;
+                    }
                 }
 
                 // Remove wide char spacer before shrinking.
