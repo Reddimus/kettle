@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import functools
 import importlib.util
 import json as _json
 import math
@@ -56,6 +57,25 @@ spec = importlib.util.spec_from_file_location("macos_standing", HERE / "macos-st
 standing = importlib.util.module_from_spec(spec)
 assert spec.loader is not None
 spec.loader.exec_module(standing)
+
+
+@functools.cache
+def native_probe(name: str) -> Path:
+    import tempfile
+
+    work = tempfile.TemporaryDirectory()
+    unittest.addModuleCleanup(work.cleanup)
+    unittest.addModuleCleanup(native_probe.cache_clear)
+    binary = Path(work.name) / name
+    commands = {
+        "launch": ["swiftc", "-O", standing.PROBES / "launch.swift"],
+        "latency-probe": ["swiftc", "-O", standing.PROBES / "latency-probe.swift"],
+        "printing": ["clang", "-O2", standing.PROBES / "printing.c"],
+        "observer": ["clang", "-O2", "-fobjc-arc", "-framework", "AppKit",
+                     "-framework", "CoreGraphics", standing.PROBES / "observer.m"],
+    }
+    subprocess.run([*commands[name], "-o", binary], check=True, timeout=180 if name == "launch" else 60)
+    return binary
 
 
 class ParseDat(unittest.TestCase):
@@ -1297,9 +1317,7 @@ class Safety(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp)
-            probe = work / "launch"
-            subprocess.run(["swiftc", "-O", "-o", str(probe), str(HERE / "macos-standing" / "launch.swift")],
-                           check=True, capture_output=True)
+            probe = native_probe("launch")
             stamp = work / "stamp"
             process = subprocess.Popen([str(probe), str(work / "out.json"), str(stamp), "60", "--",
                                         "/bin/sleep", "30"])
@@ -1326,9 +1344,7 @@ class Safety(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp)
-            probe = work / "launch"
-            subprocess.run(["swiftc", "-O", "-o", str(probe), str(HERE / "macos-standing" / "launch.swift")],
-                           check=True, capture_output=True)
+            probe = native_probe("launch")
             stamp = work / "stamp"
             # A stand-in harness: it starts the probe in its own session, as
             # the Runner does, says the probe's pid, and waits to be killed.
@@ -1363,9 +1379,7 @@ class Safety(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp)
-            probe = work / "launch"
-            subprocess.run(["swiftc", "-O", "-o", str(probe), str(HERE / "macos-standing" / "launch.swift")],
-                           check=True, capture_output=True)
+            probe = native_probe("launch")
             stamp = work / "stamp"
             # A holder in its own session, which this test leaves unreaped
             # until the end so its group stays this test's to kill, forks a
@@ -2664,15 +2678,13 @@ class NativeSynchronization(unittest.TestCase):
             if path.name == 'stamp.pid' and not text:
                 path.write_text('456')
             return text
-        with mock.patch.object(shutil, 'which', return_value='/fixture/swiftc'), \
-                mock.patch.object(sys, 'platform', 'darwin'), \
-                mock.patch.object(subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, 'Z\n', '')), \
+        with mock.patch.object(subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, 'Z\n', '')), \
                 mock.patch.object(subprocess, 'Popen', side_effect=spawn), \
                 mock.patch.object(time, 'monotonic', side_effect=clock), mock.patch.object(time, 'sleep'), \
                 mock.patch.object(Path, 'read_text', read), \
                 mock.patch.object(os, 'kill'), \
                 mock.patch.object(os, 'waitpid', return_value=(123, (signal.SIGSTOP << 8) | 0x7f)):
-            ObserverPilot().test_launch_helper_records_an_exit_apart_from_a_stop()
+            ObserverPilot().check_launch_exit(Path("/fixture/launch"))
 
     def test_s3_smoke_without_macos_clock_constant(self):
         from unittest import mock
@@ -5829,21 +5841,11 @@ do { try sample() } catch { print(error); exit(1) }
         self.assertEqual(result.returncode, 0, 'a concurrently arriving frame is fresh: ' + result.stdout)
 
     def native_fixture(self, name, data=None, offsets=False):
-        """Compile the changed source and execute only its GUI-free entry."""
         import tempfile
         if sys.platform != 'darwin' or not shutil.which('clang') or not shutil.which('swiftc'):
             self.skipTest('native decision fixtures need macOS clang and swiftc')
         with tempfile.TemporaryDirectory() as tmp:
-            binary = Path(tmp)/name
-            source = HERE/'macos-standing'
-            commands = {
-                'printing': ['clang', '-O2', str(source/'printing.c')],
-                'observer': ['clang', '-O2', '-fobjc-arc', '-framework', 'AppKit',
-                             '-framework', 'CoreGraphics', str(source/'observer.m')],
-                'latency-probe': ['swiftc', '-O', str(source/'latency-probe.swift')],
-            }
-            build = subprocess.run([*commands[name], '-o', str(binary)], capture_output=True, text=True, timeout=60)
-            self.assertEqual(build.returncode, 0, build.stderr)
+            binary = native_probe(name)
             result = subprocess.run([str(binary), '--self-test'], input=data, capture_output=True, text=True, timeout=10)
             self.assertEqual(result.returncode, 0, result.stderr)
             if offsets:
@@ -6294,11 +6296,10 @@ do { try sample() } catch { print(error); exit(1) }
             self.assertIn('cleanup failed',result.get('error',''))
             self.assertTrue(_json.loads((work/'evidence.json').read_text())['killed'])
 
-    def check_native_launch_observer_order(self, sparse=False):
+    def check_native_launch_observer_order(self, binary, sparse=False):
         import tempfile
         with tempfile.TemporaryDirectory() as tmp:
-            work=Path(tmp);binary=work/'launch'
-            subprocess.run(['swiftc','-O','-o',str(binary),str(HERE/'macos-standing'/'launch.swift')],check=True)
+            work = Path(tmp)
             context=work/'context';stamp=work/'stamp';env=dict(os.environ,KETTLE_HC_LAUNCH_CONTEXT=str(context))
             fixture=work/'fixture'
             code=work/'fixture.c';code.write_text(
@@ -6357,37 +6358,33 @@ do { try sample() } catch { print(error); exit(1) }
 
     @unittest.skipUnless(sys.platform=='darwin' and shutil.which('swiftc'), 'needs macOS swiftc')
     def test_native_launch_retains_exited_target_until_observer_drain(self):
-        self.check_native_launch_observer_order()
+        self.check_native_launch_observer_order(native_probe("launch"))
 
     @unittest.skipUnless(sys.platform=='darwin' and shutil.which('swiftc'), 'needs macOS swiftc')
     def test_native_launch_accepts_sparse_observer_request(self):
-        self.check_native_launch_observer_order(sparse=True)
+        self.check_native_launch_observer_order(native_probe("launch"), sparse=True)
 
     @unittest.skipUnless(sys.platform=='darwin' and shutil.which('swiftc'), 'needs macOS swiftc')
     def test_native_launch_order_check_rejects_target_first_reaping(self):
         import tempfile
-        from unittest.mock import patch
-        source=(HERE/'macos-standing'/'launch.swift').read_text()
+        source = (standing.PROBES / "launch.swift").read_text()
         old='if observedExit { stopObserver(); waitpid(pid, &status, 0) }'
         new='if observedExit { waitpid(pid, &status, 0); stopObserver() }'
         self.assertIn(old,source)
         with tempfile.TemporaryDirectory() as tmp:
             mutant=Path(tmp)/'launch.swift'
             mutant.write_text(source.replace(old,new,1))
-            run=subprocess.run
-            def build(argv, **kwargs):
-                if argv[0]=='swiftc':argv=[*argv[:-1],str(mutant)]
-                return run(argv, **kwargs)
-            with patch.object(subprocess,'run',side_effect=build):
-                with self.assertRaisesRegex(AssertionError,'target released before observer reap'):
-                    self.test_native_launch_retains_exited_target_until_observer_drain()
+            binary = Path(tmp) / "launch"
+            subprocess.run(["swiftc", "-O", mutant, "-o", binary], check=True, timeout=180)
+            with self.assertRaisesRegex(AssertionError, "target released before observer reap"):
+                self.check_native_launch_observer_order(binary)
 
     @unittest.skipUnless(sys.platform=='darwin' and shutil.which('swiftc'), 'needs macOS swiftc')
     def test_native_launch_parent_loss_before_observer_registration(self):
         import tempfile
         with tempfile.TemporaryDirectory() as tmp:
-            work=Path(tmp);binary=work/'launch'
-            subprocess.run(['swiftc','-O','-o',str(binary),str(HERE/'macos-standing'/'launch.swift')],check=True)
+            work = Path(tmp)
+            binary = native_probe("launch")
             stamp=work/'stamp';result=work/'result';context=work/'context'
             owner_code='import subprocess,pathlib,time,os; p=subprocess.Popen('+repr([str(binary),str(result),str(stamp),'3','--','/bin/sleep','30'])+'); pathlib.Path('+repr(str(work/'launch.pid'))+').write_text(str(p.pid)); deadline=time.monotonic()+2\nwhile not pathlib.Path('+repr(str(stamp)+'.pid')+').exists() and time.monotonic()<deadline:time.sleep(.01)\n'
             env=dict(os.environ,KETTLE_HC_LAUNCH_CONTEXT=str(context))
@@ -6467,8 +6464,7 @@ class RebaseOwnership(unittest.TestCase):
         import tempfile
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp)
-            launch = work / 'launch'
-            subprocess.run(['swiftc', '-O', '-o', str(launch), str(HERE / 'macos-standing/launch.swift')], check=True)
+            launch = native_probe("launch")
             helpers = standing.hc.build_helpers(HERE / 'macos-standing', work)
             context, stamp = work / 'context', work / 'stamp'
             process = subprocess.Popen([str(launch), str(work / 'result'), str(stamp), '30', '--', '/bin/sleep', '30'],
@@ -6707,10 +6703,7 @@ class TypingMemory(unittest.TestCase):
         if sys.platform != 'darwin' or not shutil.which('swiftc'):
             self.skipTest('typing campaign fixture needs macOS swiftc')
         with tempfile.TemporaryDirectory() as tmp:
-            binary = Path(tmp)/'latency-probe'
-            build = subprocess.run(['swiftc', '-O', str(HERE/'macos-standing/latency-probe.swift'),
-                                    '-o', str(binary)], capture_output=True, text=True, timeout=60)
-            self.assertEqual(build.returncode, 0, build.stderr)
+            binary = native_probe("latency-probe")
             output = Path(tmp)/'typing.json'
             run = subprocess.run([str(binary), '--self-test-typing', str(output)], capture_output=True, text=True, timeout=10)
             self.assertEqual(run.returncode, 0, run.stderr)
@@ -7146,10 +7139,8 @@ class CursorLatency(unittest.TestCase):
         if sys.platform != 'darwin' or not shutil.which('swiftc'):
             self.skipTest('cursor campaign fixture needs macOS swiftc')
         with tempfile.TemporaryDirectory() as tmp:
-            root=Path(tmp);binary=root/'probe'
-            build=subprocess.run(['swiftc','-O',str(HERE/'macos-standing/latency-probe.swift'),
-                '-o',str(binary)],capture_output=True,text=True,timeout=60)
-            self.assertEqual(build.returncode,0,'native probe build failed: '+build.stderr)
+            root = Path(tmp)
+            binary = native_probe("latency-probe")
             pure=subprocess.run([str(binary),'--self-test'],capture_output=True,text=True,timeout=10)
             self.assertEqual(pure.returncode,0,pure.stderr)
             for scenario,reason in [('normal',None),('late-query','deadline passed'),
@@ -8753,21 +8744,19 @@ class ObserverPilot(unittest.TestCase):
             metric=self.report(raw)['terminals']['kettle']['metrics']['printing_mib']
             self.assertEqual(metric['invalid_pairs_by_reason'],{'invalid metric evidence':1},validity)
 
+    @unittest.skipUnless(sys.platform == "darwin" and shutil.which("swiftc"), "needs macOS swiftc")
     def test_launch_helper_records_an_exit_apart_from_a_stop(self):
+        self.check_launch_exit(native_probe("launch"))
+
+    def check_launch_exit(self, binary):
         # A child that exits while the helper is held, with a stop queued
         # behind it, is recorded as exited; a running child that is stopped is
         # recorded as stopped. Where the hold lands decides whether the stop
         # check runs before the exit check, so this pins the record's contract;
         # it cannot force the race the exit-before-stop check closes.
         import tempfile, signal as sig
-        if sys.platform != 'darwin' or not shutil.which('swiftc'):
-            self.skipTest('the launch helper needs macOS swiftc')
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp)
-            binary = work/'launch'
-            build = subprocess.run(['swiftc', '-O', str(HERE/'macos-standing'/'launch.swift'), '-o', str(binary)],
-                                   capture_output=True, text=True, timeout=180)
-            self.assertEqual(build.returncode, 0, build.stderr)
             release = work / 'release'
             child_wait = [sys.executable, '-c',
                           'import sys, time; from pathlib import Path; '
