@@ -1687,11 +1687,41 @@ fn accessibility_follows_rows_moved_by_insert_and_delete_line() {
 }
 
 #[test]
+fn accessibility_replacing_a_suffix_announces_only_the_replacement() {
+    let output = observed_output(&[
+        ("foo stuff\r", false),
+        ("\x1b[3C\x1b[K ready\r\n", true),
+    ]);
+    assert_eq!(output, ["ready"]);
+}
+
+#[test]
+fn accessibility_erasing_indented_text_allows_the_same_prefix_again() {
+    for erase in ["\x1b[K", "\x1b[3P", "\x1b[3X", "\x1b[40@"] {
+        let output = observed_output(&[
+            ("\x1b[3Cfoo\r", false),
+            (&format!("\x1b[3C{erase}foo ready\r\n"), true),
+        ]);
+        assert_eq!(output, ["foo ready"], "{erase:?}");
+    }
+}
+
+#[test]
+fn accessibility_scrolling_a_partial_region_keeps_fixed_rows() {
+    let output = observed_output(&[
+        ("\x1b[3;1Hfoo\x1b[1;2r", false),
+        ("\r\n\r\nfoo ready\r\n", true),
+    ]);
+    assert_eq!(output, ["foo ready"]);
+}
+
+#[test]
 fn accessibility_cursor_motion_does_not_repeat_output() {
     for (start, motion) in [
         ("\x1b[1;6H", "\x1b[B"),
         ("\x1b[1;6H", "\x1b[K\x1b[B"),
         ("\x1b[H", "\x1b[5C"),
+        ("\x1b[T", ""),
     ] {
         let output = observed_output(&[
             ("alpha\r\nbravo\r\n", true),

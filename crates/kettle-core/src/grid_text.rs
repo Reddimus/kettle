@@ -58,8 +58,7 @@ pub fn cursor_row(grid: &Grid<Cell>) -> u64 {
 pub struct OutputHistory {
     last: Option<(u64, u64, bool)>,
     width: usize,
-    preceding: Vec<u64>,
-    wrap_ends: Vec<usize>,
+    above: VecDeque<PreviousRow>,
     rows: VecDeque<PreviousRow>,
 }
 
@@ -118,16 +117,19 @@ impl PreviousRow {
 
 impl OutputHistory {
     fn scroll(&mut self, start: usize, end: usize, delta: i32) {
-        if start >= end || start >= self.rows.len() {
+        let above = self.above.len();
+        if start >= end || start >= above + self.rows.len() {
             return;
         }
+        // A scroll can move already announced rows below the reader.
+        self.above.append(&mut self.rows);
         let distance = delta.unsigned_abs() as usize;
-        if delta > 0 && self.rows.len() < end {
-            self.rows
-                .resize_with(end.min(self.rows.len() + distance), PreviousRow::default);
+        if delta > 0 && self.above.len() < end {
+            self.above
+                .resize_with(end.min(self.above.len() + distance), PreviousRow::default);
         }
-        let end = end.min(self.rows.len());
-        let rows = &mut self.rows.make_contiguous()[start..end];
+        let end = end.min(self.above.len());
+        let rows = &mut self.above.make_contiguous()[start..end];
         let shift = distance.min(rows.len());
         let cleared = if delta > 0 {
             rows.rotate_right(shift);
@@ -137,6 +139,7 @@ impl OutputHistory {
             &mut rows[end - start - shift..]
         };
         cleared.fill_with(PreviousRow::default);
+        self.rows = self.above.split_off(above);
     }
 
     // Reflow can join an already spoken row to the cursor row, or split
@@ -152,28 +155,23 @@ impl OutputHistory {
         let mut previous = seen.row;
         seen.row = row;
         let mut old = std::mem::take(&mut self.rows);
-        let mut ends = ends.iter().peekable();
-        // An erase can break a wrap above the reader, detaching earlier text.
-        if let Some(&start) = starts.iter().rev().find(|&&start| start <= previous)
-            && let Some(&cut) = self.wrap_ends.iter().rev().nth((previous - start) as usize)
-        {
-            self.preceding.drain(..cut);
-        }
-        self.wrap_ends.clear();
-        let mut column = self.preceding.len();
-        while let Some(end) = ends.peek() {
-            let width = columns - usize::from(end.leading_spacer);
-            if column < width || !end.wraps {
-                break;
+        let mut ends = ends.iter();
+        let count = starts
+            .iter()
+            .rev()
+            .find(|&&start| start <= previous)
+            .map_or(self.above.len(), |start| (previous - start) as usize);
+        let skip = self.above.len().saturating_sub(count);
+        let mut connected = true;
+        let mut saved = Vec::new();
+        for part in self.above.drain(..).skip(skip) {
+            if connected {
+                saved.extend(part.hashes);
+                connected = part.wrapped;
             }
-            column -= width;
-            self.wrap_ends.push(self.preceding.len() - column);
-            seen.row += 1;
-            ends.next();
         }
-        let mut saved = self.preceding.split_off(self.preceding.len() - column);
+        let mut column = saved.len();
         while !old.is_empty() || !saved.is_empty() {
-            let mut connected = true;
             while let Some(part) = old.pop_front() {
                 // A new wrap can overwrite a separate line with its own saved prefix.
                 if connected {
@@ -188,6 +186,7 @@ impl OutputHistory {
                     break;
                 }
             }
+            connected = true;
             let mut hashes = saved.drain(..);
             loop {
                 let Some(end) = ends.next() else {
@@ -233,19 +232,28 @@ impl OutputHistory {
                 seen.row = end;
             } else {
                 for change in &snapshot.changes {
+                    let first = seen.row.saturating_sub(self.above.len() as u64);
+                    let offset = |n: u64| n.saturating_sub(first) as usize;
                     match change {
-                        OutputChange::Erased(range) => {
-                            let start = range.start.saturating_sub(seen.row) as usize;
-                            let count = range.end.saturating_sub(seen.row) as usize;
-                            for old in self.rows.iter_mut().take(count).skip(start) {
-                                *old = PreviousRow::default();
+                        OutputChange::Erased(range, keep) => {
+                            let start = offset(range.start);
+                            let end = offset(range.end);
+                            for old in self
+                                .above
+                                .iter_mut()
+                                .chain(&mut self.rows)
+                                .take(end)
+                                .skip(start)
+                            {
+                                old.hashes.truncate(*keep);
+                                old.joined = old.joined.min(*keep);
+                                old.wrapped = false;
                             }
                         }
                         OutputChange::Scrolled(range, delta) => {
-                            let start = range.start.saturating_sub(seen.row) as usize;
                             let end =
-                                range.end.saturating_sub(seen.row).min(OUTPUT_READ_ROWS) as usize;
-                            self.scroll(start, end, *delta);
+                                offset(range.end).min(self.above.len() + OUTPUT_READ_ROWS as usize);
+                            self.scroll(offset(range.start), end, *delta);
                         }
                         OutputChange::Reflow {
                             mark,
@@ -269,17 +277,27 @@ impl OutputHistory {
         } else {
             (limit, NewOutput::Lines(Vec::new()))
         };
-        if self.last.is_none_or(|(_, last, _)| row != last)
-            || !snapshot.changes.is_empty()
-            || self.width != grid.columns()
-        {
-            self.preceding.clear();
-            self.wrap_ends.clear();
-            // Writing past the previous line's margin can join it to the cursor row.
-            let count = (grid.cursor_line_wraps() + 1).min(OUTPUT_READ_ROWS as usize);
-            let _ = grid.visit_rows(line - count..line, |_, cells| {
-                self.preceding.extend(prefixes(cells));
-                self.wrap_ends.push(self.preceding.len());
+        let previous = self.last.map(|(_, last, _)| last).filter(|_| {
+            self.width == grid.columns()
+                && snapshot.changes.iter().all(|change| match change {
+                    OutputChange::Erased(range, _) | OutputChange::Scrolled(range, _) => {
+                        range.start >= row
+                    }
+                    OutputChange::Archived(_) => true,
+                    OutputChange::Reflow { .. } => false,
+                })
+        });
+        if previous != Some(row) {
+            let depth = (grid.cursor_line_wraps() + 1)
+                .max(line.0 as usize)
+                .min(OUTPUT_READ_ROWS as usize);
+            let advance = previous
+                .and_then(|last| row.checked_sub(last))
+                .map_or(depth, |rows| depth.min(rows as usize));
+            self.above
+                .drain(..self.above.len().saturating_sub(depth - advance));
+            let _ = grid.visit_rows(line - advance..line, |_, cells| {
+                self.above.push_back(PreviousRow::new(cells));
                 ControlFlow::<()>::Continue(())
             });
         }
@@ -890,6 +908,7 @@ mod tests {
     #[test]
     fn redrawing_a_submitted_command_keeps_only_the_result() {
         for (before, after, typed, redraw) in [
+            (8, 8, "echo abctail", "\x1b[A\r\n"),
             (8, 8, "echo abctail", "\x1b[A\x1b[2K\x1b[B"),
             (8, 8, "echo ready", "\x1b[Hcmd\x1b[J"),
             (8, 12, "123456789\r\nlonger command", "\x1b[2;1Hcmd\x1b[J"),
@@ -912,6 +931,20 @@ mod tests {
     fn reflow_keeps_edits_on_their_own_line() {
         let redraw = "\x1b[2K".repeat(OUTPUT_READ_ROWS as usize) + "done\r\n";
         for (initial, edit, width, finish, expected) in [
+            (
+                "ok\r\n1234567890\r",
+                "\x1b[H\x1b[2J",
+                16,
+                "ready\r\n",
+                "ready",
+            ),
+            (
+                "1234567890\r",
+                "\x1b[H\x1b[2K\x1b[B\x1b[2K\x1b[H1234567890ready",
+                4,
+                "\r\n",
+                "1234\n5678\n90re\nady",
+            ),
             ("command\r\nabc\r", "", 4, redraw.as_str(), "done"),
             ("12345678\r\nbravo\x1b[H", "\x1b[C\x1b[K", 4, "\x1b[5H", ""),
             (
@@ -971,6 +1004,7 @@ mod tests {
                 "\x1b[2Kbravo123x",
                 "bravo123xravo",
             ),
+            ("a\r\nbravo", "\x1b[H\x1b[Cbravo123", "bravo123ravo"),
             ("a\r\nbravo\x1b[H", "\x1b[Cbravo123", "bravo123ravo"),
             ("abcd5678\r\nxy", "\x1b[1;8H8Qend", "Qend"),
         ] {

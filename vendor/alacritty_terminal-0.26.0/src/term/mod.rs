@@ -2227,14 +2227,15 @@ impl<T> Term<T> {
             }
         }
         if erased {
-            self.record_empty_row(line, start);
+            self.record_erased_suffix(line, start);
         }
         erased
     }
 
-    fn record_empty_row(&mut self, line: Line, start: Column) {
-        if start == 0 && self.grid[line].line_length() == 0 {
-            self.grid.record_erase(line..line + 1);
+    fn record_erased_suffix(&mut self, line: Line, start: Column) {
+        let length = self.grid[line].line_length();
+        if length <= start {
+            self.grid.record_erase(line..line + 1, length.0);
         }
     }
 
@@ -2275,7 +2276,7 @@ impl<T> Term<T> {
             *cell = bg.into();
         }
         self.repair_wide_cells(line);
-        self.record_empty_row(line, source);
+        self.record_erased_suffix(line, source);
     }
 
     pub(super) fn delete_char_cells(&mut self, count: usize) {
@@ -2315,7 +2316,7 @@ impl<T> Term<T> {
             *cell = bg.into();
         }
         self.repair_wide_cells(line);
-        self.record_empty_row(line, Column(start));
+        self.record_erased_suffix(line, Column(start));
     }
 
     fn erase_cells(&mut self, line: Line, mut start: Column, mut end: Column) -> Range<Column> {
@@ -2337,8 +2338,10 @@ impl<T> Term<T> {
         for cell in &mut row[start..end] {
             *cell = bg.into();
         }
-        if start == 0 && (end == columns || row.line_length() == 0) {
-            self.grid.record_erase(line..line + 1);
+        if start == 0 && end == columns {
+            self.grid.record_erase(line..line + 1, 0);
+        } else {
+            self.record_erased_suffix(line, start);
         }
         start..end
     }
@@ -2346,6 +2349,7 @@ impl<T> Term<T> {
     /// Write `c` to the cell at the cursor position.
     #[inline(always)]
     fn write_at_cursor(&mut self, c: char) {
+        self.grid.skip_command_rows(true);
         let c = self.grid.cursor.charsets[self.active_charset].map(c);
         let fg = self.grid.cursor.template.fg;
         let bg = self.grid.cursor.template.bg;
@@ -2811,6 +2815,7 @@ impl<T: EventListener> Term<T> {
                 }
             }
         }
+        self.grid.skip_command_rows(true);
         let last = Point::new(start.line, start.column + (taken - 1));
         if start.column.0 + taken < right {
             self.grid.cursor.point.column = start.column + taken;

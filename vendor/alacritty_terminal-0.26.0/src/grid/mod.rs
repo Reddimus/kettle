@@ -200,6 +200,7 @@ struct MarkedLine {
     start: u64,
     end: u64,
     open: bool,
+    continuation: Range<u64>,
 }
 
 /// Maximum number of recent rows tracked for output announcements.
@@ -208,7 +209,7 @@ pub const OUTPUT_READ_ROWS: usize = 200;
 /// Layout changes since the reader last observed the grid, in terminal order.
 #[derive(Clone, Debug)]
 pub enum OutputChange {
-    Erased(Range<u64>),
+    Erased(Range<u64>, usize),
     Archived(Range<u64>),
     Scrolled(Range<u64>, i32),
     Reflow {
@@ -358,6 +359,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
     }
 
     pub(crate) fn mark_output(&mut self) -> Vec<OutputChange> {
+        self.skip_command_rows(false);
         self.output_mark = Some(self.cursor_row());
         mem::take(&mut self.output_changes).into()
     }
@@ -378,6 +380,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             start: row - self.cursor_line_wraps() as u64,
             end: row,
             open: true,
+            continuation: 0..0,
         };
         row
     }
@@ -393,12 +396,34 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
 
     pub(crate) fn record_break(&mut self, wrap: bool) {
         let row = self.cursor_row();
-        self.after_break = self.after_break.max(row + 1);
+        if !wrap {
+            self.after_break = self.after_break.max(row + 1);
+        }
         let line = &mut self.marked_line;
-        // A shell can redraw a wrapped command on fewer rows before submitting it.
-        if line.open && (line.end == row || (!wrap && (line.start..line.end).contains(&row))) {
-            line.end = row + u64::from(wrap);
+        if line.open && line.end == row {
+            line.end += u64::from(wrap);
             line.open = wrap;
+        } else if line.open && !wrap && (line.start..line.end).contains(&row) {
+            // The shell redrew a command on fewer lines. Its untouched continuation
+            // remains input even if the cursor moves through it.
+            line.continuation = row + 1..line.end + 1;
+            line.end = row;
+            line.open = false;
+        }
+    }
+
+    pub(crate) fn skip_command_rows(&mut self, writing: bool) {
+        if self.marked_line.continuation.is_empty() {
+            return;
+        }
+        let row = self.cursor_row();
+        let tail = &mut self.marked_line.continuation;
+        if row >= tail.start {
+            let skipped = tail.start..row.min(tail.end);
+            tail.start = row + u64::from(writing);
+            if !skipped.is_empty() {
+                self.record_output_change(OutputChange::Archived(skipped));
+            }
         }
     }
 
@@ -499,7 +524,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         self.revision.bump();
         // When rotating the entire region, just reset everything.
         if region.end - region.start <= positions {
-            self.record_erase(region.clone());
+            self.record_erase(region.clone(), 0);
             for i in (region.start.0..region.end.0).map(Line::from) {
                 self.raw[i].reset(&self.cursor.template);
             }
@@ -567,7 +592,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         self.revision.bump();
         // When rotating the entire region with fixed lines at the top, just reset everything.
         if region.end - region.start <= positions && region.start != 0 {
-            self.record_erase(region.clone());
+            self.record_erase(region.clone(), 0);
             for i in (region.start.0..region.end.0).map(Line::from) {
                 self.raw[i].reset(&self.cursor.template);
             }
@@ -634,6 +659,10 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             // Swap the fixed lines at the bottom back into position.
             let screen_lines = self.screen_lines() as i32;
             let fixed = region.end - positions..Line(screen_lines);
+            if region.end.0 < screen_lines {
+                // Only the region scrolled into history. Fixed rows now have later document indices.
+                self.record_scroll(&fixed, positions as i32);
+            }
             if region.end.0 < screen_lines && !self.raw.rotate_lines(fixed, positions, false) {
                 for i in (region.end.0..screen_lines).rev().map(Line::from) {
                     self.raw.swap(i, i - positions);
@@ -791,7 +820,7 @@ impl<T> Grid<T> {
 
     fn record_scroll(&mut self, lines: &Range<Line>, delta: i32) {
         let top = self.history_origin + self.history_size() as u64;
-        let rows = top + lines.start.0 as u64..top + lines.end.0 as u64;
+        let rows = top.saturating_add_signed(i64::from(lines.start.0))..top + lines.end.0 as u64;
         if rows.start < self.after_break && self.after_break <= rows.end {
             self.after_break = self
                 .after_break
@@ -801,14 +830,14 @@ impl<T> Grid<T> {
         self.record_output_change(OutputChange::Scrolled(rows, delta));
     }
 
-    pub(crate) fn record_erase(&mut self, lines: Range<Line>) {
+    pub(crate) fn record_erase(&mut self, lines: Range<Line>, keep: usize) {
         if lines.is_empty() {
             return;
         }
         let top = self.history_origin + self.history_size() as u64;
         let row = |line: Line| top.saturating_add_signed(i64::from(line.0));
         let rows = row(lines.start)..row(lines.end);
-        if rows.start < self.after_break && self.after_break <= rows.end {
+        if keep == 0 && rows.start < self.after_break && self.after_break <= rows.end {
             self.after_break = rows.start;
         }
         // Repeated redraws in one layout must not evict the resize that
@@ -816,7 +845,13 @@ impl<T> Grid<T> {
         for change in self.output_changes.iter_mut().rev() {
             match change {
                 OutputChange::Reflow { .. } | OutputChange::Scrolled(..) => break,
-                OutputChange::Erased(old) if rows.start <= old.end && rows.end >= old.start => {
+                OutputChange::Erased(old, n) if *old == rows => {
+                    *n = (*n).min(keep);
+                    return;
+                }
+                OutputChange::Erased(old, 0)
+                    if keep == 0 && rows.start <= old.end && rows.end >= old.start =>
+                {
                     old.start = min(old.start, rows.start);
                     old.end = max(old.end, rows.end);
                     return;
@@ -824,7 +859,7 @@ impl<T> Grid<T> {
                 _ => (),
             }
         }
-        self.record_output_change(OutputChange::Erased(rows));
+        self.record_output_change(OutputChange::Erased(rows, keep));
     }
 
     /// Reset a visible region within the grid.
@@ -849,7 +884,7 @@ impl<T> Grid<T> {
         debug_assert!(start < self.screen_lines() as i32);
         debug_assert!(end <= self.screen_lines() as i32);
 
-        self.record_erase(start..end);
+        self.record_erase(start..end, 0);
         for line in (start.0..end.0).map(Line::from) {
             self.raw[line].reset(&self.cursor.template);
         }

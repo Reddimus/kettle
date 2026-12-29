@@ -95,15 +95,20 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             } else if let Some(next) = boundary(self.marked_line.end + 1) {
                 self.marked_line.end = next.saturating_sub(1);
             }
+            let tail = &mut self.marked_line.continuation;
+            if !tail.is_empty() {
+                tail.start = boundary(tail.start).unwrap_or(mapped);
+                tail.end = boundary(tail.end).unwrap_or(tail.end);
+            }
             self.after_break = boundary(self.after_break).unwrap_or(mapped);
             // Archived prompts are skipped in the final layout. Erases, by
             // contrast, apply to the rows as they were when the erase arrived.
             for change in &mut self.output_changes {
-                if let OutputChange::Archived(range) = change
-                    && let Some(start) = boundary(range.start)
-                    && let Some(end) = boundary(range.end)
-                {
-                    *range = start..end;
+                if let OutputChange::Archived(range) = change {
+                    *range = match (boundary(range.start), boundary(range.end)) {
+                        (Some(start), Some(end)) => start..end,
+                        _ => 0..0,
+                    };
                 }
             }
             if let Some(mark) = self.output_mark
@@ -304,7 +309,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
 
         let retained = self.lines - required_scrolling;
         if target < retained {
-            self.record_erase(Line(target as i32)..Line(retained as i32));
+            self.record_erase(Line(target as i32)..Line(retained as i32), 0);
         }
         self.raw.rotate((self.lines - target) as isize);
         self.raw.shrink_visible_lines(target);
