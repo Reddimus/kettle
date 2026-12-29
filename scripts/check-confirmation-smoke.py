@@ -105,6 +105,8 @@ def check(binary, out):
                 "language = en\nrestore-session = false\nupdate-policy = off\nrecord = off\n"
                 "shell = /bin/sh\nlogin-shell = false\nshell-integration = false\n"
                 "agent-server = full\nask-before-closing = always\n"
+                # Geometry is final before the dialog finishes fading in.
+                "reduce-motion = on\n"
                 "window-width = 100\nwindow-height = 32\ncursor-blink = false\n"
             )
             environment = {"SHELL": "/bin/sh", "ENV": None, "BASH_ENV": None,
