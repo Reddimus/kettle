@@ -590,6 +590,25 @@ pub trait LineLength {
     fn line_length(&self) -> Column;
 }
 
+impl grid::Row<Cell> {
+    /// Columns the output reader follows, including both cells of a wide
+    /// character but excluding the padding before a wide character wraps.
+    pub fn output_length(&self) -> Column {
+        let length = self.line_length();
+        if length < self.len() && self[length].flags.contains(Flags::WIDE_CHAR_SPACER) {
+            length + 1
+        } else if length > 0
+            && self[length - 1]
+                .flags
+                .contains(Flags::LEADING_WIDE_CHAR_SPACER)
+        {
+            length - 1
+        } else {
+            length
+        }
+    }
+}
+
 impl LineLength for grid::Row<Cell> {
     fn line_length(&self) -> Column {
         if self[Column(self.len() - 1)].flags.contains(Flags::WRAPLINE) {

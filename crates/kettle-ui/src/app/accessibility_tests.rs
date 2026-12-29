@@ -1740,6 +1740,7 @@ fn accessibility_erasing_a_word_allows_the_same_word_again() {
         assert_eq!(output, ["foo ready"], "{erase:?}");
     }
     for (erase, after, expected) in [
+        ("\rbar\r", "foo\x1b[K ready\r\n", "foo ready"),
         ("\r   \r", "foo\x1b[K ready\r\n", "foo ready"),
         ("\x1b[1;5H   \x1b[1;5H", "bar ready\r\n", "bar ready"),
         ("\r   \x1b[1;8H", " ready\r\n", "ready"),
@@ -1777,6 +1778,11 @@ fn accessibility_erasing_indented_text_allows_the_same_prefix_again() {
 
 #[test]
 fn accessibility_scrolling_a_partial_region_keeps_fixed_rows() {
+    let output = observed_output(&[
+        ("ab\u{754c}xyz\r\nxxxx5\x1b[2;6H", false),
+        ("\x1b[1;5H\x1b[K\x1b[?69h\x1b[1;4s\x1b[2;6H\x1b[T\r\n", true),
+    ]);
+    assert!(output.is_empty());
     for rows in [
         "ab\u{754c}\r\nxxxx5\x1b[?69h\x1b[1;4s\x1b[2;6H",
         "abc\u{754c}\r\nxxxx5\x1b[?69h\x1b[2;4s\x1b[2;6H",
@@ -1844,6 +1850,11 @@ fn accessibility_returning_to_an_unfinished_line_keeps_its_start() {
 
 #[test]
 fn accessibility_clearing_the_screen_does_not_read_the_old_prompt() {
+    let output = observed_output(&[
+        ("top\r\nfoo\r", false),
+        ("   \x1b[H\x1b[2Jfoo ready\r\n", true),
+    ]);
+    assert_eq!(output, ["foo ready"]);
     for (home, clear) in [
         ("", "\x1b[H\x1b[2J$ "),
         ("\x1b[H", "\x1b[2J$ "),

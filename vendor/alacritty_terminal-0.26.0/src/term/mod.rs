@@ -2249,7 +2249,7 @@ impl<T> Term<T> {
         if !self.grid.tracks_output() {
             return;
         }
-        let length = self.grid[line].line_length();
+        let length = self.grid[line].output_length();
         if length <= columns.start {
             self.grid.record_erase(line..line + 1, length.0);
         } else {

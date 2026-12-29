@@ -64,8 +64,13 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         if !reflow && columns < self.columns {
             self.record_erase(Line(0)..Line(self.lines as i32), columns);
         }
-        let before = (reflow && columns != self.columns && self.output.is_some())
-            .then(|| (self.cursor_row(), self.output_rows(0, &[])));
+        let before = (reflow && columns != self.columns && self.output.is_some()).then(|| {
+            (
+                self.cursor_row(),
+                self.output_distance(),
+                self.output_rows(0, &[]),
+            )
+        });
         let from_top = above_view.map_or(0, |above| self.total_lines() - above);
         let mut clamped = 0;
         let mut evicted = Vec::new();
@@ -85,8 +90,8 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         self.cursor.template = template;
         self.history_limit_on_growth = history_limit_on_growth;
 
-        if let Some((cursor, old)) = before {
-            self.reflow_output(revision, cursor, old, clamped, &evicted);
+        if let Some((cursor, distance, old)) = before {
+            self.reflow_output(revision, cursor, distance, old, clamped, &evicted);
         }
     }
 

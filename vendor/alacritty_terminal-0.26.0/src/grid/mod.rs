@@ -356,6 +356,11 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             .take(OUTPUT_READ_ROWS)
             .take_while(|(_, end)| end.wraps)
             .count();
+        // Discard old command text before a scroll can move unrelated rows here.
+        if let Some(output) = &mut self.output {
+            output.apply();
+            output.rows.clear();
+        }
         self.marked_line = MarkedLine {
             submitted: row,
             start: row - wraps as u64,
@@ -798,6 +803,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         self.scroll_up(&region, positions);
 
         // Reset rotated lines.
+        self.record_erase(Line(0)..Line::from(self.lines - positions), 0);
         for line in (0..(self.lines - positions)).map(Line::from) {
             self.raw[line].reset(&self.cursor.template);
         }

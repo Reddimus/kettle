@@ -13,7 +13,7 @@ use std::ops::ControlFlow;
 pub use alacritty_terminal::grid::OutputSnapshot;
 use alacritty_terminal::grid::{Dimensions, Grid, ObservedOutput, PreviousRow, Row};
 use alacritty_terminal::index::{Column, Line};
-use alacritty_terminal::term::cell::{Cell, Flags, LineLength};
+use alacritty_terminal::term::cell::{Cell, Flags};
 
 /// True for a cell that only pads out a wide glyph (the trailing space cell, or
 /// the leading spacer used when a wide glyph would straddle the last column).
@@ -62,18 +62,7 @@ pub struct OutputHistory {
 // A deletion can leave any prefix intact. Compare visible text without
 // retaining the contents of a background pane or a command being typed.
 fn prefixes(cells: &Row<Cell>) -> impl ExactSizeIterator<Item = u64> + '_ {
-    let padding = cells[Column(cells.len() - 1)]
-        .flags
-        .contains(Flags::LEADING_WIDE_CHAR_SPACER);
-    let mut length = cells.line_length().0.saturating_sub(usize::from(padding));
-    // A margin scroll can put more text just past the final wide glyph.
-    if length < cells.len()
-        && cells[Column(length)]
-            .flags
-            .contains(Flags::WIDE_CHAR_SPACER)
-    {
-        length += 1;
-    }
+    let length = cells.output_length().0;
     cells.into_iter().take(length).map(cell_hash)
 }
 
@@ -91,12 +80,13 @@ fn cell_hash(cell: &Cell) -> u64 {
     if !is_spacer(cell.flags) {
         spoken_cell(cell).hash(&mut hash);
     }
-    hash.finish()
+    hash.finish().max(1)
 }
 
 fn previous_row(cells: &Row<Cell>) -> PreviousRow {
     PreviousRow {
         hashes: prefixes(cells).collect(),
+        boundary: 0,
         joined: 0,
         wrapped: cells[Column(cells.len() - 1)]
             .flags
@@ -111,10 +101,12 @@ fn unread_from(old: &PreviousRow, cells: &Row<Cell>) -> usize {
     let blank = cell_hash(&Cell::default());
     let matching = current
         .zip(&old.hashes)
-        .take_while(|(new, old)| new == *old || *new == blank)
+        .take_while(|(new, old)| new == *old || *new == blank || **old == PreviousRow::UNTRACKED)
         .count();
     if matching == n {
         n
+    } else if matching >= old.boundary {
+        old.boundary
     } else if matching >= old.joined {
         old.joined
     } else {
@@ -155,12 +147,14 @@ impl OutputHistory {
             .min(OUTPUT_READ_ROWS as usize);
         let (back, output) = if let Some(mut seen) = seen {
             if let Some(end) = input {
-                saved.rows.clear();
                 seen.row = grid.first_output_row(end).min(row);
             } else {
                 seen.row = saved.reader;
             }
             let (_, output) = read_output(grid, Some(seen), None, Some(saved));
+            if input.is_some() {
+                saved.rows.clear();
+            }
             let left = row.saturating_sub(seen.row) as usize;
             saved.rows.drain(..left.min(saved.rows.len()));
             // A redraw can replace a completed row before the cursor returns
@@ -208,7 +202,7 @@ impl OutputHistory {
             saved.rows.push_front(previous_row(cells));
             ControlFlow::<()>::Continue(())
         });
-        // A redraw can clear the saved prefix with ordinary spaces.
+        // A redraw can replace the saved prefix, even with ordinary spaces.
         if let Some(dirty) = &saved.changed {
             let from = dirty.start.saturating_sub(row) as usize;
             let end = saved.rows.len().min(dirty.end.saturating_sub(row) as usize);
@@ -219,12 +213,13 @@ impl OutputHistory {
                     let mut erased = None;
                     for (i, (cell, old)) in cells.into_iter().zip(&mut previous.hashes).enumerate()
                     {
-                        if *old != blank
-                            && !is_spacer(cell.flags)
-                            && spoken_cell(cell) == (' ', &[])
-                        {
+                        if *old == PreviousRow::UNTRACKED {
+                            *old = cell_hash(cell);
+                        } else if *old != blank && *old != cell_hash(cell) {
                             *old = blank;
-                            erased.get_or_insert(i);
+                            if !is_spacer(cell.flags) && spoken_cell(cell) == (' ', &[]) {
+                                erased.get_or_insert(i);
+                            }
                         }
                     }
                     if let Some(from) = erased {
@@ -233,10 +228,11 @@ impl OutputHistory {
                                 previous.hashes.pop();
                             }
                         }
-                        if previous.joined == 0 || from < previous.joined {
-                            previous.joined = from;
+                        if previous.boundary == 0 || from < previous.boundary {
+                            previous.boundary = from;
                         }
-                        previous.joined = previous.joined.min(previous.hashes.len());
+                        previous.boundary = previous.boundary.min(previous.hashes.len());
+                        previous.joined = previous.joined.min(previous.boundary);
                     }
                     ControlFlow::<()>::Continue(())
                 });
@@ -274,25 +270,44 @@ fn read_output(
     let Some(seen) = seen.filter(|seen| seen.row < now.row) else {
         return (now, NewOutput::Lines(Vec::new()));
     };
-    let first = seen
+    let mut first = seen
         .row
         .max(origin)
         .max(input.map_or(0, |row| row.saturating_add(1)));
     if first >= now.row {
         return (now, NewOutput::Lines(Vec::new()));
     }
+    let line_of = |row: u64| Line(((row - origin) as i64 - history as i64) as i32);
+    let previous = |row: u64| {
+        let saved = prior?;
+        if row < saved.reader {
+            let distance = (saved.reader - row) as usize;
+            saved.above.get(saved.above.len().checked_sub(distance)?)
+        } else {
+            saved.rows.get((row - saved.reader) as usize)
+        }
+    };
+    // Resizing can put the start of a long, already read wrap inside the batch.
+    while now.row - first > OUTPUT_READ_ROWS
+        && let Some(old) = previous(first)
+        && old.wrapped
+        && grid.with_row(line_of(first), |cells| {
+            unread_from(old, cells) == cells.output_length().0
+        })
+    {
+        first += 1;
+    }
     if now.row - first > OUTPUT_READ_ROWS {
         return (now, NewOutput::Many(now.row - first));
     }
     let (mut text, mut lines) = (String::new(), Vec::new());
-    let line_of = |row: u64| Line(((row - origin) as i64 - history as i64) as i32);
     let _ = grid.visit_rows(line_of(first)..line_of(now.row), |line, cells| {
         let row = (origin + history).saturating_add_signed(i64::from(line.0));
         if prior.is_some_and(|saved| saved.archived.iter().any(|lines| lines.contains(&row))) {
             return ControlFlow::Continue(());
         }
         text.clear();
-        let from = if let Some(old) = prior.and_then(|h| h.rows.get((row - seen.row) as usize)) {
+        let from = if let Some(old) = previous(row) {
             unread_from(old, cells)
         } else if prior.is_none() && row == seen.row {
             seen.column
@@ -792,6 +807,47 @@ mod tests {
     }
 
     #[test]
+    fn reflow_counts_only_new_rows_in_a_large_batch() {
+        for count in [1, OUTPUT_READ_ROWS + 1] {
+            let (mut term, mut parser, mut history) = output_reader(8, 4);
+            parser.advance(&mut term, &vec![b'x'; OUTPUT_READ_ROWS as usize * 4 - 1]);
+            let (seen, _) = history.read(term.output_snapshot(), None, None);
+            term.resize(TermSize::new(4, 4));
+            let text = if count == 1 {
+                "ok\r\n".to_owned()
+            } else {
+                "!\r\n".repeat(count as usize)
+            };
+            parser.advance(&mut term, text.as_bytes());
+            let (_, output) = history.read(term.output_snapshot(), Some(seen), None);
+            let expected = if count == 1 {
+                NewOutput::Lines(vec!["o".into(), "k".into()])
+            } else {
+                NewOutput::Many(count)
+            };
+            assert_eq!(output, expected);
+        }
+    }
+
+    #[test]
+    fn a_long_wrapped_line_does_not_become_new_output_on_resize() {
+        for width in [6, 16] {
+            let (mut term, mut parser, mut history) = output_reader(8, 4);
+            parser.advance(
+                &mut term,
+                &vec![b'x'; (OUTPUT_READ_ROWS as usize + 1) * 8 + 1],
+            );
+            let (seen, _) = history.read(term.output_snapshot(), None, None);
+            term.resize(TermSize::new(width, 4));
+            let (seen, output) = history.read(term.output_snapshot(), Some(seen), None);
+            assert_eq!(output, NewOutput::Lines(vec![]));
+            parser.advance(&mut term, b"ok\r\n");
+            let (_, output) = history.read(term.output_snapshot(), Some(seen), None);
+            assert_eq!(output, NewOutput::Lines(vec!["ok".into()]));
+        }
+    }
+
+    #[test]
     fn moving_spoken_rows_past_the_reader_does_not_announce_them_again() {
         for (initial, edit, width, height, finish) in [
             ("12345678\r\nbravo", "\x1b[Habcdefghx", 16, 4, "\r\n"),
@@ -874,6 +930,17 @@ mod tests {
             let (_, output) = history.read(term.output_snapshot(), Some(seen), Some(end));
             assert_eq!(output, NewOutput::Lines(vec!["ready".into()]), "{typed:?}");
         }
+    }
+
+    #[test]
+    fn a_scroll_after_enter_does_not_read_the_row_above_the_command_again() {
+        let (mut term, mut parser, mut history) = output_reader(40, 4);
+        parser.advance(&mut term, b"ok\r\npwd");
+        let (seen, _) = history.read(term.output_snapshot(), None, None);
+        let input = term.mark_cursor_line();
+        parser.advance(&mut term, b"\r\n\x1b[T\x1b[2Kready\r\n");
+        let (_, output) = history.read(term.output_snapshot(), Some(seen), Some(input));
+        assert_eq!(output, NewOutput::Lines(vec!["ready".into()]));
     }
 
     #[test]
@@ -1067,6 +1134,13 @@ mod tests {
         let redraw = "\x1b[2K".repeat(OUTPUT_READ_ROWS as usize) + "done\r\n";
         for (initial, edit, width, finish, expected) in [
             ("pwd\r\n/home", "", 16, "\x1b[T\r\n", ""),
+            (
+                "12345678abcdef",
+                "\x1b[2;5H\x1b[X",
+                20,
+                "\x1b[1;9Hready\x1b[K\r\n",
+                "ready",
+            ),
             (
                 "\x1b[?1049hfoo\r",
                 "\x1b[@",

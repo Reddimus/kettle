@@ -92,11 +92,17 @@ impl OutputRow {
 #[derive(Clone, Debug, Default)]
 pub struct PreviousRow {
     pub hashes: Vec<u64>,
+    /// The first edit, which can follow a prefix joined by a resize.
+    pub boundary: usize,
+    /// The part already read on preceding rows before they were joined.
     pub joined: usize,
     pub wrapped: bool,
 }
 
 impl PreviousRow {
+    /// Already observed, but outside the rows retained for comparison.
+    pub const UNTRACKED: u64 = 0;
+
     fn remap(origin: &OutputRow, first: u64, saved: &mut VecDeque<Self>, blank: u64) -> Self {
         let index = |row: u64| usize::try_from(row.checked_sub(first)?).ok();
         if origin.edited == usize::MAX || origin.keep == 0 && origin.columns.is_empty() {
@@ -107,6 +113,7 @@ impl PreviousRow {
                 old = std::mem::take(row);
                 if origin.keep != usize::MAX {
                     old.hashes.truncate(origin.keep);
+                    old.boundary = old.boundary.min(origin.keep);
                     old.joined = old.joined.min(origin.keep);
                     old.wrapped = false;
                 }
@@ -141,14 +148,18 @@ impl PreviousRow {
                 hashes.pop();
             }
         }
-        let joined = prior.map_or(0, |row| row.joined);
-        let boundary = if joined == 0 {
+        let previous = prior.map_or(0, |row| row.boundary);
+        let boundary = if previous == 0 {
             origin.edited
         } else {
-            joined.min(origin.edited)
+            previous.min(origin.edited)
         };
         Self {
-            joined: boundary.min(hashes.len()),
+            boundary: boundary.min(hashes.len()),
+            joined: prior
+                .map_or(0, |row| row.joined)
+                .min(boundary)
+                .min(hashes.len()),
             hashes,
             wrapped,
         }
@@ -187,9 +198,18 @@ impl ObservedOutput {
         changed.end = changed.end.max(rows.end);
     }
 
+    fn mark(&mut self) -> u64 {
+        if let Some(OutputChange::Reflow { row, origin, .. }) = &self.pending {
+            (*row).max(*origin)
+        } else {
+            self.apply();
+            self.reader
+        }
+    }
+
     // Coalesce consecutive edits or resizes. Apply one before the other
     // so an erase always addresses the layout it was issued in.
-    fn apply(&mut self) {
+    pub(super) fn apply(&mut self) {
         match self.pending.take() {
             Some(OutputChange::Rows(start, rows)) => {
                 let first = self.reader.saturating_sub(self.above.len() as u64);
@@ -265,14 +285,18 @@ impl ObservedOutput {
                 &mut self.rows
             };
             let mut column = 0;
+            let mut joined = 0usize;
             let mut edited = false;
             let mut connected = true;
             while let Some(part) = old.pop_front() {
                 // A new wrap can overwrite a separate line with its own saved prefix.
                 if connected {
                     if part.joined > 0 && !edited {
-                        column = saved.len() + part.joined;
-                        edited = part.joined < part.hashes.len();
+                        joined = saved.len() + part.joined;
+                    }
+                    if part.boundary > 0 && !edited {
+                        column = saved.len() + part.boundary;
+                        edited = part.boundary < part.hashes.len();
                     }
                     saved.extend(part.hashes);
                     connected = part.wrapped;
@@ -283,6 +307,7 @@ impl ObservedOutput {
                 }
                 if previous == mark && !edited {
                     column = saved.len();
+                    joined = column;
                 }
             }
             let mut hashes = saved.drain(..);
@@ -294,12 +319,14 @@ impl ObservedOutput {
                 rows.push_back(PreviousRow {
                     wrapped: end.wraps && hashes.len() >= width,
                     hashes: hashes.by_ref().take(width).collect(),
-                    joined: column.min(width),
+                    boundary: column.min(width),
+                    joined: joined.min(width),
                 });
                 if !end.wraps {
                     break;
                 }
                 column = column.saturating_sub(width);
+                joined = joined.saturating_sub(width);
             }
         }
     }
@@ -425,15 +452,36 @@ impl<T> Grid<T> {
         for row in self.output_rows_mut(rows) {
             row.keep = row.keep.min(keep);
             row.columns.truncate(keep.saturating_sub(row.edited));
+            if row.columns.is_empty() {
+                row.edited = usize::MAX;
+            }
         }
     }
 }
 
 impl<T: GridCell + Default + PartialEq> Grid<T> {
+    pub(super) fn output_distance(&mut self) -> Option<usize> {
+        let mark = self.output.as_mut()?.mark();
+        if self.cursor_row().abs_diff(mark) > OUTPUT_READ_ROWS as u64 || mark < self.history_origin
+        {
+            return None;
+        }
+        let from = Line((mark as i64 - self.document_row(Line(0)) as i64) as i32);
+        let mut distance = 0;
+        for (at, end) in self.row_ends(from..self.cursor.point.line + OUTPUT_READ_ROWS) {
+            if !end.wraps {
+                return Some(distance + self.row_occupied(at).0);
+            }
+            distance += self.columns - usize::from(end.leading_spacer);
+        }
+        None
+    }
+
     pub(super) fn reflow_output(
         &mut self,
         revision: u64,
         cursor: u64,
+        distance: Option<usize>,
         (mut before, old): (Vec<u64>, usize),
         clamped: usize,
         evicted: &[RowEnd],
@@ -477,16 +525,31 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         }
         // A moved row may have been cleared with ordinary spaces.
         output.changed = Some(0..u64::MAX);
-        if matches!(output.pending, Some(OutputChange::Rows(..))) {
-            output.apply();
-        }
-        let mark = match &output.pending {
-            Some(OutputChange::Reflow { row, origin, .. }) => (*row).max(*origin),
-            _ => output.reader,
+        let mark = output.mark();
+        let anchor = containing(mark)
+            .and_then(|i| Some((i, remap(i)?)))
+            .filter(|&(i, start)| {
+                mapped.saturating_sub(start) < OUTPUT_READ_ROWS as u64
+                    && (output.pending.is_some() || mark - before[i] <= output.above.len() as u64)
+            });
+        // The start of a long soft wrap may be outside the saved rows.
+        // Line up its observed suffix at the next hard break in both layouts.
+        let next = before.partition_point(|&start| start <= mark);
+        let edge = remap(next).and_then(|row| row.checked_sub(1));
+        let floor = if mark > cursor {
+            mapped.max(self.history_origin)
+        } else {
+            self.history_origin
         };
-        if let Some(i) = containing(mark)
-            && let Some(row) = remap(i)
+        if anchor.is_none()
+            && let Some(distance) = distance
+            && let Some(edge) = edge.filter(|&r| r >= floor)
         {
+            before.drain(..next);
+            self.reflow_tail(before, cursor, floor, edge, distance);
+            return;
+        }
+        if let Some((i, row)) = anchor {
             let top = self.history_origin + self.history_size() as u64;
             // A later scroll may carry a row above the reader past it.
             // Include complete logical lines that fit the window in both layouts.
@@ -536,11 +599,98 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                 ends,
             });
         } else {
+            let output = self.output.as_mut().unwrap();
             output.pending = None;
             output.above.clear();
             output.rows.clear();
-            output.reader = self.history_origin;
+            // Widening can drop the end of a wrap below the cursor.
+            output.reader = if mark >= cursor {
+                mapped.max(self.history_origin)
+            } else {
+                self.history_origin
+            };
         }
+    }
+
+    fn reflow_tail(
+        &mut self,
+        mut starts: Vec<u64>,
+        cursor: u64,
+        floor: u64,
+        mut edge: u64,
+        mut distance: usize,
+    ) {
+        let mut output = self.output.take().unwrap();
+        output.apply();
+        // A previous reflow can leave complete, already observed rows here.
+        let end = cursor.min(
+            starts
+                .first()
+                .copied()
+                .unwrap_or(u64::MAX)
+                .saturating_sub(1),
+        );
+        while output.reader < end && output.rows.front().is_some_and(|old| old.wrapped) {
+            let old = output.rows.pop_front().unwrap();
+            distance = distance.saturating_sub(old.hashes.len());
+            output.above.push_back(old);
+            output.reader += 1;
+        }
+        let top = self.document_row(Line(0));
+        let mut line = Line((edge as i64 - top as i64) as i32);
+        let mut offset = self.row_occupied(line).0;
+        for (_, end) in self.row_ends(line - OUTPUT_READ_ROWS..line).rev() {
+            if offset >= distance || !end.wraps || edge == floor {
+                break;
+            }
+            offset += self.columns - usize::from(end.leading_spacer);
+            edge -= 1;
+            line -= 1;
+        }
+        if offset < distance {
+            output.rows.clear();
+        }
+        let mut older = mem::take(&mut output.above)
+            .into_iter()
+            .rev()
+            .take_while(|row| row.wrapped)
+            .flat_map(|old| old.hashes.into_iter().rev());
+        let mut saved = output.rows.pop_front().unwrap_or_default();
+        let width = offset.saturating_sub(distance);
+        let mut prefix: Vec<_> = older.by_ref().take(width).collect();
+        // A very wide pane can join history from beyond the saved rows.
+        prefix.resize(width, PreviousRow::UNTRACKED);
+        prefix.reverse();
+        saved.boundary += width;
+        saved.joined += width;
+        prefix.append(&mut saved.hashes);
+        saved.hashes = prefix;
+        output.rows.push_front(saved);
+        starts.insert(0, output.reader);
+        let ends: Vec<_> = self
+            .row_ends(line..)
+            .take(OUTPUT_READ_ROWS)
+            .map(|(_, end)| end)
+            .collect();
+        output.reflow(edge, &starts, self.columns, &ends);
+        for (_, end) in self
+            .row_ends(line - OUTPUT_READ_ROWS..line)
+            .rev()
+            .take_while(|(_, end)| end.wraps)
+        {
+            let width = self.columns - usize::from(end.leading_spacer);
+            let mut hashes: Vec<_> = older.by_ref().take(width).collect();
+            if hashes.len() != width {
+                break;
+            }
+            hashes.reverse();
+            output.above.push_front(PreviousRow {
+                hashes,
+                wrapped: true,
+                ..PreviousRow::default()
+            });
+        }
+        self.output = Some(output);
     }
 
     // Hard breaks stay in order relative to the cursor, including those
