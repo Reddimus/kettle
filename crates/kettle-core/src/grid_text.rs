@@ -178,14 +178,11 @@ impl OutputHistory {
             // A redraw can replace a completed row before the cursor returns
             // to it. Compare against the earlier text, including any erases.
             let back = saved.reader.saturating_sub(row) as usize;
-            if back <= saved.above.len() {
-                for old in saved.above.drain(saved.above.len() - back..).rev() {
-                    saved.rows.push_front(old);
-                }
-                (0, output)
-            } else {
-                (limit.min(back), output)
+            let kept = back.min(saved.above.len());
+            for old in saved.above.drain(saved.above.len() - kept..).rev() {
+                saved.rows.push_front(old);
             }
+            (limit.min(back - kept), output)
         } else {
             (limit, NewOutput::Lines(Vec::new()))
         };
@@ -966,6 +963,18 @@ mod tests {
     }
 
     #[test]
+    fn moving_above_the_saved_rows_keeps_changes_in_the_overlap() {
+        let (mut term, mut parser, mut history) = output_reader(40, OUTPUT_READ_ROWS as usize + 2);
+        parser.advance(&mut term, b"old\r\nold\x1b[999B");
+        let (seen, _) = history.read(term.output_snapshot(), None, None);
+        parser.advance(&mut term, b"\x1b[2;1H\x1b[2Kresult\x1b[H");
+        let (seen, _) = history.read(term.output_snapshot(), Some(seen), None);
+        parser.advance(&mut term, b"\r\n\r\n");
+        let (_, output) = history.read(term.output_snapshot(), Some(seen), None);
+        assert_eq!(output, NewOutput::Lines(vec!["result".into()]));
+    }
+
+    #[test]
     fn output_after_a_resize_can_repeat_discarded_rows() {
         for (refresh, restore) in [(false, false), (true, false), (false, true)] {
             let (mut term, mut parser, mut history) = output_reader(20, 4);
@@ -1418,6 +1427,7 @@ mod tests {
         let top = "1234567890\r\nbravo\r\ncharlie\r\ndelta\x1b[H";
         let moved = "1234567890\r\nalpha\r\nbravo\r\ncharlie\x1b[H";
         for (width, initial, movement, after, finish, want) in [
+            (40, "foo\r", "\x1b[Sfoo ready\r\n", 41, "", "foo ready"),
             (20, long, "\x1b[H", 4, "\rbrav\r\n", "brav"),
             (10, top, "", 8, "\rbravo\r\n", "bravo"),
             (10, top, "", 8, "\x1b[1;3Hready\r\n", "ready"),

@@ -199,12 +199,23 @@ impl ObservedOutput {
         changed.end = changed.end.max(rows.end);
     }
 
-    pub(super) fn mark(&mut self) -> u64 {
-        if let Some(OutputChange::Reflow { row, origin, .. }) = &self.pending {
-            (*row).max(*origin)
-        } else {
-            self.apply();
-            self.reader
+    pub(super) fn mark(&mut self, origin: u64) -> u64 {
+        if let Some(OutputChange::Reflow { row, .. }) = &self.pending
+            && *row >= origin
+        {
+            return *row;
+        }
+        self.apply();
+        self.discard_before(origin);
+        self.reader
+    }
+
+    fn discard_before(&mut self, origin: u64) {
+        if self.reader < origin {
+            self.above.clear();
+            self.rows
+                .drain(..((origin - self.reader) as usize).min(self.rows.len()));
+            self.reader = origin;
         }
     }
 
@@ -225,12 +236,7 @@ impl ObservedOutput {
                 ..
             }) => {
                 self.reflow(row, &starts, columns, &ends);
-                if row < origin {
-                    self.above.clear();
-                    self.rows
-                        .drain(..((origin - row) as usize).min(self.rows.len()));
-                    self.reader = origin;
-                }
+                self.discard_before(origin);
             }
             None => return,
         }
@@ -493,7 +499,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
     pub(super) fn reflow_output(
         &mut self,
         revision: u64,
-        cursor: u64,
+        (cursor, mark): (u64, u64),
         (reader, column, distance, reply, start): (u64, usize, Option<usize>, u64, u64),
         (mut before, old): (Vec<u64>, usize),
         clamped: usize,
@@ -540,7 +546,6 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         }
         // A moved row may have been cleared with ordinary spaces.
         output.changed = Some(0..u64::MAX);
-        let mark = output.mark();
         let anchor = containing(mark)
             .and_then(|i| Some((i, remap(i)?)))
             .filter(|&(i, start)| {
