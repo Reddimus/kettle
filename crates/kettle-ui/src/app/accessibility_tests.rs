@@ -1779,6 +1779,11 @@ fn accessibility_erasing_indented_text_allows_the_same_prefix_again() {
 #[test]
 fn accessibility_scrolling_a_partial_region_keeps_fixed_rows() {
     let output = observed_output(&[
+        ("aaaabbbbcc\r\nxxxx\x1b[?69h\x1b[5;10s\x1b[2;11H", false),
+        ("\x1b[T\x1b[1;5H\x1b[K\x1b[2;11H yes\r\n", true),
+    ]);
+    assert_eq!(output, ["yes"]);
+    let output = observed_output(&[
         ("ab\u{754c}xyz\r\nxxxx5\x1b[2;6H", false),
         ("\x1b[1;5H\x1b[K\x1b[?69h\x1b[1;4s\x1b[2;6H\x1b[T\r\n", true),
     ]);

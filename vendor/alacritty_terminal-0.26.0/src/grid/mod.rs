@@ -357,9 +357,13 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             .take_while(|(_, end)| end.wraps)
             .count();
         // Discard old command text before a scroll can move unrelated rows here.
-        if let Some(output) = &mut self.output {
-            output.apply();
-            output.rows.clear();
+        if self.tracks_output() {
+            let following = self
+                .row_ends(self.cursor.point.line..)
+                .take(OUTPUT_READ_ROWS)
+                .take_while(|(_, end)| end.wraps)
+                .count();
+            self.forget_command(row - wraps as u64..row + following as u64 + 1);
         }
         self.marked_line = MarkedLine {
             submitted: row,

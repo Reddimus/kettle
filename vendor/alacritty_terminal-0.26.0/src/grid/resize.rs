@@ -64,20 +64,32 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         if !reflow && columns < self.columns {
             self.record_erase(Line(0)..Line(self.lines as i32), columns);
         }
+        let from_top = above_view.map_or(0, |above| self.total_lines() - above);
+        // Count rows from the viewport, the reader and the start of a reply.
+        let mut below = [from_top, 0, 0];
         let before = (reflow && columns != self.columns && self.output.is_some()).then(|| {
+            let mark = self.output.as_mut().unwrap().mark();
+            let bottom = self.document_row(Line(self.lines as i32));
+            let remaining = |row: u64| bottom.saturating_sub(row.max(self.history_origin)) as usize;
+            below[1] = remaining(mark);
+            if self.marked_line.end >= mark && !self.marked_line.open {
+                below[2] = remaining(self.marked_line.end + 1);
+            }
             (
                 self.cursor_row(),
-                self.output_distance(),
+                self.output_distance(mark),
                 self.output_rows(0, &[]),
             )
         });
-        let from_top = above_view.map_or(0, |above| self.total_lines() - above);
         let mut clamped = 0;
         let mut evicted = Vec::new();
         match self.columns.cmp(&columns) {
-            Ordering::Less => self.grow_columns(reflow, columns, from_top.saturating_sub(1)),
+            Ordering::Less => {
+                below[0] = from_top.saturating_sub(1);
+                self.grow_columns(reflow, columns, &mut below);
+            }
             Ordering::Greater => {
-                clamped = self.shrink_columns(reflow, columns, from_top, &mut evicted)
+                clamped = self.shrink_columns(reflow, columns, &mut below, &mut evicted)
             }
             Ordering::Equal => (),
         }
@@ -91,7 +103,16 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         self.history_limit_on_growth = history_limit_on_growth;
 
         if let Some((cursor, distance, old)) = before {
-            self.reflow_output(revision, cursor, distance, old, clamped, &evicted);
+            let bottom = self.document_row(Line(self.lines as i32));
+            let [_, reader, reply] = below.map(|n| bottom.saturating_sub(n as u64));
+            self.reflow_output(
+                revision,
+                cursor,
+                (reader, reply, distance),
+                old,
+                clamped,
+                &evicted,
+            );
         }
     }
 
@@ -140,22 +161,24 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
     /// the row count below the anchor. Returns the open newest line's
     /// carry cells (fewer than `to`) to start the hot pass and the cold rows
     /// at the new width.
-    fn reflow_cold(&mut self, to: usize, below: &mut usize) -> (Vec<T>, usize) {
+    fn reflow_cold(&mut self, to: usize, below: &mut [usize; 3]) -> (Vec<T>, usize) {
         let ring = self.raw.ring_len();
         let Some(store) = self.raw.cold_mut() else {
             return (Vec::new(), 0);
         };
-        let first_below = match below.checked_sub(ring) {
+        let starts = below.map(|n| match n.checked_sub(ring) {
             Some(rows) if rows > 0 => store.end().saturating_sub(rows as u64),
             _ => u64::MAX,
-        };
-        let moved = store.reflow(to, first_below);
-        *below = (*below as i64 + moved.offset).max(0) as usize;
+        });
+        let (offset, carry) = store.reflow_anchors(to, starts);
+        for (rows, delta) in below.iter_mut().zip(offset) {
+            *rows = (*rows as i64 + delta).max(0) as usize;
+        }
         let rows_above = usize::try_from(store.rows()).unwrap_or(usize::MAX);
-        let carry = if moved.carry.is_empty() {
+        let carry = if carry.is_empty() {
             Vec::new()
         } else {
-            T::from_cold_cells(moved.carry).expect("only grids of cells keep cold rows")
+            T::from_cold_cells(carry).expect("only grids of cells keep cold rows")
         };
         (carry, rows_above)
     }
@@ -260,7 +283,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
     }
 
     /// Grow number of columns in each row, reflowing if necessary.
-    fn grow_columns(&mut self, reflow: bool, columns: usize, mut below: usize) {
+    fn grow_columns(&mut self, reflow: bool, columns: usize, below: &mut [usize; 3]) {
         // Check if a row needs to be wrapped.
         let should_reflow = |row: &Row<T>| -> bool {
             let len = Column(row.len());
@@ -268,7 +291,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         };
 
         self.columns = columns;
-        let (carry, rows_above) = self.reflow_cold(columns, &mut below);
+        let (carry, rows_above) = self.reflow_cold(columns, below);
 
         let mut reversed: Vec<Row<T>> =
             Vec::with_capacity(self.raw.ring_len() + usize::from(!carry.is_empty()));
@@ -354,14 +377,18 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                 let line_delta = self.cursor.point.line - target.line;
 
                 if line_delta != 0 && row.is_clear() {
-                    below = below.saturating_sub(1);
+                    for rows in below.iter_mut() {
+                        *rows = rows.saturating_sub(1);
+                    }
                     continue;
                 }
 
                 cursor_line_delta += line_delta.0 as usize;
             } else if row.is_clear() {
-                if i < below {
-                    below -= 1;
+                for rows in below.iter_mut() {
+                    if i < *rows {
+                        *rows -= 1;
+                    }
                 }
 
                 // Rotate cursor down if content below them was pulled from history.
@@ -385,6 +412,9 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         let filled = reversed.len().saturating_add(rows_above);
         if filled < self.lines {
             let delta = (self.lines - filled) as i32;
+            for rows in &mut below[1..] {
+                *rows += delta as usize;
+            }
             self.cursor.point.line = max(self.cursor.point.line - delta, Line(0));
             reversed.resize_with(reversed.len() + delta as usize, || Row::new(columns));
         }
@@ -400,7 +430,9 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             let overflow = cursor_line_delta.saturating_sub(available);
             // `reversed` is oldest-first, so truncation drops bottom rows.
             reversed.truncate(reversed.len() + overflow - cursor_line_delta);
-            below = below.saturating_sub(cursor_line_delta - overflow);
+            for rows in below.iter_mut() {
+                *rows = rows.saturating_sub(cursor_line_delta - overflow);
+            }
             self.cursor.point.line = max(self.cursor.point.line - overflow, Line(0));
         }
 
@@ -426,7 +458,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         }
 
         // Clamp display offset in case lines above it got merged.
-        self.display_offset = min(below.saturating_sub(self.lines - 1), self.history_size());
+        self.display_offset = min(below[0].saturating_sub(self.lines - 1), self.history_size());
     }
 
     /// Shrink number of columns in each row, reflowing if necessary.
@@ -434,11 +466,11 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         &mut self,
         reflow: bool,
         columns: usize,
-        mut below: usize,
+        below: &mut [usize; 3],
         evicted: &mut Vec<RowEnd>,
     ) -> usize {
         self.columns = columns;
-        let (carry, _) = self.reflow_cold(columns, &mut below);
+        let (carry, _) = self.reflow_cold(columns, below);
 
         // Remove the linewrap special case, by moving the cursor outside of the grid.
         if self.cursor.input_needs_wrap && reflow {
@@ -576,8 +608,10 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                     }
                     row = Row::from_vec(wrapped, occ);
 
-                    if i < below {
-                        below += 1;
+                    for rows in below.iter_mut() {
+                        if i < *rows {
+                            *rows += 1;
+                        }
                     }
                 }
             }
@@ -604,7 +638,9 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             if room > 0 {
                 reversed.drain(..room);
 
-                below = below.saturating_sub(room);
+                for rows in below.iter_mut() {
+                    *rows = rows.saturating_sub(room);
+                }
             }
         }
         // Reflow can produce more rows than the history holds — narrowing wraps
@@ -639,7 +675,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         self.raw.replace_inner(reversed);
 
         // Clamp display offset in case some lines went off.
-        self.display_offset = min(below.saturating_sub(self.lines), self.history_size());
+        self.display_offset = min(below[0].saturating_sub(self.lines), self.history_size());
 
         // Reflow the primary cursor, or clamp it if reflow is disabled.
         if !reflow {

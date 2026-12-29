@@ -4904,10 +4904,16 @@ impl ColdStore {
     /// (decoding only the blocks it overlaps) and irregular runs (plus the
     /// line after each run) decode cells.
     pub fn reflow(&mut self, to: usize, below: u64) -> Reflowed {
+        let ([offset, ..], carry) = self.reflow_anchors(to, [below, u64::MAX, u64::MAX]);
+        Reflowed { offset, carry }
+    }
+
+    // Recount the viewport, reader and command boundary in one pass over the layout records.
+    pub(crate) fn reflow_anchors(&mut self, to: usize, below: [u64; 3]) -> ([i64; 3], Vec<Cell>) {
         let to = to.clamp(1, codec::MAX_WIDTH);
         let from = self.width;
         if from == to {
-            return Reflowed::default();
+            return Default::default();
         }
         self.seal();
         self.open_reflow_pos = None;
@@ -4923,7 +4929,7 @@ impl ColdStore {
             self.line_open = false;
             self.open_ends_lead = false;
             self.carry = LineCarry::default();
-            return Reflowed::default();
+            return Default::default();
         }
 
         debug_assert!(from >= 2 && to >= 2, "lazy reflow requires width >= 2");
@@ -4940,7 +4946,7 @@ impl ColdStore {
             mem::take(&mut self.blocks).into_iter().map(Some).collect();
         let num_old = old_blocks.len();
         let mut new_blocks: VecDeque<Entry> = VecDeque::with_capacity(num_old);
-        let mut offset = 0i64;
+        let mut offset = [0i64; 3];
         let mut out_carry: Vec<Cell> = Vec::new();
         let mut new_line_open = was_open;
         let mut new_open_ends_lead = was_open_ends_lead;
@@ -5042,7 +5048,7 @@ impl ColdStore {
                                new_blocks: &mut VecDeque<Entry>,
                                new_row_cursor: &mut u64,
                                next_id: &mut u64,
-                               offset: &mut i64,
+                               offset: &mut [i64; 3],
                                out_carry: &mut Vec<Cell>,
                                new_line_open: &mut bool,
                                new_open_ends_lead: &mut bool,
@@ -5059,8 +5065,10 @@ impl ColdStore {
                 (r, a, Vec::new())
             };
             for (j, a) in attribution.into_iter().enumerate() {
-                if irreg_first_id + j as u64 >= below {
-                    *offset += i64::from(a);
+                for (delta, anchor) in offset.iter_mut().zip(below) {
+                    if irreg_first_id + j as u64 >= anchor {
+                        *delta += i64::from(a);
+                    }
                 }
             }
             if open {
@@ -5167,7 +5175,9 @@ impl ColdStore {
                     && enc.cuts.is_empty()
                     && enc.uses.is_empty()
                     && !(is_last_block && was_open)
-                    && (entry_ref.start >= below || entry_ref.end() <= below)
+                    && below
+                        .into_iter()
+                        .all(|anchor| entry_ref.start >= anchor || entry_ref.end() <= anchor)
                 {
                     codec::recount_layout_fast(
                         &enc.block,
@@ -5195,8 +5205,10 @@ impl ColdStore {
                     &mut next_id,
                 );
                 let mut moved = old_blocks[bi].take().unwrap();
-                if moved.start >= below {
-                    offset += new_rows as i64 - moved.rows as i64;
+                for (delta, anchor) in offset.iter_mut().zip(below) {
+                    if moved.start >= anchor {
+                        *delta += new_rows as i64 - moved.rows as i64;
+                    }
                 }
                 old_row_cursor = moved.end();
                 moved.start = new_row_cursor;
@@ -5395,7 +5407,8 @@ impl ColdStore {
                 let line_start = old_row_cursor;
                 let line_end = line_start + old_k;
                 old_row_cursor = line_end;
-                let below_count = line_end.saturating_sub(max(line_start, below));
+                let below_counts =
+                    below.map(|anchor| line_end.saturating_sub(max(line_start, anchor)));
 
                 // Case 1: irregular line or line immediately following an irregular run.
                 if is_irregular || !irreg_rows.is_empty() {
@@ -5573,14 +5586,16 @@ impl ColdStore {
 
                 // Case 2: regular open newest line (`step_open` + carry).
                 if is_open_newest {
-                    offset += rewrap::offset_delta(
-                        &shape_scratch,
-                        &old_st,
-                        from_u32,
-                        to_u32,
-                        true,
-                        below_count,
-                    );
+                    for (delta, count) in offset.iter_mut().zip(below_counts) {
+                        *delta += rewrap::offset_delta(
+                            &shape_scratch,
+                            &old_st,
+                            from_u32,
+                            to_u32,
+                            true,
+                            count,
+                        );
+                    }
                     let (next_st, carry) =
                         rewrap::step_open(&shape_scratch, &old_st, from_u32, to_u32);
 
@@ -5844,17 +5859,20 @@ impl ColdStore {
 
                 // Case 3: regular closed line (`step` from layout frames alone).
                 let next_st = rewrap::step(&shape_scratch, &old_st, from_u32, to_u32);
-                if below_count > 0 {
-                    if below_count == old_k {
-                        offset += next_st.k as i64 - old_k as i64;
+                for (delta, count) in offset.iter_mut().zip(below_counts) {
+                    if count == 0 {
+                        continue;
+                    }
+                    if count == old_k {
+                        *delta += next_st.k as i64 - old_k as i64;
                     } else {
-                        offset += rewrap::offset_delta(
+                        *delta += rewrap::offset_delta(
                             &shape_scratch,
                             &old_st,
                             from_u32,
                             to_u32,
                             false,
-                            below_count,
+                            count,
                         );
                     }
                 }
@@ -5959,9 +5977,6 @@ impl ColdStore {
                 .set(self.blocks_decoded.get() + decoded_blocks_total);
         }
 
-        Reflowed {
-            offset,
-            carry: out_carry,
-        }
+        (offset, out_carry)
     }
 }

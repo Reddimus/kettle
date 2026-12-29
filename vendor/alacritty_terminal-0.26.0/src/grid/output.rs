@@ -106,22 +106,23 @@ impl PreviousRow {
     fn remap(origin: &OutputRow, first: u64, saved: &mut VecDeque<Self>, blank: u64) -> Self {
         let index = |row: u64| usize::try_from(row.checked_sub(first)?).ok();
         if origin.edited == usize::MAX || origin.keep == 0 && origin.columns.is_empty() {
-            let mut old = Self::default();
-            if origin.keep != 0
-                && let Some(row) = index(origin.source).and_then(|i| saved.get_mut(i))
-            {
-                old = std::mem::take(row);
-                if origin.keep != usize::MAX {
-                    old.hashes.truncate(origin.keep);
-                    old.boundary = old.boundary.min(origin.keep);
-                    old.joined = old.joined.min(origin.keep);
-                    old.wrapped = false;
-                }
+            let Some(row) = index(origin.source)
+                .and_then(|i| saved.get_mut(i))
+                .filter(|_| origin.keep != 0)
+            else {
+                return Self::default();
+            };
+            if origin.keep == usize::MAX {
+                return std::mem::take(row);
             }
-            return old;
+            // Another row can still need the erased suffix after a margin scroll.
+            return Self {
+                hashes: row.hashes[..origin.keep.min(row.hashes.len())].to_vec(),
+                boundary: row.boundary.min(origin.keep),
+                joined: row.joined.min(origin.keep),
+                wrapped: false,
+            };
         }
-        // A partial scroll can mix several source rows. Only whole rows
-        // were moved out of saved, so their cells are never needed here.
         let lookup = |&(row, col): &(u64, usize)| saved.get(index(row)?)?.hashes.get(col).copied();
         let prior = index(origin.source)
             .and_then(|i| saved.get(i))
@@ -198,7 +199,7 @@ impl ObservedOutput {
         changed.end = changed.end.max(rows.end);
     }
 
-    fn mark(&mut self) -> u64 {
+    pub(super) fn mark(&mut self) -> u64 {
         if let Some(OutputChange::Reflow { row, origin, .. }) = &self.pending {
             (*row).max(*origin)
         } else {
@@ -364,6 +365,10 @@ impl<T> Grid<T> {
         &mut rows.make_contiguous()[(start - *first) as usize..(end - *first) as usize]
     }
 
+    pub(super) fn forget_command(&mut self, rows: Range<u64>) {
+        self.output_rows_mut(rows).fill(OutputRow::default());
+    }
+
     pub(crate) fn record_scroll(
         &mut self,
         lines: &Range<Line>,
@@ -460,8 +465,7 @@ impl<T> Grid<T> {
 }
 
 impl<T: GridCell + Default + PartialEq> Grid<T> {
-    pub(super) fn output_distance(&mut self) -> Option<usize> {
-        let mark = self.output.as_mut()?.mark();
+    pub(super) fn output_distance(&self, mark: u64) -> Option<usize> {
         if self.cursor_row().abs_diff(mark) > OUTPUT_READ_ROWS as u64 || mark < self.history_origin
         {
             return None;
@@ -481,7 +485,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         &mut self,
         revision: u64,
         cursor: u64,
-        distance: Option<usize>,
+        (reader, reply, distance): (u64, u64, Option<usize>),
         (mut before, old): (Vec<u64>, usize),
         clamped: usize,
         evicted: &[RowEnd],
@@ -514,6 +518,8 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             command.end = mapped;
         } else if let Some(next) = command_boundary(command.end + 1) {
             command.end = next.saturating_sub(1);
+        } else if !command.open && reply <= mapped {
+            command.end = reply.saturating_sub(1);
         }
         self.after_break = boundary(self.after_break).unwrap_or(mapped.max(self.history_origin));
         let output = self.output.as_mut().unwrap();
@@ -598,17 +604,22 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                 columns: self.columns,
                 ends,
             });
+            if lost > 0 {
+                // The next reflow must start at the surviving suffix.
+                output.apply();
+            }
         } else {
             let output = self.output.as_mut().unwrap();
             output.pending = None;
             output.above.clear();
             output.rows.clear();
-            // Widening can drop the end of a wrap below the cursor.
+            // A burst can put the reader outside the saved rows in either layout.
             output.reader = if mark >= cursor {
-                mapped.max(self.history_origin)
+                mapped
             } else {
-                self.history_origin
-            };
+                reader.min(mapped)
+            }
+            .max(self.history_origin);
         }
     }
 

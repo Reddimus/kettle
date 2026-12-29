@@ -152,15 +152,12 @@ impl OutputHistory {
                 seen.row = saved.reader;
             }
             let (_, output) = read_output(grid, Some(seen), None, Some(saved));
-            if input.is_some() {
-                saved.rows.clear();
-            }
-            let left = row.saturating_sub(seen.row) as usize;
+            let left = row.saturating_sub(saved.reader) as usize;
             saved.rows.drain(..left.min(saved.rows.len()));
             // A redraw can replace a completed row before the cursor returns
             // to it. Compare against the earlier text, including any erases.
-            let back = seen.row.saturating_sub(row) as usize;
-            if input.is_none() && back <= saved.above.len() {
+            let back = saved.reader.saturating_sub(row) as usize;
+            if back <= saved.above.len() {
                 for old in saved.above.drain(saved.above.len() - back..).rev() {
                     saved.rows.push_front(old);
                 }
@@ -830,6 +827,37 @@ mod tests {
     }
 
     #[test]
+    fn resizing_after_a_burst_does_not_count_older_lines() {
+        let count = OUTPUT_READ_ROWS + 1;
+        for (from, to, text, rows, submit) in [
+            (40, 41, "b", 1, false),
+            (8, 4, "burst", 2, false),
+            (4, 8, "burst", 1, false),
+            (8, 4, "burst", 2, true),
+            (4, 8, "burst", 1, true),
+        ] {
+            let (mut term, mut parser, mut history) = output_reader(from, 4);
+            parser.advance(&mut term, &b"alpha\r\n".repeat(50));
+            if submit {
+                parser.advance(&mut term, b"echo go");
+            }
+            let (seen, _) = history.read(term.output_snapshot(), None, None);
+            let input = submit.then(|| term.mark_cursor_line());
+            if submit {
+                parser.advance(&mut term, b"\r\n");
+            }
+            parser.advance(
+                &mut term,
+                format!("{text}\r\n").repeat(count as usize).as_bytes(),
+            );
+            term.resize(TermSize::new(to, 4));
+            let end = input.map(|row| term.grid().marked_line_end(row));
+            let (_, output) = history.read(term.output_snapshot(), Some(seen), end);
+            assert_eq!(output, NewOutput::Many(count * rows));
+        }
+    }
+
+    #[test]
     fn a_long_wrapped_line_does_not_become_new_output_on_resize() {
         for width in [6, 16] {
             let (mut term, mut parser, mut history) = output_reader(8, 4);
@@ -929,6 +957,43 @@ mod tests {
             let end = term.grid().marked_line_end(input);
             let (_, output) = history.read(term.output_snapshot(), Some(seen), Some(end));
             assert_eq!(output, NewOutput::Lines(vec!["ready".into()]), "{typed:?}");
+        }
+    }
+
+    #[test]
+    fn submitting_a_command_preserves_text_below_it() {
+        for refresh in [true, false] {
+            let (mut term, mut parser, mut history) = output_reader(40, 4);
+            parser.advance(&mut term, b"pwd\r\nbackground\x1b[1;4H");
+            let (mut seen, _) = history.read(term.output_snapshot(), None, None);
+            let input = term.mark_cursor_line();
+            parser.advance(&mut term, b"\r\n\x1b[10C");
+            if refresh {
+                (seen, _) = history.read(term.output_snapshot(), Some(seen), Some(input));
+            }
+            parser.advance(&mut term, b" ready\r\n");
+            let (_, output) = history.read(
+                term.output_snapshot(),
+                Some(seen),
+                (!refresh).then_some(input),
+            );
+            assert_eq!(output, NewOutput::Lines(vec!["ready".into()]));
+        }
+    }
+
+    #[test]
+    fn a_wrapped_command_does_not_hide_a_matching_result() {
+        for (typed, reply, want) in [
+            ("123456789", "\r\n\x1b[2T12345678\r\n", "12345678"),
+            ("xxxxxxxxx\x1b[Hcmd", "\r\nxyz\r\n", "xyz"),
+        ] {
+            let (mut term, mut parser, mut history) = output_reader(8, 4);
+            parser.advance(&mut term, typed.as_bytes());
+            let (seen, _) = history.read(term.output_snapshot(), None, None);
+            let input = term.mark_cursor_line();
+            parser.advance(&mut term, reply.as_bytes());
+            let (_, output) = history.read(term.output_snapshot(), Some(seen), Some(input));
+            assert_eq!(output, NewOutput::Lines(vec![want.into()]));
         }
     }
 
@@ -1272,6 +1337,26 @@ mod tests {
             let (_, output) = history.read(term.output_snapshot(), Some(seen), None);
             assert_eq!(output, NewOutput::Lines(vec![want.into()]));
         }
+    }
+
+    #[test]
+    fn a_second_resize_keeps_only_the_surviving_prefix() {
+        let config = Config {
+            scrolling_history: 0,
+            ..Config::default()
+        };
+        let mut term = Term::new(config, &TermSize::new(10, 4), VoidListener);
+        let mut parser: Processor = Processor::new();
+        let mut history = OutputHistory::default();
+        parser.advance(&mut term, b"1234567890\r\nbravo");
+        let (seen, _) = history.read(term.output_snapshot(), None, None);
+        term.resize(TermSize::new(4, 4));
+        term.resize(TermSize::new(10, 4));
+        parser.advance(&mut term, b"\x1b[1;7H");
+        let (seen, _) = history.read(term.output_snapshot(), Some(seen), None);
+        parser.advance(&mut term, b" yes\r\n");
+        let (_, output) = history.read(term.output_snapshot(), Some(seen), None);
+        assert_eq!(output, NewOutput::Lines(vec!["yes".into()]));
     }
 
     #[test]
