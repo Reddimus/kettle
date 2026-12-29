@@ -4720,16 +4720,19 @@ impl OutputAnnouncement {
         focused: bool,
         tr: &kettle_i18n::Translator,
     ) {
-        self.seen = Some(now);
+        let announce = focused && !self.typing;
+        self.seen = Some(match self.seen {
+            Some(previous) if announce => now.unread_since(previous),
+            _ => now,
+        });
         if self.input_row.is_some_and(|row| row < now.row()) {
             self.input_row = None;
         }
-        let spoken = if self.typing {
-            String::new()
-        } else {
-            output_announcement(output, tr)
-        };
-        if !spoken.is_empty() && focused {
+        if !announce {
+            return;
+        }
+        let spoken = output_announcement(output, tr);
+        if !spoken.is_empty() {
             self.text = spoken;
             self.serial = self.serial.wrapping_add(1);
         }

@@ -186,11 +186,12 @@ fn foreign_broadcast_enter_resumes_receiver_output_announcements() {
         assert!(capture().is_empty());
     }
     let input_row = fixture.ws.accessibility_output.borrow()[&accepted].input_row;
-    {
+    for chunk in ["\r\nres", "ult ready", "\r\n"] {
         let mut term = fixture.ws.mux.panes[&accepted].term.term.lock().unwrap();
-        parser.advance(&mut *term, b"\r\nresult ready\r\n");
+        parser.advance(&mut *term, chunk.as_bytes());
+        drop(term);
+        observe_foreign_output(&fixture.ws, accepted);
     }
-    observe_foreign_output(&fixture.ws, accepted);
     let state = foreign_announcement_state(&fixture.ws, accepted);
     assert_eq!(
         state.3, "result ready",

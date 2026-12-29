@@ -1631,6 +1631,28 @@ fn terminal_node_text_keeps_the_blanks_typed_before_the_cursor() {
 }
 
 #[test]
+fn accessibility_output_keeps_unfocused_text_out_after_carriage_return() {
+    use alacritty_terminal::{Term, event::VoidListener, vte::ansi::Processor};
+
+    let size = kettle_core::term::TermSize::new(40, 4);
+    let mut term = Term::new(Default::default(), &size, VoidListener);
+    let mut parser: Processor = Default::default();
+    let mut state = super::OutputAnnouncement::default();
+    let chunks = [
+        ("", true),
+        ("background ", false),
+        ("result\r", true),
+        ("\n", true),
+    ];
+    for (text, focused) in chunks {
+        parser.advance(&mut term, text.as_bytes());
+        let (now, output) = kettle_core::grid_text::new_output(term.grid(), state.seen, None);
+        state.update(now, &output, focused, &EN_TEXT);
+    }
+    assert_eq!(state.text, "result");
+}
+
+#[test]
 fn accessibility_pane_lifetime_prunes_churn_and_moves_without_an_adapter() {
     use super::OutputAnnouncement;
     use winit::keyboard::Key;

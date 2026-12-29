@@ -33,6 +33,15 @@ impl OutputCursor {
     pub fn row(&self) -> u64 {
         self.row
     }
+
+    /// Keep the unread part of the current row until the cursor leaves it.
+    pub fn unread_since(self, previous: Self) -> Self {
+        match self.row.cmp(&previous.row) {
+            std::cmp::Ordering::Less => self,
+            std::cmp::Ordering::Equal => previous,
+            std::cmp::Ordering::Greater => Self { column: 0, ..self },
+        }
+    }
 }
 
 /// The output a reader has not had since `seen` (for screen readers).
@@ -46,17 +55,13 @@ pub enum NewOutput {
 /// Rows past which new output is counted rather than read.
 const OUTPUT_READ_ROWS: u64 = 200;
 
-/// The output the cursor has moved past since `seen`: the rest of the row
-/// it was on, then every row it has left since, never the row it is on now
-/// (a prompt, or a line still being typed or written). With no `seen`, or
-/// after the screen was cleared back above it, nothing is new.
 /// The document row the cursor is on.
 pub fn cursor_row(grid: &Grid<Cell>) -> u64 {
     grid.history_origin() + grid.history_size() as u64 + grid.cursor.point.line.0.max(0) as u64
 }
 
-/// See [`OutputCursor`]; rows up to `input` (the row a command was entered
-/// on, and any it wrapped from) are the user's, not output.
+/// Read the rest of the row at `seen` and each row the cursor has left since.
+/// Skip the current row and any input through the row where a command was submitted.
 pub fn new_output(
     grid: &Grid<Cell>,
     seen: Option<OutputCursor>,
