@@ -114,6 +114,31 @@ fn unread_from(old: &PreviousRow, cells: &Row<Cell>) -> usize {
     }
 }
 
+fn already_read(old: Option<&PreviousRow>, cells: &Row<Cell>, command: bool) -> bool {
+    let len = cells.output_length().0;
+    if len == 0 && command {
+        return true;
+    }
+    let wraps = cells[Column(cells.len() - 1)]
+        .flags
+        .contains(Flags::WRAPLINE);
+    if let Some(old) = old
+        && (old.wrapped || len > 0 && !wraps)
+        && unread_from(old, cells) == len
+    {
+        return true;
+    }
+    let mut echo = false;
+    for cell in cells.into_iter().take(len) {
+        if cell.flags.contains(Flags::COMMAND_ECHO) {
+            echo = true;
+        } else if !is_spacer(cell.flags) && spoken_cell(cell) != (' ', &[]) {
+            return false;
+        }
+    }
+    echo
+}
+
 impl OutputHistory {
     /// Read only completed rows. Bind pre-existing text to its row across cursor motion.
     pub fn read(
@@ -145,13 +170,8 @@ impl OutputHistory {
             .screen_lines()
             .saturating_sub(line.0 as usize)
             .min(OUTPUT_READ_ROWS as usize);
-        let (back, output) = if let Some(mut seen) = seen {
-            if let Some(end) = input {
-                seen.row = grid.first_output_row(end).min(row);
-            } else {
-                seen.row = saved.reader;
-            }
-            let (_, output) = read_output(grid, Some(seen), None, Some(saved));
+        let (back, output) = if seen.is_some() {
+            let (_, output) = read_output(grid, seen, input, Some(saved));
             let left = row.saturating_sub(saved.reader) as usize;
             saved.rows.drain(..left.min(saved.rows.len()));
             // A redraw can replace a completed row before the cursor returns
@@ -264,13 +284,14 @@ fn read_output(
         row: cursor_row(grid),
         column: grid.cursor.point.column.0,
     };
-    let Some(seen) = seen.filter(|seen| seen.row < now.row) else {
+    let Some(seen) = seen else {
         return (now, NewOutput::Lines(Vec::new()));
     };
-    let mut first = seen
-        .row
-        .max(origin)
-        .max(input.map_or(0, |row| row.saturating_add(1)));
+    let mut first = match prior {
+        Some(saved) => input.map_or(saved.reader, |end| grid.first_output_row(end)),
+        None => seen.row.max(input.map_or(0, |row| row.saturating_add(1))),
+    }
+    .max(origin);
     if first >= now.row {
         return (now, NewOutput::Lines(Vec::new()));
     }
@@ -284,12 +305,17 @@ fn read_output(
             saved.rows.get((row - saved.reader) as usize)
         }
     };
-    // Resizing can put the start of a long, already read wrap inside the batch.
+    // Do not count moved commands or previously read wraps at the start of a burst.
+    let stop = first.saturating_add(OUTPUT_READ_ROWS);
     while now.row - first > OUTPUT_READ_ROWS
-        && let Some(old) = previous(first)
-        && old.wrapped
+        && first < stop
+        && prior.is_some()
         && grid.with_row(line_of(first), |cells| {
-            unread_from(old, cells) == cells.output_length().0
+            already_read(
+                previous(first),
+                cells,
+                input.is_some_and(|end| first <= end),
+            )
         })
     {
         first += 1;
@@ -829,31 +855,51 @@ mod tests {
     #[test]
     fn resizing_after_a_burst_does_not_count_older_lines() {
         let count = OUTPUT_READ_ROWS + 1;
-        for (from, to, text, rows, submit) in [
-            (40, 41, "b", 1, false),
-            (8, 4, "burst", 2, false),
-            (4, 8, "burst", 1, false),
-            (8, 4, "burst", 2, true),
-            (4, 8, "burst", 1, true),
+        for (from, widths, rows, typed, echo) in [
+            (40, &[41][..], 1, "", ""),
+            (8, &[4], 2, "", ""),
+            (4, &[8], 1, "", ""),
+            (8, &[4], 2, "echo go", "\r\n"),
+            (4, &[8], 1, "echo go", "\r\n"),
+            (4, &[8], 1, "pwd", "\x1b[T\r\n"),
+            (8, &[4], 2, "echo abctail", "\x1b[A\r\n"),
+            (4, &[3, 8], 1, "echo abctail", "\x1b[A\x1b[K\r\n"),
         ] {
             let (mut term, mut parser, mut history) = output_reader(from, 4);
             parser.advance(&mut term, &b"alpha\r\n".repeat(50));
-            if submit {
-                parser.advance(&mut term, b"echo go");
-            }
+            parser.advance(&mut term, typed.as_bytes());
             let (seen, _) = history.read(term.output_snapshot(), None, None);
-            let input = submit.then(|| term.mark_cursor_line());
-            if submit {
-                parser.advance(&mut term, b"\r\n");
+            let input = (!typed.is_empty()).then(|| term.mark_cursor_line());
+            parser.advance(&mut term, echo.as_bytes());
+            parser.advance(&mut term, &b"burst\r\n".repeat(count as usize));
+            for &width in widths {
+                term.resize(TermSize::new(width, 4));
             }
-            parser.advance(
-                &mut term,
-                format!("{text}\r\n").repeat(count as usize).as_bytes(),
-            );
-            term.resize(TermSize::new(to, 4));
             let end = input.map(|row| term.grid().marked_line_end(row));
             let (_, output) = history.read(term.output_snapshot(), Some(seen), end);
             assert_eq!(output, NewOutput::Many(count * rows));
+        }
+    }
+
+    #[test]
+    fn reflow_keeps_the_unread_part_of_a_long_line() {
+        for (from, to, prefix, rows) in [(16, 8, 0, 201), (7, 11, 8, 181), (7, 11, 8, 201)] {
+            let (mut term, mut parser, mut history) = output_reader(from, 4);
+            parser.advance(&mut term, &vec![b'a'; prefix]);
+            let (seen, _) = history.read(term.output_snapshot(), None, None);
+            let len = rows * to - prefix;
+            parser.advance(&mut term, &vec![b'b'; len + 1]);
+            term.resize(TermSize::new(to, 4));
+            let (_, output) = history.read(term.output_snapshot(), Some(seen), None);
+            if rows > OUTPUT_READ_ROWS as usize {
+                assert_eq!(output, NewOutput::Many(rows as u64));
+            } else {
+                let NewOutput::Lines(lines) = output else {
+                    panic!("expected lines")
+                };
+                assert_eq!(lines.len(), rows);
+                assert_eq!(lines.concat(), "b".repeat(len));
+            }
         }
     }
 
@@ -985,7 +1031,14 @@ mod tests {
     fn a_wrapped_command_does_not_hide_a_matching_result() {
         for (typed, reply, want) in [
             ("123456789", "\r\n\x1b[2T12345678\r\n", "12345678"),
+            (
+                "\x1b[2;1Hready\x1b[Hecho abc",
+                "tail!\x1b[A\r\nready\r\n",
+                "ready",
+            ),
             ("xxxxxxxxx\x1b[Hcmd", "\r\nxyz\r\n", "xyz"),
+            ("echo abctail\x1b[A", "\r\n\x1b[4C yes\r\n", "yes"),
+            ("echo abctail\x1b[A", "\r\ntail\r\n", "tail"),
         ] {
             let (mut term, mut parser, mut history) = output_reader(8, 4);
             parser.advance(&mut term, typed.as_bytes());
@@ -994,6 +1047,24 @@ mod tests {
             parser.advance(&mut term, reply.as_bytes());
             let (_, output) = history.read(term.output_snapshot(), Some(seen), Some(input));
             assert_eq!(output, NewOutput::Lines(vec![want.into()]));
+        }
+    }
+
+    #[test]
+    fn restoring_a_command_does_not_turn_its_reply_into_a_flood() {
+        let count = OUTPUT_READ_ROWS as usize;
+        for (typed, edit) in [
+            ("pwd", "\x1b[T\r\n"),
+            ("top\r\npwd", "\r\n\x1b[2;1H\x1b[L\x1b[M\x1b[3;1H"),
+        ] {
+            let (mut term, mut parser, mut history) = output_reader(40, 4);
+            parser.advance(&mut term, typed.as_bytes());
+            let (seen, _) = history.read(term.output_snapshot(), None, None);
+            let input = term.mark_cursor_line();
+            parser.advance(&mut term, edit.as_bytes());
+            parser.advance(&mut term, &b"b\r\n".repeat(count));
+            let (_, output) = history.read(term.output_snapshot(), Some(seen), Some(input));
+            assert_eq!(output, NewOutput::Lines(vec!["b".into(); count]));
         }
     }
 

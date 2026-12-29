@@ -363,7 +363,10 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                 .take(OUTPUT_READ_ROWS)
                 .take_while(|(_, end)| end.wraps)
                 .count();
-            self.forget_command(row - wraps as u64..row + following as u64 + 1);
+            let last = row + following as u64;
+            self.forget_command(row - wraps as u64..last + 1);
+            // Enter can leave the cursor in the middle of a wrapped command.
+            self.mark_echo(row + 1, last);
         }
         self.marked_line = MarkedLine {
             submitted: row,
@@ -386,7 +389,9 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
 
     pub(crate) fn record_wrap(&mut self, from: u64) {
         if self.marked_line.open && self.marked_line.end == from {
-            self.marked_line.end = self.cursor_row();
+            let next = self.cursor_row();
+            self.marked_line.end = next;
+            self.forget_command(next..next + 1);
         }
     }
 
@@ -416,17 +421,14 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         command.redrawn |= row < last;
         command.end = last.min(row);
         if self.tracks_output() {
-            self.mark_echo(last);
+            self.mark_echo(self.marked_line.start, last);
         }
     }
 
-    fn mark_echo(&mut self, last: u64) {
-        let command = &self.marked_line;
+    fn mark_echo(&mut self, start: u64, last: u64) {
         // Echoes move with their cells. A later overwrite, even of the same
         // character, replaces the cell and makes the new output readable.
-        let start = command
-            .start
-            .max(last.saturating_sub(OUTPUT_READ_ROWS as u64));
+        let start = start.max(last.saturating_sub(OUTPUT_READ_ROWS as u64));
         let top = self.document_row(Line(0));
         let first = start.max(self.document_row(Line(self.raw.ring_top())));
         for n in first..=last.min(top + self.lines as u64 - 1) {

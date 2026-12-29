@@ -384,7 +384,7 @@ impl<T> Grid<T> {
         let command = &self.marked_line;
         if self.tracks_output() && rows.start <= command.end && command.start < rows.end {
             if command.open {
-                self.mark_echo(command.end);
+                self.mark_echo(command.start, command.end);
             }
             self.marked_line.redrawn = true;
         }
@@ -485,7 +485,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         &mut self,
         revision: u64,
         cursor: u64,
-        (reader, reply, distance): (u64, u64, Option<usize>),
+        (reader, column, distance, reply, start): (u64, usize, Option<usize>, u64, u64),
         (mut before, old): (Vec<u64>, usize),
         clamped: usize,
         evicted: &[RowEnd],
@@ -511,7 +511,9 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             Some((start + offset).min(remap(i + 1).unwrap_or(u64::MAX)))
         };
         let command = &mut self.marked_line;
-        if let Some(start) = command_boundary(command.start) {
+        if let Some(start) =
+            command_boundary(command.start).or_else(|| (start <= mapped).then_some(start))
+        {
             command.start = start;
         }
         if command.open && command.end == cursor {
@@ -547,14 +549,6 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         } else {
             self.history_origin
         };
-        if anchor.is_none()
-            && let Some(distance) = distance
-            && let Some(edge) = edge.filter(|&r| r >= floor)
-        {
-            before.drain(..next);
-            self.reflow_tail(before, cursor, floor, edge, distance);
-            return;
-        }
         if let Some((i, row)) = anchor {
             let top = self.history_origin + self.history_size() as u64;
             // A later scroll may carry a row above the reader past it.
@@ -609,6 +603,12 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                 output.apply();
             }
         } else {
+            let tail = distance.zip(edge.filter(|&r| r >= floor));
+            if tail.is_some() || (mark < cursor && reader >= floor && reader <= mapped) {
+                before.drain(..next);
+                self.reflow_tail(before, cursor, floor, tail, (reader, column));
+                return;
+            }
             let output = self.output.as_mut().unwrap();
             output.pending = None;
             output.above.clear();
@@ -628,12 +628,13 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         mut starts: Vec<u64>,
         cursor: u64,
         floor: u64,
-        mut edge: u64,
-        mut distance: usize,
+        tail: Option<(usize, u64)>,
+        (reader, column): (u64, usize),
     ) {
         let mut output = self.output.take().unwrap();
         output.apply();
-        // A previous reflow can leave complete, already observed rows here.
+        let top = self.document_row(Line(0));
+        let line_of = |row: u64| Line((row as i64 - top as i64) as i32);
         let end = cursor.min(
             starts
                 .first()
@@ -641,33 +642,40 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                 .unwrap_or(u64::MAX)
                 .saturating_sub(1),
         );
-        while output.reader < end && output.rows.front().is_some_and(|old| old.wrapped) {
-            let old = output.rows.pop_front().unwrap();
-            distance = distance.saturating_sub(old.hashes.len());
-            output.above.push_back(old);
-            output.reader += 1;
-        }
-        let top = self.document_row(Line(0));
-        let mut line = Line((edge as i64 - top as i64) as i32);
-        let mut offset = self.row_occupied(line).0;
-        for (_, end) in self.row_ends(line - OUTPUT_READ_ROWS..line).rev() {
-            if offset >= distance || !end.wraps || edge == floor {
-                break;
+        let mut edge = reader.max(floor);
+        let mut width = column;
+        if let Some((mut distance, mut last)) = tail {
+            let mut skip = 0;
+            for old in &output.rows {
+                if output.reader + skip >= end || !old.wrapped {
+                    break;
+                }
+                distance = distance.saturating_sub(old.hashes.len());
+                skip += 1;
             }
-            offset += self.columns - usize::from(end.leading_spacer);
-            edge -= 1;
-            line -= 1;
+            let line = line_of(last);
+            let mut offset = self.row_occupied(line).0;
+            for (_, end) in self.row_ends(line - OUTPUT_READ_ROWS..line).rev() {
+                if offset >= distance || !end.wraps || last == floor {
+                    break;
+                }
+                offset += self.columns - usize::from(end.leading_spacer);
+                last -= 1;
+            }
+            if offset >= distance {
+                edge = last;
+                width = offset - distance;
+                output.above.extend(output.rows.drain(..skip as usize));
+                output.reader += skip;
+            }
         }
-        if offset < distance {
-            output.rows.clear();
-        }
+        let line = line_of(edge);
         let mut older = mem::take(&mut output.above)
             .into_iter()
             .rev()
             .take_while(|row| row.wrapped)
             .flat_map(|old| old.hashes.into_iter().rev());
         let mut saved = output.rows.pop_front().unwrap_or_default();
-        let width = offset.saturating_sub(distance);
         let mut prefix: Vec<_> = older.by_ref().take(width).collect();
         // A very wide pane can join history from beyond the saved rows.
         prefix.resize(width, PreviousRow::UNTRACKED);

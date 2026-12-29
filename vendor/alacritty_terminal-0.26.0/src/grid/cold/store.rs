@@ -4904,12 +4904,17 @@ impl ColdStore {
     /// (decoding only the blocks it overlaps) and irregular runs (plus the
     /// line after each run) decode cells.
     pub fn reflow(&mut self, to: usize, below: u64) -> Reflowed {
-        let ([offset, ..], carry) = self.reflow_anchors(to, [below, u64::MAX, u64::MAX]);
+        let ([offset, ..], carry, _) =
+            self.reflow_anchors(to, [below, u64::MAX, u64::MAX, u64::MAX]);
         Reflowed { offset, carry }
     }
 
-    // Recount the viewport, reader and command boundary in one pass over the layout records.
-    pub(crate) fn reflow_anchors(&mut self, to: usize, below: [u64; 3]) -> ([i64; 3], Vec<Cell>) {
+    // Recount the viewport, reader and command boundaries in one pass over the layout records.
+    pub(crate) fn reflow_anchors(
+        &mut self,
+        to: usize,
+        below: [u64; 4],
+    ) -> ([i64; 4], Vec<Cell>, usize) {
         let to = to.clamp(1, codec::MAX_WIDTH);
         let from = self.width;
         if from == to {
@@ -4946,7 +4951,8 @@ impl ColdStore {
             mem::take(&mut self.blocks).into_iter().map(Some).collect();
         let num_old = old_blocks.len();
         let mut new_blocks: VecDeque<Entry> = VecDeque::with_capacity(num_old);
-        let mut offset = [0i64; 3];
+        let mut offset = [0i64; 4];
+        let mut column = 0;
         let mut out_carry: Vec<Cell> = Vec::new();
         let mut new_line_open = was_open;
         let mut new_open_ends_lead = was_open_ends_lead;
@@ -5048,7 +5054,7 @@ impl ColdStore {
                                new_blocks: &mut VecDeque<Entry>,
                                new_row_cursor: &mut u64,
                                next_id: &mut u64,
-                               offset: &mut [i64; 3],
+                               offset: &mut [i64; 4],
                                out_carry: &mut Vec<Cell>,
                                new_line_open: &mut bool,
                                new_open_ends_lead: &mut bool,
@@ -5584,20 +5590,36 @@ impl ColdStore {
                     continue;
                 }
 
-                // Case 2: regular open newest line (`step_open` + carry).
-                if is_open_newest {
-                    for (delta, count) in offset.iter_mut().zip(below_counts) {
-                        *delta += rewrap::offset_delta(
-                            &shape_scratch,
-                            &old_st,
-                            from_u32,
-                            to_u32,
-                            true,
-                            count,
-                        );
+                let mut recount = |new_rows: u64| {
+                    for (i, (delta, count)) in offset.iter_mut().zip(below_counts).enumerate() {
+                        if count == 0 {
+                            continue;
+                        }
+                        if count == old_k {
+                            *delta += new_rows as i64 - old_k as i64;
+                        } else if i == 1 {
+                            // Follow the first cell, including its new column on a partially read line.
+                            let pos = shape_scratch.boundary(old_st.h, old_k - count, from_u32);
+                            let (start, first) = shape_scratch.row_of(old_st.h, pos, to_u32);
+                            column = (pos - first) as usize;
+                            *delta += new_rows.saturating_sub(start) as i64 - count as i64;
+                        } else {
+                            *delta += rewrap::offset_delta(
+                                &shape_scratch,
+                                &old_st,
+                                from_u32,
+                                to_u32,
+                                is_open_newest,
+                                count,
+                            );
+                        }
                     }
+                };
+                // Case 2: regular open newest line (step_open + carry).
+                if is_open_newest {
                     let (next_st, carry) =
                         rewrap::step_open(&shape_scratch, &old_st, from_u32, to_u32);
+                    recount(next_st.k + u64::from(to > from && !carry.is_empty()));
 
                     // Extract carry cells BEFORE pruning or dropping segments,
                     // decoding ONLY the blocks the carry actually overlaps.
@@ -5859,23 +5881,7 @@ impl ColdStore {
 
                 // Case 3: regular closed line (`step` from layout frames alone).
                 let next_st = rewrap::step(&shape_scratch, &old_st, from_u32, to_u32);
-                for (delta, count) in offset.iter_mut().zip(below_counts) {
-                    if count == 0 {
-                        continue;
-                    }
-                    if count == old_k {
-                        *delta += next_st.k as i64 - old_k as i64;
-                    } else {
-                        *delta += rewrap::offset_delta(
-                            &shape_scratch,
-                            &old_st,
-                            from_u32,
-                            to_u32,
-                            false,
-                            count,
-                        );
-                    }
-                }
+                recount(next_st.k);
 
                 // Prune dead links in any segment of this line in place (zero decodes).
                 for seg in &line_segs {
@@ -5977,6 +5983,6 @@ impl ColdStore {
                 .set(self.blocks_decoded.get() + decoded_blocks_total);
         }
 
-        (offset, out_carry)
+        (offset, out_carry, column)
     }
 }
