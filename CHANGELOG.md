@@ -43,7 +43,8 @@ condensed to user-visible changes; for the full original notes, run
   signal masks. Clipboard image decoding on Windows and Linux and terminal
   color parsing now enforce size limits.
 - Linux keeps its D-Bus connections when a message uses an unfamiliar
-  header field or flag.
+  header field or flag. Accessibility and notification connections now grow
+  their receive buffers as data arrives.
 - Windows releases clipboard memory on failed copies and retries smaller
   writes when a ConPTY pipe has little space left.
 - On macOS, Kettle retries a transient PTY allocation failure when several

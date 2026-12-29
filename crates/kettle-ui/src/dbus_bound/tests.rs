@@ -154,10 +154,10 @@ fn an_oversized_message_is_dropped_without_a_buffer_of_its_declared_length() {
             bytes(signal("After", "kept")),
         ]
     };
-    // zbus's own reader asks the socket to fill the whole declared length.
     let (mut plain, asked) = Wire::new(script());
     let _ = receive(&mut plain, 1, &mut Vec::new());
-    assert_eq!(asked.load(Ordering::Acquire), LONG as usize);
+    let largest = asked.load(Ordering::Acquire) as u64;
+    assert!(MAX_MESSAGE_BYTES < largest && largest < u64::from(LONG));
 
     let (wire, asked) = Wire::new(script());
     let mut reader = Bounded::new(wire);
