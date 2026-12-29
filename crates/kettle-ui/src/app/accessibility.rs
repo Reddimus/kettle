@@ -293,12 +293,7 @@ impl App {
                 if alt {
                     state.seen = None;
                 } else {
-                    let (now, output) = kettle_core::grid_text::new_output(
-                        term.grid(),
-                        state.seen,
-                        state.input_row,
-                    );
-                    state.update(now, &output, Some(pane_id) == focused, &self.ui_text);
+                    state.update(term.grid(), Some(pane_id) == focused, &self.ui_text);
                 }
                 if Some(pane_id) == focused && !alt && !state.text.is_empty() {
                     let id = accessibility_output_id(pane_id, state.serial);
@@ -4703,6 +4698,7 @@ fn accessibility_output_id(pane: u64, serial: u64) -> NodeId {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct OutputAnnouncement {
     pub(crate) seen: Option<kettle_core::grid_text::OutputCursor>,
+    revision: u64,
     pub(crate) text: String,
     pub(crate) serial: u64,
     /// The row a command was last entered on; output starts below it.
@@ -4715,23 +4711,18 @@ pub(crate) struct OutputAnnouncement {
 impl OutputAnnouncement {
     pub(super) fn update(
         &mut self,
-        now: kettle_core::grid_text::OutputCursor,
-        output: &kettle_core::grid_text::NewOutput,
+        grid: &kettle_core::grid_text::TerminalGrid,
         focused: bool,
         tr: &kettle_i18n::Translator,
     ) {
-        let announce = focused && !self.typing;
-        self.seen = Some(match self.seen {
-            Some(previous) if announce => now.unread_since(previous),
-            _ => now,
-        });
-        if self.input_row.is_some_and(|row| row < now.row()) {
-            self.input_row = None;
-        }
-        if !announce {
-            return;
-        }
-        let spoken = output_announcement(output, tr);
+        use kettle_core::grid_text::{input_end, new_output};
+        let seen = self.seen.filter(|_| focused && !self.typing);
+        let input = self.input_row.map(|row| input_end(grid, row));
+        let (now, output) = new_output(grid, seen, input);
+        self.input_row = input.filter(|&row| row >= now.row());
+        self.seen = Some(now.unread_since(seen, grid, self.revision));
+        self.revision = grid.revision();
+        let spoken = output_announcement(&output, tr);
         if !spoken.is_empty() {
             self.text = spoken;
             self.serial = self.serial.wrapping_add(1);

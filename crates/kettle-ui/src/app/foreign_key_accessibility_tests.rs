@@ -124,9 +124,7 @@ fn observe_foreign_output(ws: &WindowState, pane: u64) {
     let term = ws.mux.panes[&pane].term.term.lock().unwrap();
     let mut outputs = ws.accessibility_output.borrow_mut();
     let state = outputs.entry(pane).or_default();
-    let (now, output) =
-        kettle_core::grid_text::new_output(term.grid(), state.seen, state.input_row);
-    state.update(now, &output, ws.mux.active_focus() == Some(pane), &EN_TEXT);
+    state.update(term.grid(), ws.mux.active_focus() == Some(pane), &EN_TEXT);
 }
 
 fn foreign_announcement_state(
@@ -158,7 +156,7 @@ fn foreign_broadcast_enter_resumes_receiver_output_announcements() {
     let mut parser: alacritty_terminal::vte::ansi::Processor = Default::default();
     {
         let mut term = fixture.ws.mux.panes[&accepted].term.term.lock().unwrap();
-        parser.advance(&mut *term, b"command");
+        parser.advance(&mut *term, &[b'x'; 80]);
     }
     observe_foreign_output(&fixture.ws, accepted);
     for id in &fixture.ids {
@@ -186,7 +184,8 @@ fn foreign_broadcast_enter_resumes_receiver_output_announcements() {
         assert!(capture().is_empty());
     }
     let input_row = fixture.ws.accessibility_output.borrow()[&accepted].input_row;
-    for chunk in ["\r\nres", "ult ready", "\r\n"] {
+    // The last echoed character wraps after Enter has already reached the pane.
+    for chunk in ["y", "\r\nres", "ult ready", "\r\n"] {
         let mut term = fixture.ws.mux.panes[&accepted].term.term.lock().unwrap();
         parser.advance(&mut *term, chunk.as_bytes());
         drop(term);

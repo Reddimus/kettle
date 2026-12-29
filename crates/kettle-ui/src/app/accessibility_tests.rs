@@ -1632,24 +1632,49 @@ fn terminal_node_text_keeps_the_blanks_typed_before_the_cursor() {
 
 #[test]
 fn accessibility_output_keeps_unfocused_text_out_after_carriage_return() {
+    for (before, after, expected) in [
+        ("result\r", "\n", "result"),
+        ("\r\x1b[42m\x1b[2K", "background result\r\n", "background result"),
+        ("\r\x1b[2Kres", "ult\r\n", "result"),
+        ("\r", "\x1b[2Kresult\r\n", "result"),
+        ("\r\x1b]8;;https://example.org\x07background \x1b]8;;\x07", "result\r\n", "result"),
+    ] {
+        let output = observed_output(&[("background ", false), (before, true), (after, true)]);
+        assert_eq!(output, [expected], "{before:?}");
+    }
+}
+
+#[test]
+fn accessibility_cursor_motion_does_not_repeat_output() {
+    for (start, motion) in [("\x1b[1;6H", "\x1b[B"), ("\x1b[H", "\x1b[5C")] {
+        let output = observed_output(&[
+            ("alpha\r\nbravo\r\n", true),
+            (start, true),
+            (motion, true),
+            ("\r\n", true),
+        ]);
+        assert_eq!(output, ["alpha\nbravo"], "{motion:?}");
+    }
+}
+
+fn observed_output(chunks: &[(&str, bool)]) -> Vec<String> {
     use alacritty_terminal::{Term, event::VoidListener, vte::ansi::Processor};
 
     let size = kettle_core::term::TermSize::new(40, 4);
     let mut term = Term::new(Default::default(), &size, VoidListener);
     let mut parser: Processor = Default::default();
     let mut state = super::OutputAnnouncement::default();
-    let chunks = [
-        ("", true),
-        ("background ", false),
-        ("result\r", true),
-        ("\n", true),
-    ];
-    for (text, focused) in chunks {
+    let mut spoken = Vec::new();
+    state.update(term.grid(), true, &EN_TEXT);
+    for &(text, focused) in chunks {
         parser.advance(&mut term, text.as_bytes());
-        let (now, output) = kettle_core::grid_text::new_output(term.grid(), state.seen, None);
-        state.update(now, &output, focused, &EN_TEXT);
+        let serial = state.serial;
+        state.update(term.grid(), focused, &EN_TEXT);
+        if state.serial != serial {
+            spoken.push(state.text.clone());
+        }
     }
-    assert_eq!(state.text, "result");
+    spoken
 }
 
 #[test]

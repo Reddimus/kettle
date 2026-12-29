@@ -12,7 +12,10 @@ use std::ops::ControlFlow;
 
 use alacritty_terminal::grid::{Dimensions, Grid, Row};
 use alacritty_terminal::index::{Column, Line};
-use alacritty_terminal::term::cell::{Cell, Flags};
+use alacritty_terminal::term::cell::{Cell, Flags, LineLength};
+
+/// The terminal cell grid shared by text readers and the accessibility tree.
+pub type TerminalGrid = Grid<Cell>;
 
 /// True for a cell that only pads out a wide glyph (the trailing space cell, or
 /// the leading spacer used when a wide glyph would straddle the last column).
@@ -26,6 +29,20 @@ pub(crate) fn is_spacer(flags: Flags) -> bool {
 pub struct OutputCursor {
     row: u64,
     column: usize,
+    prefix: Option<u64>,
+}
+
+// A program can erase and replace the prefix between observations. Keep no copy of it.
+fn prefix_hash(cells: &Row<Cell>, columns: usize) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hash = DefaultHasher::new();
+    for cell in cells.into_iter().take(columns) {
+        if !is_spacer(cell.flags) {
+            crate::inline_text::text_parts(cell.c, cell.zerowidth().unwrap_or_default())
+                .hash(&mut hash);
+        }
+    }
+    hash.finish()
 }
 
 impl OutputCursor {
@@ -34,13 +51,33 @@ impl OutputCursor {
         self.row
     }
 
-    /// Keep the unread part of the current row until the cursor leaves it.
-    pub fn unread_since(self, previous: Self) -> Self {
-        match self.row.cmp(&previous.row) {
-            std::cmp::Ordering::Less => self,
-            std::cmp::Ordering::Equal => previous,
-            std::cmp::Ordering::Greater => Self { column: 0, ..self },
+    /// Keep the first unread column until the line ends or its text is erased.
+    pub fn unread_since(self, seen: Option<Self>, grid: &TerminalGrid, revision: u64) -> Self {
+        let changed = grid.revision() != revision;
+        let line = grid.cursor.point.line;
+        if let Some(old) = seen {
+            if old.row == self.row {
+                if changed
+                    && self.column < old.column
+                    && grid.with_row(line, LineLength::line_length).0 == 0
+                {
+                    return Self { column: 0, ..self };
+                }
+                return old;
+            }
+            if old.row < self.row && changed {
+                return Self { column: 0, ..self };
+            }
         }
+        grid.with_row(line, |cells| {
+            let column = cells.line_length().0;
+            let prefix = (column > 0).then(|| prefix_hash(cells, column));
+            Self {
+                column,
+                prefix,
+                ..self
+            }
+        })
     }
 }
 
@@ -60,6 +97,19 @@ pub fn cursor_row(grid: &Grid<Cell>) -> u64 {
     grid.history_origin() + grid.history_size() as u64 + grid.cursor.point.line.0.max(0) as u64
 }
 
+/// Follow delayed command echo across soft wraps up to the cursor or the output flood limit.
+pub fn input_end(grid: &TerminalGrid, row: u64) -> u64 {
+    let distance = cursor_row(grid).saturating_sub(row);
+    if row < grid.history_origin() || distance > OUTPUT_READ_ROWS + 1 {
+        return row;
+    }
+    let line = grid.cursor.point.line;
+    let wraps = grid
+        .row_ends(line - distance as i32..line)
+        .take_while(|(_, end)| end.wraps);
+    row + wraps.count() as u64
+}
+
 /// Read the rest of the row at `seen` and each row the cursor has left since.
 /// Skip the current row and any input through the row where a command was submitted.
 pub fn new_output(
@@ -73,6 +123,7 @@ pub fn new_output(
     let now = OutputCursor {
         row: origin + history + cursor.line.0.max(0) as u64,
         column: cursor.column.0,
+        prefix: None,
     };
     let Some(seen) = seen.filter(|seen| seen.row < now.row) else {
         return (now, NewOutput::Lines(Vec::new()));
@@ -94,7 +145,15 @@ pub fn new_output(
         columns.clear();
         append_row_cells(cells, grid.columns(), &mut text, &mut |c| columns.push(c));
         let row = (origin + history).saturating_add_signed(i64::from(line.0));
-        let from = if row == seen.row { seen.column } else { 0 };
+        let from = if row == seen.row
+            && seen
+                .prefix
+                .is_none_or(|hash| prefix_hash(cells, seen.column) == hash)
+        {
+            seen.column
+        } else {
+            0
+        };
         let start = columns
             .iter()
             .position(|&c| c >= from)
