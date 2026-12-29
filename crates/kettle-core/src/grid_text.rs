@@ -225,7 +225,8 @@ impl OutputHistory {
             ControlFlow::<()>::Continue(())
         });
         for (at, old) in saved.distant.drain(..) {
-            if let Some(i) = at.checked_sub(row)
+            if seen.is_some()
+                && let Some(i) = at.checked_sub(row)
                 && let Some(prior) = saved.rows.get_mut(i as usize)
             {
                 *prior = old;
@@ -308,15 +309,7 @@ fn read_output(
         return (now, NewOutput::Lines(Vec::new()));
     }
     let line_of = |row: u64| Line(((row - origin) as i64 - history as i64) as i32);
-    let previous = |row: u64| {
-        let saved = prior?;
-        if row < saved.reader {
-            let distance = (saved.reader - row) as usize;
-            saved.above.get(saved.above.len().checked_sub(distance)?)
-        } else {
-            saved.rows.get((row - saved.reader) as usize)
-        }
-    };
+    let previous = |row| prior?.previous(row);
     // A resize can leave the first reply inside the command and carry its
     // old suffix onto another row. Count just the rows with new output.
     let mut count = now.row - first;
@@ -1006,10 +999,15 @@ mod tests {
 
     #[test]
     fn moving_above_the_saved_rows_keeps_new_text_on_the_cursor_row() {
-        for (edit, want) in [("result", "result"), ("\x1b[2Kold", "old")] {
+        for (before, edit, want) in [
+            ("old", "result", "result"),
+            ("old", "\x1b[2Kold", "old"),
+            ("foo bar", "\x1b[3Xfoo\x1b[K ready", "foo ready"),
+            ("foo bar", "\x1b[4P\x1b[4G ready", "ready"),
+        ] {
             let (mut term, mut parser, mut history) =
                 output_reader(40, OUTPUT_READ_ROWS as usize + 2);
-            parser.advance(&mut term, b"old\x1b[999B");
+            parser.advance(&mut term, format!("{before}\x1b[999B").as_bytes());
             let (seen, _) = history.read(term.output_snapshot(), None, None);
             parser.advance(&mut term, format!("\x1b[H{edit}\r").as_bytes());
             let (seen, _) = history.read(term.output_snapshot(), Some(seen), None);
@@ -1027,6 +1025,81 @@ mod tests {
         parser.advance(&mut term, b"\r\x1b[3C\t\r\n");
         let (_, output) = history.read(term.output_snapshot(), Some(seen), None);
         assert_eq!(output, NewOutput::Lines(vec![]));
+    }
+
+    #[test]
+    fn a_background_refresh_replaces_distant_edits() {
+        let (mut term, mut parser, mut history) = output_reader(40, OUTPUT_READ_ROWS as usize + 2);
+        parser.advance(&mut term, b"\x1b[999B");
+        history.read(term.output_snapshot(), None, None);
+        parser.advance(&mut term, b"\x1b[Hresult");
+        let (seen, _) = history.read(term.output_snapshot(), None, None);
+        parser.advance(&mut term, b" ready\r\n");
+        let (_, output) = history.read(term.output_snapshot(), Some(seen), None);
+        assert_eq!(output, NewOutput::Lines(vec!["ready".into()]));
+    }
+
+    #[test]
+    fn a_resize_keeps_distant_edits() {
+        let height = 2 * OUTPUT_READ_ROWS as usize + 2;
+        for (row, old, edit, width, cursor, want) in [
+            (1, "", "abcdefghijklm\r", 8, "", "abcdefghijklm"),
+            (1, "123456789012", "12345678ready", 8, "\x1b[2;1H", "ready"),
+            (1, "old", "result\x1b[999B", 41, "\x1b[H", "result"),
+            (201, "old", "result\x1b[H", 41, "\x1b[201H", "result"),
+            (202, "old", "result\x1b[999B", 41, "\x1b[202H", "result"),
+        ] {
+            let (mut term, mut parser, mut history) = output_reader(40, height);
+            parser.advance(&mut term, format!("\x1b[{row}H{old}\x1b[999B").as_bytes());
+            let (seen, _) = history.read(term.output_snapshot(), None, None);
+            parser.advance(&mut term, format!("\x1b[{row}H{edit}").as_bytes());
+            term.resize(TermSize::new(width, height));
+            parser.advance(&mut term, cursor.as_bytes());
+            let (seen, _) = history.read(term.output_snapshot(), Some(seen), None);
+            parser.advance(&mut term, b"\r\n\r\n");
+            let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+            assert!(
+                matches!(&out, NewOutput::Lines(lines) if lines.concat()==want),
+                "{out:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn edits_after_a_resize_use_the_new_reader_position() {
+        let height = OUTPUT_READ_ROWS as usize + 5;
+        let (mut term, mut parser, mut history) = output_reader(20, height);
+        parser.advance(&mut term, b"old\r\n");
+        parser.advance(&mut term, &b"123456789012345\r\n".repeat(101));
+        let (seen, _) = history.read(term.output_snapshot(), None, None);
+        term.resize(TermSize::new(10, height));
+        parser.advance(&mut term, b"\x1b[Hresult\r");
+        let (seen, _) = history.read(term.output_snapshot(), Some(seen), None);
+        parser.advance(&mut term, b"\n");
+        let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+        assert_eq!(out, NewOutput::Lines(vec!["result".into()]));
+    }
+
+    #[test]
+    fn scrolling_a_distant_line_into_the_saved_rows_does_not_repeat_it() {
+        for (row, edit) in [
+            (2, "\x1b[T\x1b[3;6H"),
+            (2, "\x1b[T\x1b[3;1H\x1b[2L\x1b[5;6H"),
+            (200, "\x1b[?69h\x1b[1;10s\x1b[T\x1b[?69l\x1b[201;6H"),
+        ] {
+            let (mut term, mut parser, mut history) =
+                output_reader(40, OUTPUT_READ_ROWS as usize + row + 1);
+            parser.advance(
+                &mut term,
+                format!("alpha\x1b[{row}Hbravo\x1b[999B").as_bytes(),
+            );
+            let (seen, _) = history.read(term.output_snapshot(), None, None);
+            parser.advance(&mut term, edit.as_bytes());
+            let (seen, _) = history.read(term.output_snapshot(), Some(seen), None);
+            parser.advance(&mut term, b" ready\r\n");
+            let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+            assert_eq!(out, NewOutput::Lines(vec!["ready".into()]));
+        }
     }
 
     #[test]

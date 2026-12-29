@@ -1064,7 +1064,7 @@ impl<T> IndexMut<Line> for Grid<T> {
         if self.tracks_output() {
             let row = self.document_row(index);
             let output = self.output.as_mut().unwrap();
-            if output.reader.saturating_sub(row) > OUTPUT_READ_ROWS as u64 {
+            if row < output.saved_start() {
                 output.remember(row, &self.raw[index]);
             }
             output.touch(row..row + 1);

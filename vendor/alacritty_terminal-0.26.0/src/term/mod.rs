@@ -1638,6 +1638,11 @@ impl<T> Term<T> {
                 }
                 self.grid[line][columns.clone()].clone_from_slice(&row);
             }
+            self.grid.moved_columns(
+                line,
+                source.map(|src| origin + src),
+                columns.start.0..columns.end.0,
+            );
         }
         self.selection = selection;
         if (origin..bottom).contains(&self.vi_mode_cursor.point.line)

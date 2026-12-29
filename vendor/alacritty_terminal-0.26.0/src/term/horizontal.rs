@@ -36,10 +36,14 @@ impl<T> Term<T> {
                 continue;
             }
             for line in 0..grid.screen_lines() as i32 {
-                let row = &mut grid[Line(line)];
-                let wrapped = row[old_column].flags.contains(Flags::PARTIAL_WRAPLINE);
-                row[old_column].flags.remove(Flags::PARTIAL_WRAPLINE);
-                row[column].flags.set(Flags::PARTIAL_WRAPLINE, wrapped);
+                let flag = Flags::PARTIAL_WRAPLINE;
+                let row = &grid[Line(line)];
+                let wrapped = row[old_column].flags.contains(flag);
+                if wrapped || row[column].flags.contains(flag) {
+                    let row = &mut grid[Line(line)];
+                    row[old_column].flags.remove(flag);
+                    row[column].flags.set(flag, wrapped);
+                }
             }
         }
     }
