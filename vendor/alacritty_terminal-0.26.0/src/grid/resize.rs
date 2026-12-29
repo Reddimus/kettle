@@ -68,6 +68,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         // Count rows from the viewport, the reader and both ends of a command.
         let mut below = [from_top, 0, 0, 0];
         let before = (reflow && columns != self.columns && self.output.is_some()).then(|| {
+            self.complete_distant();
             let mark = self
                 .output
                 .as_mut()

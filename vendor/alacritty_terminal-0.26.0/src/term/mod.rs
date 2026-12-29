@@ -1615,22 +1615,16 @@ impl<T> Term<T> {
             // Erase split wide glyphs at both boundaries before replacing this slice.
             let row = source.map(|source| self.grid[origin + source][columns.clone()].to_vec());
             let cleared = self.clear_cells(line, columns.start, columns.end);
-            if cleared.start < columns.start {
-                self.grid.record_edit(line, cleared.start..columns.start, 0);
-            }
-            if cleared.end > columns.end {
-                self.grid.record_edit(line, columns.end..cleared.end, 0);
-            }
+            let (mut left, mut right) = (columns.start, columns.end);
             if let Some(mut row) = row {
                 if row[0].flags.contains(Flags::WIDE_CHAR_SPACER) {
                     row[0] = bg.into();
-                    self.grid
-                        .record_edit(line, columns.start..columns.start + 1, 0);
+                    left += 1;
                 }
                 let last = row.len() - 1;
                 if row[last].flags.contains(Flags::WIDE_CHAR) {
                     row[last] = bg.into();
-                    self.grid.record_edit(line, columns.end - 1..columns.end, 0);
+                    right -= 1;
                 }
                 for cell in &mut row {
                     cell.flags
@@ -1643,6 +1637,8 @@ impl<T> Term<T> {
                 source.map(|src| origin + src),
                 columns.start.0..columns.end.0,
             );
+            self.grid.record_edit(line, cleared.start..left, 0);
+            self.grid.record_edit(line, right..cleared.end, 0);
         }
         self.selection = selection;
         if (origin..bottom).contains(&self.vi_mode_cursor.point.line)
@@ -2377,6 +2373,7 @@ impl<T> Term<T> {
     /// Write `c` to the cell at the cursor position.
     #[inline(always)]
     fn write_at_cursor(&mut self, c: char) {
+        self.grid.record_print();
         let c = self.grid.cursor.charsets[self.active_charset].map(c);
         let fg = self.grid.cursor.template.fg;
         let bg = self.grid.cursor.template.bg;
@@ -2842,6 +2839,7 @@ impl<T: EventListener> Term<T> {
                 }
             }
         }
+        self.grid.record_print();
         let last = Point::new(start.line, start.column + (taken - 1));
         if start.column.0 + taken < right {
             self.grid.cursor.point.column = start.column + taken;

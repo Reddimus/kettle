@@ -387,7 +387,26 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         }
     }
 
+    // An unfinished redraw above a break must not hide completed lines below it.
+    pub(crate) fn record_print(&mut self) {
+        if !self.tracks_output() {
+            return;
+        }
+        let row = self.cursor_row();
+        if row < self.after_break
+            && let Some(output) = &mut self.output
+            && !output.redraw.contains(&row)
+        {
+            output.redraw = row..row + 1;
+        }
+    }
+
     pub(crate) fn record_wrap(&mut self, from: u64) {
+        if let Some(output) = &mut self.output
+            && output.redraw.contains(&from)
+        {
+            output.redraw.end = from + 2;
+        }
         if self.marked_line.open && self.marked_line.end == from {
             let next = self.cursor_row();
             self.marked_line.end = next;
@@ -398,16 +417,25 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
     pub(crate) fn record_move(&mut self, from: Line) {
         if self.cursor.point.line > from {
             let row = self.document_row(from);
-            self.after_break = self.after_break.max(row + 1);
+            self.complete_through(row);
             if self.marked_line.open && self.cursor_row() > self.marked_line.end {
                 self.finish_command(self.cursor_row());
             }
         }
     }
 
+    fn complete_through(&mut self, row: u64) {
+        self.after_break = self.after_break.max(row + 1);
+        if let Some(output) = &mut self.output
+            && row >= output.redraw.start
+        {
+            output.redraw = 0..0;
+        }
+    }
+
     pub(crate) fn record_break(&mut self) {
         let row = self.cursor_row();
-        self.after_break = self.after_break.max(row + 1);
+        self.complete_through(row);
         self.finish_command(row);
     }
 
@@ -806,13 +834,16 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         // Clearing moves even the unfinished prompt into history, without a line break.
         let top = self.document_row(Line(0));
         let unfinished = self.after_break.max(top)..top + positions as u64;
-        if !unfinished.is_empty()
-            && let Some(output) = &mut self.output
-        {
-            if output.archived.len() == OUTPUT_READ_ROWS {
-                output.archived.pop_front();
+        if let Some(output) = &mut self.output {
+            for range in [std::mem::take(&mut output.redraw), unfinished] {
+                if range.is_empty() {
+                    continue;
+                }
+                if output.archived.len() == OUTPUT_READ_ROWS {
+                    output.archived.pop_front();
+                }
+                output.archived.push_back(range);
             }
-            output.archived.push_back(unfinished);
         }
         self.scroll_up(&region, positions);
 

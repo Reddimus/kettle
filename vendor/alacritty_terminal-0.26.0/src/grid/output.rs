@@ -210,14 +210,22 @@ pub struct ObservedOutput<T = Cell> {
     pub above: VecDeque<PreviousRow>,
     pub rows: VecDeque<PreviousRow>,
     pub archived: VecDeque<Range<u64>>,
+    pub(super) redraw: Range<u64>,
     pub changed: Option<Range<u64>>,
     blank: u64,
     pending: Option<OutputChange>,
 }
 
 impl<T> ObservedOutput<T> {
+    fn distant_index(&self, row: u64) -> Option<usize> {
+        self.distant.iter().rposition(|(at, _)| *at == row)
+    }
+
     /// Look up a previously observed row on either side of the reader.
     pub fn previous(&self, row: u64) -> Option<&PreviousRow> {
+        if let Some(i) = self.distant_index(row) {
+            return Some(&self.distant[i].1);
+        }
         if row < self.reader {
             let distance = (self.reader - row) as usize;
             self.above.get(self.above.len().checked_sub(distance)?)
@@ -236,7 +244,7 @@ impl<T> ObservedOutput<T> {
 
     // Save a distant row on its first edit, before a cursor jump can bring it into view.
     pub(super) fn remember(&mut self, row: u64, cells: &Row<T>) {
-        if self.distant.iter().rev().any(|(at, _)| *at == row) {
+        if self.distant_index(row).is_some() {
             return;
         }
         self.save_distant(row, self.capture.unwrap()(cells));
@@ -468,16 +476,44 @@ impl<T> Grid<T> {
                 .saturating_add_signed(i64::from(delta))
                 .clamp(rows.start, rows.end);
         }
+        let mut incoming = 0..0;
         if columns.is_none()
             && let Some(output) = &mut self.output
         {
-            if delta > 0 && rows.start < output.saved_start() {
+            let edge = output.saved_start();
+            if rows.start < edge && edge < rows.end {
+                output.apply();
                 let edge = output.saved_start();
-                let from = rows.start.max(edge.saturating_sub(delta as u64));
-                let end = edge.min(rows.end.saturating_sub(delta as u64));
-                for row in (from..end).take(OUTPUT_READ_ROWS) {
-                    output.remember(row, &self.raw[lines.start + (row - rows.start) as usize]);
+                let count = u64::from(delta.unsigned_abs());
+                let first = edge.max(rows.start + count);
+                let end = rows
+                    .end
+                    .min(edge + count)
+                    .min(output.reader + OUTPUT_READ_ROWS as u64);
+                if delta > 0 {
+                    incoming = first..end;
+                } else {
+                    // Preserve only edits moving above the saved window.
+                    for row in first..end {
+                        if output.distant_index(row).is_some() {
+                            continue;
+                        }
+                        let old = output.previous(row).cloned().unwrap_or_default();
+                        let current = output.capture.unwrap()(
+                            &self.raw[lines.start + (row - rows.start) as usize],
+                        );
+                        if old.hashes != current.hashes {
+                            output.save_distant(row, old);
+                        }
+                    }
                 }
+            }
+            if rows.contains(&output.redraw.start) && !output.redraw.is_empty() {
+                let shift = |row: u64| {
+                    row.saturating_add_signed(i64::from(delta))
+                        .clamp(rows.start, rows.end)
+                };
+                output.redraw = shift(output.redraw.start)..shift(output.redraw.end);
             }
             output.distant.retain_mut(|(at, _)| {
                 if !rows.contains(at) {
@@ -496,29 +532,55 @@ impl<T> Grid<T> {
         {
             output.apply();
         }
-        let lines = self.output_rows_mut(rows);
-        let n = lines.len();
+        let origins = self.output_rows_mut(rows.clone());
+        let n = origins.len();
         let count = n.min(delta.unsigned_abs() as usize);
         let blank = if delta > 0 { 0..count } else { n - count..n };
         if let Some(columns) = columns {
             // A horizontal margin moves only part of each row.
             for i in 0..n - count {
                 let at = if delta > 0 { n - count - 1 - i } else { i };
-                let (before, after) = lines.split_at_mut(at + count);
+                let (before, after) = origins.split_at_mut(at + count);
                 before[at]
                     .edit(columns.clone())
                     .swap_with_slice(after[0].edit(columns.clone()));
             }
-            for line in &mut lines[blank] {
+            for line in &mut origins[blank] {
                 line.edit(columns.clone()).fill(OutputRow::BLANK);
             }
         } else {
             if delta > 0 {
-                lines.rotate_right(count);
+                origins.rotate_right(count);
             } else {
-                lines.rotate_left(count);
+                origins.rotate_left(count);
             }
-            lines[blank].fill(OutputRow::default());
+            origins[blank].fill(OutputRow::default());
+        }
+        // Unedited rows moving down already have space in the saved window.
+        // Filling the distant edit list with them could evict an unread result.
+        if !incoming.is_empty() {
+            let output = self.output.as_mut().unwrap();
+            output.apply();
+            let first = output.reader.saturating_sub(output.above.len() as u64);
+            for at in incoming.start.max(first)..incoming.end {
+                let source = lines.start + (at - rows.start - delta as u64) as usize;
+                let old = output
+                    .distant_index(at)
+                    .and_then(|i| output.distant.remove(i))
+                    .map_or_else(
+                        || output.capture.unwrap()(&self.raw[source]),
+                        |(_, old)| old,
+                    );
+                if at < output.reader {
+                    output.above[(at - first) as usize] = old;
+                } else {
+                    let i = (at - output.reader) as usize;
+                    if output.rows.len() <= i {
+                        output.rows.resize_with(i + 1, PreviousRow::default);
+                    }
+                    output.rows[i] = old;
+                }
+            }
         }
     }
 
@@ -530,17 +592,17 @@ impl<T> Grid<T> {
         let src = source.map(|at| self.document_row(at));
         let edge = output.saved_start();
         let prior = |at: u64, line: Line| {
-            if let Some((_, old)) = output.distant.iter().find(|(r, _)| *r == at) {
-                return old.clone();
-            }
-            if at < edge {
-                return output.capture.unwrap()(&self.raw[line]);
-            }
-            output.previous(at).cloned().unwrap_or_default()
+            output.previous(at).cloned().unwrap_or_else(|| {
+                if at < edge {
+                    output.capture.unwrap()(&self.raw[line])
+                } else {
+                    PreviousRow::default()
+                }
+            })
         };
-        let item = output.distant.iter().position(|(at, _)| *at == dest);
+        let item = output.distant_index(dest);
         if dest >= edge
-            && src.is_none_or(|at| at >= edge && !output.distant.iter().any(|(r, _)| *r == at))
+            && src.is_none_or(|at| at >= edge && output.distant_index(at).is_none())
             && item.is_none()
         {
             return;
@@ -570,8 +632,9 @@ impl<T> Grid<T> {
         let row = self.document_row(line);
         let cols = cols.start.0..cols.end.0;
         if let Some(output) = &mut self.output
-            && let Some((_, old)) = output.distant.iter_mut().find(|(at, _)| *at == row)
+            && let Some(i) = output.distant_index(row)
         {
+            let old = &mut output.distant[i].1;
             let mut line = OutputRow::unchanged(row);
             line.shift(cols, shift);
             *old = PreviousRow::remap(
@@ -594,9 +657,15 @@ impl<T> Grid<T> {
             self.after_break = rows.start;
         }
         if let Some(output) = &mut self.output {
+            if keep == 0 && rows.contains(&output.redraw.start) {
+                output.redraw = 0..0;
+            }
             for (row, old) in &mut output.distant {
                 if rows.contains(row) {
                     old.hashes.truncate(keep);
+                    old.wrapped = false;
+                    old.boundary = old.boundary.min(keep);
+                    old.joined = old.joined.min(keep);
                 }
             }
         }
@@ -611,6 +680,68 @@ impl<T> Grid<T> {
 }
 
 impl<T: GridCell + Default + PartialEq> Grid<T> {
+    // A changed continuation needs its whole logical line when a resize joins rows.
+    pub(super) fn complete_distant(&mut self) {
+        let output = self.output.as_ref().unwrap();
+        if output.distant.is_empty()
+            && output
+                .changed
+                .as_ref()
+                .is_none_or(|r| r.start >= output.reader)
+        {
+            return;
+        }
+        let mut output = self.output.take().unwrap();
+        output.apply();
+        let top = self.document_row(Line(0));
+        let bottom = top + self.screen_lines() as u64;
+        // A resize can push an edited row past the end of the saved window.
+        if let Some(changed) = output.changed.clone() {
+            let first = self
+                .history_origin
+                .max(output.reader.saturating_sub(output.above.len() as u64));
+            for row in changed.start.max(first)..changed.end.min(output.reader).min(bottom) {
+                if output.distant.len() == OUTPUT_READ_ROWS {
+                    break;
+                }
+                if output.distant_index(row).is_some() {
+                    continue;
+                }
+                let old = output.previous(row).unwrap();
+                let line = Line((row as i64 - top as i64) as i32);
+                if self.with_row(line, output.capture.unwrap()).hashes != old.hashes {
+                    output.save_distant(row, old.clone());
+                }
+            }
+        }
+        let mut i = 0;
+        while i < output.distant.len() && output.distant.len() < OUTPUT_READ_ROWS {
+            let at = output.distant[i].0;
+            i += 1;
+            if !(self.history_origin..bottom).contains(&at) {
+                continue;
+            }
+            let line = Line((at as i64 - top as i64) as i32);
+            let mut add = |row: u64, line: Line| {
+                if output.distant.len() == OUTPUT_READ_ROWS || output.distant_index(row).is_some() {
+                    return;
+                }
+                let old = output
+                    .previous(row)
+                    .cloned()
+                    .unwrap_or_else(|| self.with_row(line, output.capture.unwrap()));
+                output.save_distant(row, old);
+            };
+            if at > self.history_origin && self.row_end(line - 1).wraps {
+                add(at - 1, line - 1);
+            }
+            if at + 1 < bottom && self.row_end(line).wraps {
+                add(at + 1, line + 1);
+            }
+        }
+        self.output = Some(output);
+    }
+
     fn output_end(&self, line: Line) -> usize {
         let width = self.row_occupied(line).0;
         if line == self.cursor.point.line {
@@ -677,18 +808,11 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             command.end = reply.saturating_sub(1);
         }
         self.after_break = boundary(self.after_break).unwrap_or(mapped.max(self.history_origin));
-        let output = self.output.as_mut().unwrap();
-        let past = mark > cursor
-            && (containing(mark).and_then(remap).is_none()
-                || after
-                    .get(new.saturating_sub(1))
-                    .is_some_and(|row| reader.saturating_sub(*row) > OUTPUT_READ_ROWS as u64));
-        if !output.distant.is_empty() || past {
-            let first = old.checked_sub(1).map_or(cursor, |i| before[i]);
-            self.reflow_distant(past.then_some(first), boundary);
+        if !self.output.as_ref().unwrap().distant.is_empty() {
+            self.reflow_distant(boundary);
         }
         let output = self.output.as_mut().unwrap();
-        for range in &mut output.archived {
+        for range in output.archived.iter_mut().chain([&mut output.redraw]) {
             *range = match (boundary(range.start), boundary(range.end)) {
                 (Some(start), Some(end)) => start..end,
                 _ => 0..0,
@@ -789,19 +913,10 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
     }
 
     // A resize can split a distant edit, or move a saved line outside the reader's window.
-    fn reflow_distant(&mut self, from: Option<u64>, boundary: impl Fn(u64) -> Option<u64>) {
+    fn reflow_distant(&mut self, boundary: impl Fn(u64) -> Option<u64>) {
         let mut output = self.output.take().unwrap();
         output.apply();
-        let mut saved = std::collections::BTreeMap::new();
-        if let Some(from) = from {
-            let first = output.reader.saturating_sub(output.above.len() as u64);
-            saved.extend(
-                (first..)
-                    .zip(output.above.iter().cloned())
-                    .skip(from.saturating_sub(first) as usize),
-            );
-        }
-        saved.extend(output.distant.drain(..));
+        let mut saved: std::collections::BTreeMap<_, _> = output.distant.drain(..).collect();
         let mut group = ObservedOutput::<T>::default();
         let top = self.document_row(Line(0));
         while let Some((at, old)) = saved.pop_first() {

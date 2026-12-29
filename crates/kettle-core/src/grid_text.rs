@@ -1103,6 +1103,138 @@ mod tests {
     }
 
     #[test]
+    fn deleting_a_line_can_move_unread_text_above_the_saved_rows() {
+        let (mut term, mut parser, mut history) = output_reader(40, OUTPUT_READ_ROWS as usize + 3);
+        parser.advance(&mut term, b"\x1b[999B");
+        let (seen, _) = history.read(term.output_snapshot(), None, None);
+        parser.advance(&mut term, b"\x1b[3Hresult\x1b[2H\x1b[M");
+        let (seen, _) = history.read(term.output_snapshot(), Some(seen), None);
+        parser.advance(&mut term, b"\n");
+        let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+        assert_eq!(out, NewOutput::Lines(vec!["result".into()]));
+    }
+
+    fn after_distant_reflow(
+        width: usize,
+        height: usize,
+        initial: &str,
+        edit: &str,
+        new_width: usize,
+        jump: &str,
+    ) -> NewOutput {
+        let (mut term, mut parser, mut history) = output_reader(width, height);
+        parser.advance(&mut term, initial.as_bytes());
+        parser.advance(&mut term, b"\x1b[999B");
+        let (seen, _) = history.read(term.output_snapshot(), None, None);
+        parser.advance(&mut term, edit.as_bytes());
+        term.resize(TermSize::new(new_width, height));
+        parser.advance(&mut term, jump.as_bytes());
+        let (seen, out) = history.read(term.output_snapshot(), Some(seen), None);
+        assert_eq!(out, NewOutput::Lines(vec![]));
+        parser.advance(&mut term, b"\n");
+        history.read(term.output_snapshot(), Some(seen), None).1
+    }
+
+    #[test]
+    fn widening_a_distant_wrapped_line_preserves_an_edit_to_its_second_row() {
+        let height = OUTPUT_READ_ROWS as usize + 5;
+        let out = after_distant_reflow(
+            8,
+            height,
+            "12345678Aold",
+            "\x1b[2;2Hresult\x1b[999B",
+            9,
+            "\x1b[2H",
+        );
+        assert_eq!(out, NewOutput::Lines(vec!["result".into()]));
+        let unchanged =
+            after_distant_reflow(8, height, "12345678Aold", "\x1b[H1", 16, "\x1b[1;13H");
+        assert_eq!(unchanged, NewOutput::Lines(vec![]));
+    }
+
+    #[test]
+    fn a_second_distant_edit_after_reflow_keeps_the_first() {
+        let height = 2 * OUTPUT_READ_ROWS as usize + 5;
+        let out = after_distant_reflow(
+            40,
+            height,
+            "old\r\ntwo",
+            "\x1b[Hresult",
+            41,
+            "\x1b[2Hx\x1b[H",
+        );
+        assert_eq!(out, NewOutput::Lines(vec!["result".into()]));
+    }
+
+    #[test]
+    fn erasing_a_distant_wrap_breaks_the_old_line_before_a_resize() {
+        let height = OUTPUT_READ_ROWS as usize + 3;
+        let out = after_distant_reflow(
+            8,
+            height,
+            "12345678abcdef",
+            "\x1b[H\x1b[2Kabcdef1234\x1b[H",
+            16,
+            "",
+        );
+        assert_eq!(out, NewOutput::Lines(vec!["abcdef1234cdef".into()]));
+    }
+
+    #[test]
+    fn scrolling_a_distant_row_to_the_reader_keeps_its_prefix_silent() {
+        for refresh in [false, true] {
+            let (mut term, mut parser, mut history) =
+                output_reader(40, OUTPUT_READ_ROWS as usize + 3);
+            parser.advance(&mut term, b"\x1b[2Hbravo\x1b[999B");
+            let (mut seen, _) = history.read(term.output_snapshot(), None, None);
+            parser.advance(&mut term, b"\x1b[201T");
+            if refresh {
+                (seen, _) = history.read(term.output_snapshot(), Some(seen), None);
+            }
+            parser.advance(&mut term, b" ready\r\n");
+            let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+            assert_eq!(out, NewOutput::Lines(vec!["ready".into()]));
+        }
+    }
+
+    #[test]
+    fn rewriting_a_wide_character_split_by_a_margin_scroll_is_a_new_edit() {
+        let (mut term, mut parser, mut history) = output_reader(40, OUTPUT_READ_ROWS as usize + 3);
+        parser.advance(&mut term, "abc界\r\nxxxx\x1b[999B".as_bytes());
+        let (seen, _) = history.read(term.output_snapshot(), None, None);
+        parser.advance(
+            &mut term,
+            "\x1b[?69h\x1b[2;4s\x1b[T\x1b[?69l\x1b[2;4H界\x1b[2;4H".as_bytes(),
+        );
+        let (seen, _) = history.read(term.output_snapshot(), Some(seen), None);
+        parser.advance(&mut term, b"\n");
+        let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+        assert_eq!(out, NewOutput::Lines(vec!["界".into()]));
+    }
+
+    #[test]
+    fn a_prompt_redrawn_above_a_line_break_stays_silent_on_clear() {
+        for (initial, edit, want) in [
+            ("\r\n", "\x1b[H$ ", vec![]),
+            ("", "one\r\ntwo\r\n\x1b[H$  ", vec!["two".into()]),
+            (
+                "",
+                "one\r\ntwo\r\n\x1b[H\x1b[6G\x1b[K",
+                vec!["one".into(), "two".into()],
+            ),
+        ] {
+            let (mut term, mut parser, mut history) = output_reader(40, 4);
+            parser.advance(&mut term, initial.as_bytes());
+            let (seen, _) = history.read(term.output_snapshot(), None, None);
+            parser.advance(&mut term, edit.as_bytes());
+            let (seen, _) = history.read(term.output_snapshot(), Some(seen), None);
+            parser.advance(&mut term, b"\x1b[H\x1b[2J$ ");
+            let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+            assert_eq!(out, NewOutput::Lines(want));
+        }
+    }
+
+    #[test]
     fn output_after_a_resize_can_repeat_discarded_rows() {
         for (refresh, restore) in [(false, false), (true, false), (false, true)] {
             let (mut term, mut parser, mut history) = output_reader(20, 4);
