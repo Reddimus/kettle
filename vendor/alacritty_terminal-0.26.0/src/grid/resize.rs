@@ -59,6 +59,13 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             if lines > self.lines {
                 self.append_lines(lines);
             }
+            // A scroll can now move observed text past the saved rows.
+            let bottom = self.document_row(Line(self.lines as i32));
+            if let Some(output) = &mut self.output
+                && bottom > output.reader + OUTPUT_READ_ROWS as u64
+            {
+                output.bottom = bottom;
+            }
         }
 
         if !reflow && columns < self.columns {
@@ -286,6 +293,10 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         // retain their hyperlink charges or cell extras.
         self.raw.truncate();
         self.lines = target;
+        let bottom = self.document_row(Line(self.lines as i32));
+        if let Some(output) = &mut self.output {
+            output.bottom = output.bottom.min(bottom);
+        }
     }
 
     /// Grow number of columns in each row, reflowing if necessary.

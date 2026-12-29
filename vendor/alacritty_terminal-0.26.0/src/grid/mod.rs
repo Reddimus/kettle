@@ -395,6 +395,11 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         }
         if self.marked_line.open && self.marked_line.end == from {
             let next = self.cursor_row();
+            // Finish marking a row before it falls outside the echo window.
+            if self.tracks_output() && next > self.marked_line.start + OUTPUT_READ_ROWS as u64 {
+                let leaving = next - OUTPUT_READ_ROWS as u64 - 1;
+                self.mark_echo(leaving, leaving);
+            }
             self.marked_line.end = next;
             self.forget_command(next..next + 1);
         }
@@ -1071,7 +1076,8 @@ impl Grid<Cell> {
                 break;
             }
             let old = &self.raw[point.line][Column(i)];
-            if old.c == c && old.zerowidth().unwrap_or_default().is_empty() {
+            let spacer = old.flags.contains(Flags::WIDE_CHAR_SPACER);
+            if !spacer && old.c == c && old.zerowidth().unwrap_or_default().is_empty() {
                 continue;
             }
             if redraw {
@@ -1083,7 +1089,7 @@ impl Grid<Cell> {
                 && old.c != ' '
                 && row > self.history_origin
                 && self.row_end(point.line - 1i32).wraps;
-            if (c == ' ' || continuation)
+            if (c == ' ' || continuation || spacer)
                 && !self
                     .cursor
                     .template
@@ -1094,7 +1100,8 @@ impl Grid<Cell> {
                     .as_mut()
                     .unwrap()
                     .remember(row, &self.raw[point.line]);
-                self.record_edit(point.line, Column(i)..Column(i + 1), 0);
+                let start = i.saturating_sub(usize::from(spacer));
+                self.record_edit(point.line, Column(start)..Column(i + 1), 0);
             }
         }
     }

@@ -6,7 +6,7 @@ use std::ops::Range;
 
 use super::{Dimensions, Grid, GridCell, OUTPUT_READ_ROWS, Row, RowEnd};
 use crate::index::{Column, Line};
-use crate::term::cell::Cell;
+use crate::term::cell::{Cell, Flags};
 
 /// A read-only view of the grid and its saved output.
 pub struct OutputSnapshot<'a>(pub(crate) &'a mut Grid<Cell>);
@@ -34,6 +34,8 @@ impl OutputSnapshot<'_> {
         let end = grid.document_row(Line(grid.screen_lines() as i32));
         output.bottom = if end > output.reader + OUTPUT_READ_ROWS as u64 {
             end
+        } else if output.rows.len() > 1 {
+            output.reader + output.rows.len() as u64
         } else {
             0
         };
@@ -502,8 +504,34 @@ impl<T> Grid<T> {
         }
         // Margin scrolls move cells in order in moved_columns.
         let Some(delta) = delta else {
-            if let Some(output) = &mut self.output {
-                output.apply();
+            let Some(output) = &mut self.output else {
+                return;
+            };
+            output.apply();
+            // A partial scroll can put a completed line and an unfinished
+            // prompt in different columns of the same row.
+            if rows.start < self.after_break
+                && (self.after_break < rows.end
+                    || !output.redraw.is_empty()
+                        && output.redraw.start < rows.end
+                        && output.redraw.end > rows.start)
+            {
+                for row in rows.start..rows.end.min(self.after_break) {
+                    if output.redraw.contains(&row) {
+                        continue;
+                    }
+                    let line = lines.start + (row - rows.start) as usize;
+                    for cell in &mut self.raw[line][..] {
+                        if !cell.is_empty() {
+                            cell.flags_mut().insert(Flags::COMPLETED_OUTPUT);
+                        }
+                    }
+                }
+                if self.after_break <= rows.end {
+                    self.after_break = rows.start;
+                } else {
+                    output.redraw = rows;
+                }
             }
             return;
         };
@@ -515,6 +543,9 @@ impl<T> Grid<T> {
         }
         let mut incoming = 0..0;
         if let Some(output) = &mut self.output {
+            if delta > 0 && rows.start < output.bottom && output.bottom < rows.end {
+                output.bottom = (output.bottom + delta as u64).min(rows.end);
+            }
             let saved = output.saved_rows();
             if rows.start < saved.start && saved.start < rows.end
                 || rows.start < saved.end && saved.end < rows.end.min(output.bottom)
@@ -698,6 +729,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
     pub(super) fn complete_distant(&mut self) {
         let output = self.output.as_ref().unwrap();
         if output.distant.is_empty()
+            && output.bottom <= output.reader + 1
             && output
                 .changed
                 .as_ref()
@@ -709,20 +741,38 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         output.apply();
         let top = self.document_row(Line(0));
         let bottom = top + self.screen_lines() as u64;
+        // Keep all parts of a line crossing the lower edge when a resize joins them.
+        let edge = output.saved_rows().end;
+        if self.history_origin < edge
+            && edge < output.bottom.min(bottom)
+            && output.distant.len() < OUTPUT_READ_ROWS
+            && output.distant_index(edge).is_none()
+        {
+            let line = Line((edge as i64 - top as i64) as i32);
+            if self.row_end(line - 1).wraps {
+                output.save_distant(edge, self.with_row(line, output.capture.unwrap()));
+            }
+        }
         // A resize can push an edited row past the end of the saved window.
         if let Some(changed) = output.changed.clone() {
             let first = self
                 .history_origin
                 .max(output.reader.saturating_sub(output.above.len() as u64));
-            for row in changed.start.max(first)..changed.end.min(output.reader).min(bottom) {
+            for row in changed.start.max(first)
+                ..changed
+                    .end
+                    .min(edge.min(output.bottom).max(output.reader))
+                    .min(bottom)
+            {
                 if output.distant.len() == OUTPUT_READ_ROWS {
                     break;
                 }
                 if output.distant_index(row).is_some() {
                     continue;
                 }
-                let old = output.previous(row).unwrap();
                 let line = Line((row as i64 - top as i64) as i32);
+                let blank = PreviousRow::default();
+                let old = output.previous(row).unwrap_or(&blank);
                 if self.with_row(line, output.capture.unwrap()).hashes != old.hashes {
                     output.save_distant(row, old.clone());
                 }
@@ -922,7 +972,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                 let end = (row + limit)
                     .min(output.bottom)
                     .min(top + self.lines as u64);
-                let start = start.max(output.reader);
+                let start = start.max(output.reader + output.rows.len() as u64);
                 output
                     .rows
                     .resize_with((start - output.reader) as usize, PreviousRow::default);
