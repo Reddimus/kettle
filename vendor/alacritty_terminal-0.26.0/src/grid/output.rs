@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 use std::mem;
 use std::ops::Range;
 
-use super::{Dimensions, Grid, GridCell, OUTPUT_READ_ROWS, RowEnd};
+use super::{Dimensions, Grid, GridCell, OUTPUT_READ_ROWS, Row, RowEnd};
 use crate::index::{Column, Line};
 use crate::term::cell::Cell;
 
@@ -21,16 +21,19 @@ impl OutputSnapshot<'_> {
     pub fn read<R>(
         self,
         blank: u64,
+        capture: fn(&Row<Cell>) -> PreviousRow,
         read: impl FnOnce(&Grid<Cell>, &mut ObservedOutput) -> R,
     ) -> R {
         let grid = self.0;
         let mut output = grid.output.take().unwrap_or_default();
         output.apply();
         output.blank = blank;
+        output.capture = Some(capture);
         let result = read(grid, &mut output);
         output.reader = grid.cursor_row();
         output.changed = None;
         output.archived.clear();
+        output.distant.clear();
         grid.output = Some(output);
         result
     }
@@ -182,7 +185,9 @@ enum OutputChange {
 
 /// Saved row prefixes in the grid's current layout.
 #[derive(Clone, Debug, Default)]
-pub struct ObservedOutput {
+pub struct ObservedOutput<T = Cell> {
+    capture: Option<fn(&Row<T>) -> PreviousRow>,
+    pub distant: VecDeque<(u64, PreviousRow)>,
     pub reader: u64,
     pub above: VecDeque<PreviousRow>,
     pub rows: VecDeque<PreviousRow>,
@@ -192,15 +197,33 @@ pub struct ObservedOutput {
     pending: Option<OutputChange>,
 }
 
-impl ObservedOutput {
+impl<T> ObservedOutput<T> {
+    // Save a distant row on its first edit, before a cursor jump can bring it into view.
+    pub(super) fn remember(&mut self, row: u64, cells: &Row<T>) {
+        if self.distant.iter().rev().any(|(at, _)| *at == row) {
+            return;
+        }
+        if self.distant.len() == OUTPUT_READ_ROWS {
+            self.distant.pop_front();
+        }
+        self.distant.push_back((row, self.capture.unwrap()(cells)));
+    }
+
     pub(super) fn touch(&mut self, rows: Range<u64>) {
         let changed = self.changed.get_or_insert(rows.clone());
         changed.start = changed.start.min(rows.start);
         changed.end = changed.end.max(rows.end);
     }
 
-    pub(super) fn mark(&mut self, origin: u64) -> u64 {
-        if let Some(OutputChange::Reflow { row, .. }) = &self.pending
+    pub(super) fn mark(&mut self, origin: u64, revision: u64) -> u64 {
+        if let Some(OutputChange::Reflow {
+            row,
+            origin: before,
+            revision: last,
+            ..
+        }) = &self.pending
+            && *last == revision
+            && *before == origin
             && *row >= origin
         {
             return *row;
@@ -400,6 +423,22 @@ impl<T> Grid<T> {
                 .saturating_add_signed(i64::from(delta))
                 .clamp(rows.start, rows.end);
         }
+        if columns.is_none()
+            && let Some(output) = &mut self.output
+            && rows.start < output.reader.saturating_sub(OUTPUT_READ_ROWS as u64)
+        {
+            output.remember(rows.start, &self.raw[lines.start]);
+            output.distant.retain_mut(|(at, _)| {
+                if !rows.contains(at) {
+                    return true;
+                }
+                let Some(next) = at.checked_add_signed(i64::from(delta)) else {
+                    return false;
+                };
+                *at = next;
+                rows.contains(at)
+            });
+        }
         let lines = self.output_rows_mut(rows);
         let n = lines.len();
         let count = n.min(delta.unsigned_abs() as usize);
@@ -459,6 +498,13 @@ impl<T> Grid<T> {
         let rows = self.document_row(lines.start)..self.document_row(lines.end);
         if keep == 0 && rows.start < self.after_break && self.after_break <= rows.end {
             self.after_break = rows.start;
+        }
+        if let Some(output) = &mut self.output {
+            for (row, old) in &mut output.distant {
+                if rows.contains(row) {
+                    old.hashes.truncate(keep);
+                }
+            }
         }
         for row in self.output_rows_mut(rows) {
             row.keep = row.keep.min(keep);
@@ -538,6 +584,14 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         }
         self.after_break = boundary(self.after_break).unwrap_or(mapped.max(self.history_origin));
         let output = self.output.as_mut().unwrap();
+        output.distant.retain_mut(|(at, _)| {
+            if let Some(row) = boundary(*at) {
+                *at = row;
+                true
+            } else {
+                false
+            }
+        });
         for range in &mut output.archived {
             *range = match (boundary(range.start), boundary(range.end)) {
                 (Some(start), Some(end)) => start..end,
@@ -550,7 +604,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             .and_then(|i| Some((i, remap(i)?)))
             .filter(|&(i, start)| {
                 mapped.saturating_sub(start) < OUTPUT_READ_ROWS as u64
-                    && (output.pending.is_some() || mark - before[i] <= output.above.len() as u64)
+                    && mark - before[i] <= output.above.len() as u64
             });
         // The start of a long soft wrap may be outside the saved rows.
         // Line up its observed suffix at the next hard break in both layouts.
@@ -626,7 +680,9 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             output.above.clear();
             output.rows.clear();
             // A burst can put the reader outside the saved rows in either layout.
-            output.reader = if mark >= cursor {
+            output.reader = if mark > cursor {
+                reader.max(mapped)
+            } else if mark == cursor {
                 mapped
             } else {
                 reader.min(mapped)

@@ -74,11 +74,18 @@ fn spoken_cell(cell: &Cell) -> (char, &[char]) {
     }
 }
 
+fn comparable_cell(cell: &Cell) -> (char, &[char]) {
+    match spoken_cell(cell) {
+        ('\t', []) => (' ', &[]),
+        text => text,
+    }
+}
+
 fn cell_hash(cell: &Cell) -> u64 {
     use std::hash::{DefaultHasher, Hash, Hasher};
     let mut hash = DefaultHasher::new();
     if !is_spacer(cell.flags) {
-        spoken_cell(cell).hash(&mut hash);
+        comparable_cell(cell).hash(&mut hash);
     }
     hash.finish().max(1)
 }
@@ -133,7 +140,7 @@ fn already_read(old: Option<&PreviousRow>, cells: &Row<Cell>, command: bool) -> 
     for cell in cells.into_iter().take(len) {
         if cell.flags.contains(Flags::COMMAND_ECHO) {
             echo = true;
-        } else if !is_spacer(cell.flags) && spoken_cell(cell) != (' ', &[]) {
+        } else if !is_spacer(cell.flags) && comparable_cell(cell) != (' ', &[]) {
             return false;
         }
     }
@@ -148,7 +155,7 @@ impl OutputHistory {
         seen: Option<OutputCursor>,
         input: Option<u64>,
     ) -> (OutputCursor, NewOutput) {
-        snapshot.read(cell_hash(&Cell::default()), |grid, saved| {
+        snapshot.read(cell_hash(&Cell::default()), previous_row, |grid, saved| {
             self.read_rows(grid, saved, seen, input)
         })
     }
@@ -217,6 +224,13 @@ impl OutputHistory {
             saved.rows.push_front(previous_row(cells));
             ControlFlow::<()>::Continue(())
         });
+        for (at, old) in saved.distant.drain(..) {
+            if let Some(i) = at.checked_sub(row)
+                && let Some(prior) = saved.rows.get_mut(i as usize)
+            {
+                *prior = old;
+            }
+        }
         // A redraw can replace the saved prefix, even with ordinary spaces.
         if let Some(dirty) = &saved.changed {
             let from = dirty.start.saturating_sub(row) as usize;
@@ -232,7 +246,7 @@ impl OutputHistory {
                             *old = cell_hash(cell);
                         } else if *old != blank && *old != cell_hash(cell) {
                             *old = blank;
-                            if !is_spacer(cell.flags) && spoken_cell(cell) == (' ', &[]) {
+                            if !is_spacer(cell.flags) && comparable_cell(cell) == (' ', &[]) {
                                 erased.get_or_insert(i);
                             }
                         }
@@ -918,6 +932,22 @@ mod tests {
     }
 
     #[test]
+    fn wrapping_between_resizes_does_not_replay_an_old_paragraph() {
+        let (mut term, mut parser, mut history) = output_reader(8, 4);
+        parser.advance(
+            &mut term,
+            &b"xxxxxxxx".repeat(OUTPUT_READ_ROWS as usize + 1),
+        );
+        parser.advance(&mut term, b"\r\nbravo");
+        let (seen, _) = history.read(term.output_snapshot(), None, None);
+        term.resize(TermSize::new(16, 4));
+        parser.advance(&mut term, b"\x1b[A12345678901234567");
+        term.resize(TermSize::new(17, 4));
+        let (_, output) = history.read(term.output_snapshot(), Some(seen), None);
+        assert_eq!(output, NewOutput::Lines(vec![]));
+    }
+
+    #[test]
     fn a_long_wrapped_line_does_not_become_new_output_on_resize() {
         for (widths, tail, motion) in [
             (&[6][..], "x", ""),
@@ -972,6 +1002,31 @@ mod tests {
         parser.advance(&mut term, b"\r\n\r\n");
         let (_, output) = history.read(term.output_snapshot(), Some(seen), None);
         assert_eq!(output, NewOutput::Lines(vec!["result".into()]));
+    }
+
+    #[test]
+    fn moving_above_the_saved_rows_keeps_new_text_on_the_cursor_row() {
+        for (edit, want) in [("result", "result"), ("\x1b[2Kold", "old")] {
+            let (mut term, mut parser, mut history) =
+                output_reader(40, OUTPUT_READ_ROWS as usize + 2);
+            parser.advance(&mut term, b"old\x1b[999B");
+            let (seen, _) = history.read(term.output_snapshot(), None, None);
+            parser.advance(&mut term, format!("\x1b[H{edit}\r").as_bytes());
+            let (seen, _) = history.read(term.output_snapshot(), Some(seen), None);
+            parser.advance(&mut term, b"\n");
+            let (_, output) = history.read(term.output_snapshot(), Some(seen), None);
+            assert_eq!(output, NewOutput::Lines(vec![want.into()]));
+        }
+    }
+
+    #[test]
+    fn tabbing_through_blanks_does_not_repeat_a_line() {
+        let (mut term, mut parser, mut history) = output_reader(40, 4);
+        parser.advance(&mut term, b"foo     bar");
+        let (seen, _) = history.read(term.output_snapshot(), None, None);
+        parser.advance(&mut term, b"\r\x1b[3C\t\r\n");
+        let (_, output) = history.read(term.output_snapshot(), Some(seen), None);
+        assert_eq!(output, NewOutput::Lines(vec![]));
     }
 
     #[test]
@@ -1091,6 +1146,7 @@ mod tests {
         for (typed, edit, width) in [
             ("pwd", "\x1b[T\r\n", 8),
             ("top\r\npwd", "\r\n\x1b[2;1H\x1b[L\x1b[M\x1b[3;1H", 8),
+            ("top\r\na\tb", "\r\n\x1b[2;1H\x1b[L\x1b[M\x1b[3;1H", 8),
             (&long, "\x1b[T\r\n", 8),
             ("echo abctailmore", "\x1b[A\r\n", 4),
         ] {

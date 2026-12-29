@@ -299,7 +299,7 @@ pub struct Grid<T> {
     #[cfg_attr(feature = "serde", serde(skip))]
     after_break: u64,
     #[cfg_attr(feature = "serde", serde(skip))]
-    output: Option<Box<ObservedOutput>>,
+    output: Option<Box<ObservedOutput<T>>>,
 }
 
 impl<T: GridCell + Default + PartialEq> Grid<T> {
@@ -1063,7 +1063,11 @@ impl<T> IndexMut<Line> for Grid<T> {
         self.revision.bump();
         if self.tracks_output() {
             let row = self.document_row(index);
-            self.output.as_mut().unwrap().touch(row..row + 1);
+            let output = self.output.as_mut().unwrap();
+            if output.reader.saturating_sub(row) > OUTPUT_READ_ROWS as u64 {
+                output.remember(row, &self.raw[index]);
+            }
+            output.touch(row..row + 1);
         }
         &mut self.raw[index]
     }
