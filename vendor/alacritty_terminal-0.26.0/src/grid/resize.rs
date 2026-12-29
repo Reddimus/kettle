@@ -78,11 +78,15 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         self.cursor.template = template;
         self.history_limit_on_growth = history_limit_on_growth;
 
-        if let Some((cursor, (before, old))) = before {
+        if let Some((cursor, (mut before, old))) = before {
             // Reflow can push the original cursor row into history. Align the
             // logical lines there, even if the terminal cursor had to stay on screen.
-            let (after, new) = self.output_rows(clamped);
             let mapped = self.cursor_row().saturating_sub(clamped as u64);
+            if mapped < self.history_origin {
+                self.after_break = self.history_origin;
+                return;
+            }
+            let (after, new) = self.output_rows(clamped);
             let remap = |i: usize| after.get((i + new).checked_sub(old)?).copied();
             let boundary = |row| remap(before.binary_search(&row).ok()?);
             if self.marked_line.open
@@ -118,10 +122,23 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                 && let Some(row) = remap(i)
             {
                 let top = self.history_origin + self.history_size() as u64;
-                let line = Line((row as i64 - top as i64) as i32);
+                // A later scroll may carry a row above the reader past it.
+                // Include complete logical lines that fit the window in both layouts.
+                let mut first = i;
+                let mut from = row;
+                while first > 0
+                    && let Some(start) = remap(first - 1)
+                    && row - start <= OUTPUT_READ_ROWS as u64
+                    && mark - before[first - 1] <= OUTPUT_READ_ROWS as u64
+                {
+                    first -= 1;
+                    from = start;
+                }
+                before.drain(..first);
+                let line = Line((from as i64 - top as i64) as i32);
                 let ends = self
                     .row_ends(line..)
-                    .take(OUTPUT_READ_ROWS)
+                    .take(OUTPUT_READ_ROWS + (row - from) as usize)
                     .map(|(_, end)| end)
                     .collect();
                 self.output_mark = Some(row);

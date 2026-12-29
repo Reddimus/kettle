@@ -686,6 +686,7 @@ impl GraphicsEventJournal {
 pub struct OutputSnapshot<'a> {
     pub grid: &'a Grid<Cell>,
     pub changes: Vec<OutputChange>,
+    pub changed_above: bool,
 }
 
 /// Configuration options for the [`Term`].
@@ -1312,6 +1313,7 @@ impl<T> Term<T> {
     pub fn output_snapshot(&mut self) -> OutputSnapshot<'_> {
         OutputSnapshot {
             changes: self.grid.mark_output(),
+            changed_above: std::mem::take(&mut self.grid.changed_above),
             grid: &self.grid,
         }
     }
@@ -2021,7 +2023,7 @@ impl<T> Term<T> {
         }
 
         trace!("Wrapping input");
-        self.grid.record_break(true);
+        let from = self.grid.cursor_row();
 
         let margins = self.horizontal_region();
         if margins.start == 0 && margins.end == self.columns() {
@@ -2041,6 +2043,7 @@ impl<T> Term<T> {
             self.grid.cursor.point.line += 1;
         }
 
+        self.grid.record_wrap(from);
         self.grid.cursor.point.column = self.horizontal_region().start;
         self.grid.cursor.input_needs_wrap = false;
         self.damage_cursor();
@@ -2208,10 +2211,11 @@ impl<T> Term<T> {
             return true;
         }
         let bg = self.grid.cursor.template.bg;
-        let row = &mut self.grid[line];
         self.damage.damage_line(line.0 as usize, start.0, end.0 - 1);
         let mut erased = false;
+        let mut run = start;
         for col in start.0..end.0 {
+            let row = &mut self.grid[line];
             let flags = row[Column(col)].flags;
             let protected = flags.contains(Flags::PROTECTED)
                 || (flags.contains(Flags::WIDE_CHAR)
@@ -2220,22 +2224,29 @@ impl<T> Term<T> {
                 || (flags.contains(Flags::WIDE_CHAR_SPACER)
                     && col > 0
                     && row[Column(col - 1)].flags.contains(Flags::PROTECTED));
-            if !protected {
+            if protected {
+                if run < col {
+                    self.grid.record_edit(line, run..Column(col), 0);
+                }
+                run = Column(col + 1);
+            } else {
                 row[Column(col)] = bg.into();
                 row[Column(col)].flags.set(Flags::DRAWN, drawn);
                 erased = true;
             }
         }
-        if erased {
-            self.record_erased_suffix(line, start);
+        if run < end {
+            self.record_cell_edit(line, run..end, 0);
         }
         erased
     }
 
-    fn record_erased_suffix(&mut self, line: Line, start: Column) {
+    fn record_cell_edit(&mut self, line: Line, columns: Range<Column>, shift: i32) {
         let length = self.grid[line].line_length();
-        if length <= start {
+        if length <= columns.start {
             self.grid.record_erase(line..line + 1, length.0);
+        } else {
+            self.grid.record_edit(line, columns, shift);
         }
     }
 
@@ -2276,7 +2287,7 @@ impl<T> Term<T> {
             *cell = bg.into();
         }
         self.repair_wide_cells(line);
-        self.record_erased_suffix(line, source);
+        self.record_cell_edit(line, source..Column(columns), count as i32);
     }
 
     pub(super) fn delete_char_cells(&mut self, count: usize) {
@@ -2316,7 +2327,7 @@ impl<T> Term<T> {
             *cell = bg.into();
         }
         self.repair_wide_cells(line);
-        self.record_erased_suffix(line, Column(start));
+        self.record_cell_edit(line, Column(start)..Column(columns), -(count as i32));
     }
 
     fn erase_cells(&mut self, line: Line, mut start: Column, mut end: Column) -> Range<Column> {
@@ -2341,7 +2352,7 @@ impl<T> Term<T> {
         if start == 0 && end == columns {
             self.grid.record_erase(line..line + 1, 0);
         } else {
-            self.record_erased_suffix(line, start);
+            self.record_cell_edit(line, start..end, 0);
         }
         start..end
     }
@@ -3094,7 +3105,9 @@ impl<T: EventListener> Handler for Term<T> {
         };
 
         self.damage_cursor();
+        let from = self.grid.cursor.point.line;
         self.grid.cursor.point.line = cmp::max(cmp::min(line + y_offset, max_y), Line(0));
+        self.grid.record_move(from);
         let margins = self.horizontal_region();
         self.grid.cursor.point.column = if self.mode.contains(TermMode::ORIGIN) {
             cmp::min(col + margins.start.0, margins.end - 1)
@@ -3194,6 +3207,7 @@ impl<T: EventListener> Handler for Term<T> {
         };
         self.damage_cursor();
         self.grid.cursor.point.line = cmp::min(line + lines, bottom);
+        self.grid.record_move(line);
         self.damage_cursor();
         self.grid.cursor.input_needs_wrap = false;
     }
@@ -3597,7 +3611,7 @@ impl<T: EventListener> Handler for Term<T> {
     /// Linefeed.
     #[inline]
     fn linefeed(&mut self) {
-        self.grid.record_break(false);
+        self.grid.record_break();
         self.advance_line();
     }
 
@@ -3784,10 +3798,12 @@ impl<T: EventListener> Handler for Term<T> {
         trace!("Restoring cursor position");
 
         self.damage_cursor();
+        let from = self.grid.cursor.point.line;
         self.grid.cursor = self.grid.saved_cursor.clone();
         // DECRC restores DECOM too, and under origin mode the restored row
         // is kept inside the current margins (xterm's CursorRestore).
         self.restore_saved_origin_mode();
+        self.grid.record_move(from);
         self.damage_cursor();
     }
 

@@ -1696,6 +1696,19 @@ fn accessibility_replacing_a_suffix_announces_only_the_replacement() {
 }
 
 #[test]
+fn accessibility_erasing_a_word_allows_the_same_word_again() {
+    for erase in ["\x1b[3X", "\x1b[2C\x1b[1K\r", "\x1b[3P\x1b[3@", "\x1b[3@"] {
+        let output = observed_output(&[
+            ("foo bar\r", false),
+            (&format!("{erase}foo\x1b[K ready\r\n"), true),
+        ]);
+        assert_eq!(output, ["foo ready"], "{erase:?}");
+    }
+    let output = observed_output(&[("foo\r", false), ("\x1b[@", true), ("\x1b[P\r\n", true)]);
+    assert!(output.is_empty());
+}
+
+#[test]
 fn accessibility_erasing_indented_text_allows_the_same_prefix_again() {
     for erase in ["\x1b[K", "\x1b[3P", "\x1b[3X", "\x1b[40@"] {
         let output = observed_output(&[
@@ -1765,8 +1778,15 @@ fn accessibility_clearing_the_screen_does_not_read_the_old_prompt() {
         ("ult\r\n\x1b[H\x1b[2J$ \x1b[H\x1b[2Jdone\r\n", true),
     ]);
     assert_eq!(output, ["ok", "result\ndone"]);
-    let output = observed_output(&[("one\r\ntwo\r\n\x1b[H\r\n\x1b[H\x1b[2J$ ", true)]);
-    assert_eq!(output, ["one\ntwo"]);
+    for lines in [
+        "one\r\ntwo\r\n\x1b[H\r\n",
+        "one\x1b[Etwo\x1b[E",
+        "one\x1b[2;1Htwo\x1b[3;1H",
+        "one\r\x1b[Btwo\r\x1b[B",
+    ] {
+        let output = observed_output(&[(&format!("{lines}\x1b[H\x1b[2J$ "), true)]);
+        assert_eq!(output, ["one\ntwo"]);
+    }
 }
 
 fn observed_output(chunks: &[(&str, bool)]) -> Vec<String> {
