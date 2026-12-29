@@ -465,6 +465,15 @@ impl<T> Grid<T> {
 }
 
 impl<T: GridCell + Default + PartialEq> Grid<T> {
+    fn output_end(&self, line: Line) -> usize {
+        let width = self.row_occupied(line).0;
+        if line == self.cursor.point.line {
+            width.max(self.cursor.point.column.0 + usize::from(self.cursor.input_needs_wrap))
+        } else {
+            width
+        }
+    }
+
     pub(super) fn output_distance(&self, mark: u64) -> Option<usize> {
         if self.cursor_row().abs_diff(mark) > OUTPUT_READ_ROWS as u64 || mark < self.history_origin
         {
@@ -474,7 +483,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         let mut distance = 0;
         for (at, end) in self.row_ends(from..self.cursor.point.line + OUTPUT_READ_ROWS) {
             if !end.wraps {
-                return Some(distance + self.row_occupied(at).0);
+                return Some(distance + self.output_end(at));
             }
             distance += self.columns - usize::from(end.leading_spacer);
         }
@@ -511,9 +520,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             Some((start + offset).min(remap(i + 1).unwrap_or(u64::MAX)))
         };
         let command = &mut self.marked_line;
-        if let Some(start) =
-            command_boundary(command.start).or_else(|| (start <= mapped).then_some(start))
-        {
+        if start <= mapped {
             command.start = start;
         }
         if command.open && command.end == cursor {
@@ -654,7 +661,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                 skip += 1;
             }
             let line = line_of(last);
-            let mut offset = self.row_occupied(line).0;
+            let mut offset = self.output_end(line);
             for (_, end) in self.row_ends(line - OUTPUT_READ_ROWS..line).rev() {
                 if offset >= distance || !end.wraps || last == floor {
                     break;
@@ -662,7 +669,9 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                 offset += self.columns - usize::from(end.leading_spacer);
                 last -= 1;
             }
-            if offset >= distance {
+            // Only realign after advancing past old wraps. Trailing blanks
+            // count toward a join even when the occupied length omits them.
+            if skip != 0 && offset >= distance {
                 edge = last;
                 width = offset - distance;
                 output.above.extend(output.rows.drain(..skip as usize));

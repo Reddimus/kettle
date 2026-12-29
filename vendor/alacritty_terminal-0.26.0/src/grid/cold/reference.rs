@@ -26,7 +26,7 @@ pub type Attribution = Vec<i32>;
 /// narrowing keeps the cells it would carry into the next row as one more
 /// row of their own; [`reflow_ref_open`] hands them back instead.
 pub fn reflow_ref(rows: Vec<Row<Cell>>, from: usize, to: usize) -> (Vec<Row<Cell>>, Attribution) {
-    let (rows, attribution, _) = reflow(rows, from, to, false);
+    let (rows, attribution, _, _) = reflow(rows, from, to, false, None);
     (rows, attribution)
 }
 
@@ -41,21 +41,24 @@ pub fn reflow_ref_open(
     from: usize,
     to: usize,
 ) -> (Vec<Row<Cell>>, Attribution, Vec<Cell>) {
-    reflow(rows, from, to, true)
+    let (rows, attribution, carry, _) = reflow(rows, from, to, true, None);
+    (rows, attribution, carry)
 }
 
-fn reflow(
+// The reader can move into the preceding row even when both rows survive.
+pub(super) fn reflow(
     rows: Vec<Row<Cell>>,
     from: usize,
     to: usize,
     open: bool,
-) -> (Vec<Row<Cell>>, Attribution, Vec<Cell>) {
+    reader: Option<u64>,
+) -> (Vec<Row<Cell>>, Attribution, Vec<Cell>, Option<usize>) {
     match to.cmp(&from) {
-        std::cmp::Ordering::Greater => grow(rows, to, open),
-        std::cmp::Ordering::Less => shrink(rows, to, open),
+        std::cmp::Ordering::Greater => grow(rows, to, open, reader),
+        std::cmp::Ordering::Less => shrink(rows, to, open, reader),
         std::cmp::Ordering::Equal => {
             let n = rows.len();
-            (rows, vec![0; n], Vec::new())
+            (rows, vec![0; n], Vec::new(), None)
         }
     }
 }
@@ -70,12 +73,14 @@ fn grow(
     rows: Vec<Row<Cell>>,
     columns: usize,
     open: bool,
-) -> (Vec<Row<Cell>>, Attribution, Vec<Cell>) {
+    reader: Option<u64>,
+) -> (Vec<Row<Cell>>, Attribution, Vec<Cell>, Option<usize>) {
     let should_reflow = |row: &Row<Cell>| -> bool {
         let len = row.len();
         len > 0 && len < columns && row[Column(len - 1)].flags.contains(Flags::WRAPLINE)
     };
     let mut attribution = vec![0; rows.len()];
+    let mut column = None;
     let mut out: Vec<Row<Cell>> = Vec::with_capacity(rows.len());
     for (j, mut row) in rows.into_iter().enumerate() {
         let last_row = match out.last_mut() {
@@ -116,6 +121,9 @@ fn grow(
         };
 
         // Add removed cells to previous row and reflow content.
+        if reader == Some(j as u64) && !cells[0].flags.contains(Flags::LEADING_WIDE_CHAR_SPACER) {
+            column = Some(last_len);
+        }
         last_row.append(&mut cells);
 
         if row.is_clear() {
@@ -144,20 +152,25 @@ fn grow(
             row.grow(columns);
         }
     }
-    (out, attribution, carry)
+    (out, attribution, carry, column)
 }
 
 fn shrink(
     rows: Vec<Row<Cell>>,
     columns: usize,
     open: bool,
-) -> (Vec<Row<Cell>>, Attribution, Vec<Cell>) {
+    reader: Option<u64>,
+) -> (Vec<Row<Cell>>, Attribution, Vec<Cell>, Option<usize>) {
     let mut attribution = vec![0; rows.len()];
+    let mut column = None;
     let mut out: Vec<Row<Cell>> = Vec::with_capacity(rows.len());
     let mut buffered: Option<Vec<Cell>> = None;
     for (j, mut row) in rows.into_iter().enumerate() {
         // Append lines left over from the previous row.
         if let Some(buffered) = buffered.take() {
+            if reader == Some(j as u64) {
+                column = Some(buffered.len());
+            }
             row.append_front(buffered);
         }
 
@@ -241,7 +254,7 @@ fn shrink(
         }
     }
     if open {
-        return (out, attribution, buffered.unwrap_or_default());
+        return (out, attribution, buffered.unwrap_or_default(), column);
     }
     if let Some(cells) = buffered {
         // The run ended inside a line: keep what it carried as a row.
@@ -250,5 +263,5 @@ fn shrink(
         cells.resize_with(columns.max(occ), Cell::default);
         out.push(Row::from_vec(cells, occ));
     }
-    (out, attribution, Vec::new())
+    (out, attribution, Vec::new(), column)
 }

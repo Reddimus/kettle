@@ -383,8 +383,11 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                 let line_delta = self.cursor.point.line - target.line;
 
                 if line_delta != 0 && row.is_clear() {
-                    for rows in below.iter_mut() {
-                        *rows = rows.saturating_sub(1);
+                    below[0] = below[0].saturating_sub(1);
+                    for rows in &mut below[1..] {
+                        if i < *rows {
+                            *rows -= 1;
+                        }
                     }
                     continue;
                 }

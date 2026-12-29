@@ -47,7 +47,7 @@ use super::codec::{
     self, Block, BlockBuilder, Caps, Decoded, K_LEAD, K_NARROW, K_WIDE, Layout, LineCarry, RecMeta,
     tag_kind,
 };
-use super::reference::{reflow_ref, reflow_ref_open};
+use super::reference;
 use super::rewrap::{self, ALL, Carry, SmallSet, State};
 use super::shape::Shape;
 use crate::grid::{GridCell, Row, RowEnd};
@@ -5045,7 +5045,6 @@ impl ColdStore {
             });
         };
 
-        // Helper: flush `irreg_rows` through `reflow_ref` or `reflow_ref_open`.
         let flush_irregular = |irreg_rows: &mut Vec<Row<Cell>>,
                                irreg_first_id: u64,
                                open: bool,
@@ -5055,6 +5054,7 @@ impl ColdStore {
                                new_row_cursor: &mut u64,
                                next_id: &mut u64,
                                offset: &mut [i64; 4],
+                               column: &mut usize,
                                out_carry: &mut Vec<Cell>,
                                new_line_open: &mut bool,
                                new_open_ends_lead: &mut bool,
@@ -5064,12 +5064,13 @@ impl ColdStore {
             }
             flush_active(active, old_blocks, new_blocks, new_row_cursor, next_id);
             let rows = mem::take(irreg_rows);
-            let (out_rows, attribution, carry) = if open {
-                reflow_ref_open(rows, from, to)
-            } else {
-                let (r, a) = reflow_ref(rows, from, to);
-                (r, a, Vec::new())
-            };
+            let reader = below[1].checked_sub(irreg_first_id);
+            let (out_rows, attribution, carry, join) =
+                reference::reflow(rows, from, to, open, reader);
+            if let Some(col) = join {
+                *column = col;
+                offset[1] += i64::from(to > from);
+            }
             for (j, a) in attribution.into_iter().enumerate() {
                 for (delta, anchor) in offset.iter_mut().zip(below) {
                     if irreg_first_id + j as u64 >= anchor {
@@ -5259,6 +5260,7 @@ impl ColdStore {
                         &mut new_row_cursor,
                         &mut next_id,
                         &mut offset,
+                        &mut column,
                         &mut out_carry,
                         &mut new_line_open,
                         &mut new_open_ends_lead,
@@ -5275,6 +5277,7 @@ impl ColdStore {
                         &mut new_row_cursor,
                         &mut next_id,
                         &mut offset,
+                        &mut column,
                         &mut out_carry,
                         &mut new_line_open,
                         &mut new_open_ends_lead,
@@ -5565,6 +5568,7 @@ impl ColdStore {
                             &mut new_row_cursor,
                             &mut next_id,
                             &mut offset,
+                            &mut column,
                             &mut out_carry,
                             &mut new_line_open,
                             &mut new_open_ends_lead,
@@ -5581,6 +5585,7 @@ impl ColdStore {
                             &mut new_row_cursor,
                             &mut next_id,
                             &mut offset,
+                            &mut column,
                             &mut out_carry,
                             &mut new_line_open,
                             &mut new_open_ends_lead,
@@ -5951,6 +5956,7 @@ impl ColdStore {
             &mut new_row_cursor,
             &mut next_id,
             &mut offset,
+            &mut column,
             &mut out_carry,
             &mut new_line_open,
             &mut new_open_ends_lead,

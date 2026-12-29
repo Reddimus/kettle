@@ -413,15 +413,21 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
 
     fn finish_command(&mut self, row: u64) {
         let command = &mut self.marked_line;
-        if !command.open || row < command.start {
+        // A redraw can return to the first command row from just above it.
+        if !command.open || row + 1 < command.start {
             return;
         }
         command.open = false;
         let last = command.end;
         command.redrawn |= row < last;
-        command.end = last.min(row);
+        command.end = last.min(row.max(command.start));
         if self.tracks_output() {
+            if row < last {
+                self.forget_command(self.marked_line.start..last + 1);
+            }
             self.mark_echo(self.marked_line.start, last);
+            let top = self.document_row(Line(0));
+            self.marked_line.start = self.marked_line.start.max(top.min(row));
         }
     }
 
@@ -449,7 +455,9 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
     pub fn first_output_row(&self, end: u64) -> u64 {
         let command = &self.marked_line;
         if !command.open && command.redrawn && end == command.end {
-            command.start
+            command
+                .start
+                .clamp(end.saturating_sub(OUTPUT_READ_ROWS as u64), end)
         } else {
             end.saturating_add(1)
         }

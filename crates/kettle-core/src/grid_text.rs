@@ -83,14 +83,18 @@ fn cell_hash(cell: &Cell) -> u64 {
     hash.finish().max(1)
 }
 
+fn wraps(cells: &Row<Cell>) -> bool {
+    cells[Column(cells.len() - 1)]
+        .flags
+        .contains(Flags::WRAPLINE)
+}
+
 fn previous_row(cells: &Row<Cell>) -> PreviousRow {
     PreviousRow {
         hashes: prefixes(cells).collect(),
         boundary: 0,
         joined: 0,
-        wrapped: cells[Column(cells.len() - 1)]
-            .flags
-            .contains(Flags::WRAPLINE),
+        wrapped: wraps(cells),
     }
 }
 
@@ -119,11 +123,8 @@ fn already_read(old: Option<&PreviousRow>, cells: &Row<Cell>, command: bool) -> 
     if len == 0 && command {
         return true;
     }
-    let wraps = cells[Column(cells.len() - 1)]
-        .flags
-        .contains(Flags::WRAPLINE);
     if let Some(old) = old
-        && (old.wrapped || len > 0 && !wraps)
+        && (old.wrapped || len > 0 && !wraps(cells))
         && unread_from(old, cells) == len
     {
         return true;
@@ -305,23 +306,30 @@ fn read_output(
             saved.rows.get((row - saved.reader) as usize)
         }
     };
-    // Do not count moved commands or previously read wraps at the start of a burst.
-    let stop = first.saturating_add(OUTPUT_READ_ROWS);
-    while now.row - first > OUTPUT_READ_ROWS
-        && first < stop
-        && prior.is_some()
-        && grid.with_row(line_of(first), |cells| {
-            already_read(
-                previous(first),
-                cells,
-                input.is_some_and(|end| first <= end),
-            )
-        })
-    {
-        first += 1;
+    // A resize can leave the first reply inside the command and carry its
+    // old suffix onto another row. Count just the rows with new output.
+    let mut count = now.row - first;
+    if count > OUTPUT_READ_ROWS && prior.is_some() {
+        let end = input.unwrap_or(first).max(first);
+        let stop = now.row.min(end.saturating_add(OUTPUT_READ_ROWS + 1));
+        let _ = grid.visit_rows(line_of(first)..line_of(stop), |line, cells| {
+            let row = (origin + history).saturating_add_signed(i64::from(line.0));
+            if already_read(previous(row), cells, input.is_some_and(|end| row <= end)) {
+                count -= 1;
+                if first == row {
+                    first += 1;
+                }
+                if count <= OUTPUT_READ_ROWS {
+                    return ControlFlow::Break(());
+                }
+            } else if row >= end && (input.is_none() || !wraps(cells)) {
+                return ControlFlow::Break(());
+            }
+            ControlFlow::Continue(())
+        });
     }
-    if now.row - first > OUTPUT_READ_ROWS {
-        return (now, NewOutput::Many(now.row - first));
+    if count > OUTPUT_READ_ROWS {
+        return (now, NewOutput::Many(count));
     }
     let (mut text, mut lines) = (String::new(), Vec::new());
     let _ = grid.visit_rows(line_of(first)..line_of(now.row), |line, cells| {
@@ -855,6 +863,7 @@ mod tests {
     #[test]
     fn resizing_after_a_burst_does_not_count_older_lines() {
         let count = OUTPUT_READ_ROWS + 1;
+        let long = "x".repeat(OUTPUT_READ_ROWS as usize * 8 + 1);
         for (from, widths, rows, typed, echo) in [
             (40, &[41][..], 1, "", ""),
             (8, &[4], 2, "", ""),
@@ -862,6 +871,7 @@ mod tests {
             (8, &[4], 2, "echo go", "\r\n"),
             (4, &[8], 1, "echo go", "\r\n"),
             (4, &[8], 1, "pwd", "\x1b[T\r\n"),
+            (8, &[], 1, &long, "\x1b[T\r\n"),
             (8, &[4], 2, "echo abctail", "\x1b[A\r\n"),
             (4, &[3, 8], 1, "echo abctail", "\x1b[A\x1b[K\r\n"),
         ] {
@@ -883,9 +893,16 @@ mod tests {
 
     #[test]
     fn reflow_keeps_the_unread_part_of_a_long_line() {
-        for (from, to, prefix, rows) in [(16, 8, 0, 201), (7, 11, 8, 181), (7, 11, 8, 201)] {
+        let irregular = "abcdefg界\x1b[2;4r\x1b[S\x1b[r\x1b[2;1Hx";
+        for (from, to, text, prefix, rows) in [
+            (16, 8, "", 0, 201),
+            (7, 11, "aaaaaaaa", 8, 181),
+            (7, 11, "aaaaaaaa", 8, 201),
+            (8, 16, irregular, 8, 134),
+            (8, 11, irregular, 8, 196),
+        ] {
             let (mut term, mut parser, mut history) = output_reader(from, 4);
-            parser.advance(&mut term, &vec![b'a'; prefix]);
+            parser.advance(&mut term, text.as_bytes());
             let (seen, _) = history.read(term.output_snapshot(), None, None);
             let len = rows * to - prefix;
             parser.advance(&mut term, &vec![b'b'; len + 1]);
@@ -905,14 +922,22 @@ mod tests {
 
     #[test]
     fn a_long_wrapped_line_does_not_become_new_output_on_resize() {
-        for width in [6, 16] {
+        for (widths, tail, motion) in [
+            (&[6][..], "x", ""),
+            (&[16], "x", ""),
+            (&[12], "abcdef   ", ""),
+            (&[4], "abc", "\x1b[3C"),
+            (&[7, 13, 5], "abcdef   ", ""),
+            (&[11, 6, 17], "abc", "\x1b[5C"),
+        ] {
             let (mut term, mut parser, mut history) = output_reader(8, 4);
-            parser.advance(
-                &mut term,
-                &vec![b'x'; (OUTPUT_READ_ROWS as usize + 1) * 8 + 1],
-            );
+            parser.advance(&mut term, &vec![b'x'; (OUTPUT_READ_ROWS as usize + 1) * 8]);
+            parser.advance(&mut term, tail.as_bytes());
             let (seen, _) = history.read(term.output_snapshot(), None, None);
-            term.resize(TermSize::new(width, 4));
+            parser.advance(&mut term, motion.as_bytes());
+            for &width in widths {
+                term.resize(TermSize::new(width, 4));
+            }
             let (seen, output) = history.read(term.output_snapshot(), Some(seen), None);
             assert_eq!(output, NewOutput::Lines(vec![]));
             parser.advance(&mut term, b"ok\r\n");
@@ -1053,17 +1078,22 @@ mod tests {
     #[test]
     fn restoring_a_command_does_not_turn_its_reply_into_a_flood() {
         let count = OUTPUT_READ_ROWS as usize;
-        for (typed, edit) in [
-            ("pwd", "\x1b[T\r\n"),
-            ("top\r\npwd", "\r\n\x1b[2;1H\x1b[L\x1b[M\x1b[3;1H"),
+        let long = "x".repeat(count * 8 + 1);
+        for (typed, edit, width) in [
+            ("pwd", "\x1b[T\r\n", 8),
+            ("top\r\npwd", "\r\n\x1b[2;1H\x1b[L\x1b[M\x1b[3;1H", 8),
+            (&long, "\x1b[T\r\n", 8),
+            ("echo abctailmore", "\x1b[A\r\n", 4),
         ] {
-            let (mut term, mut parser, mut history) = output_reader(40, 4);
+            let (mut term, mut parser, mut history) = output_reader(8, 4);
             parser.advance(&mut term, typed.as_bytes());
             let (seen, _) = history.read(term.output_snapshot(), None, None);
             let input = term.mark_cursor_line();
             parser.advance(&mut term, edit.as_bytes());
             parser.advance(&mut term, &b"b\r\n".repeat(count));
-            let (_, output) = history.read(term.output_snapshot(), Some(seen), Some(input));
+            term.resize(TermSize::new(width, 4));
+            let end = term.grid().marked_line_end(input);
+            let (_, output) = history.read(term.output_snapshot(), Some(seen), Some(end));
             assert_eq!(output, NewOutput::Lines(vec!["b".into(); count]));
         }
     }
