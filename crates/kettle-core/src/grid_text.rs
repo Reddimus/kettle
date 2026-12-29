@@ -183,7 +183,13 @@ impl PreviousRow {
 }
 
 impl OutputHistory {
-    fn remap_rows(&mut self, first: u64, start: u64, origins: &VecDeque<OutputRow>) {
+    fn remap_rows(
+        &mut self,
+        seen: &mut OutputCursor,
+        first: u64,
+        start: u64,
+        origins: &VecDeque<OutputRow>,
+    ) {
         let above = self.above.len();
         let at = (start.saturating_sub(first)) as usize;
         if at >= above + self.rows.len() {
@@ -202,7 +208,8 @@ impl OutputHistory {
         for (dest, old) in self.above.iter_mut().skip(at).zip(mapped) {
             *dest = old;
         }
-        self.rows = self.above.split_off(above);
+        seen.row = OutputRow::reader_row(start, origins, seen.row).max(first);
+        self.rows = self.above.split_off((seen.row - first) as usize);
     }
 
     // Reflow can join an already spoken row to the cursor row, or split
@@ -303,11 +310,16 @@ impl OutputHistory {
                     let first = seen.row.saturating_sub(self.above.len() as u64);
                     match change {
                         OutputChange::Rows(start, origins) => {
-                            self.remap_rows(first, *start, origins)
+                            self.remap_rows(&mut seen, first, *start, origins);
                         }
-                        OutputChange::Reset => {
-                            self.above.clear();
-                            self.rows.clear();
+                        OutputChange::Reset(rows) => {
+                            for (row, old) in
+                                (first..).zip(self.above.iter_mut().chain(&mut self.rows))
+                            {
+                                if rows.as_ref().is_none_or(|set| set.contains(&row)) {
+                                    *old = PreviousRow::default();
+                                }
+                            }
                         }
                         OutputChange::Reflow {
                             mark,
@@ -361,7 +373,7 @@ impl OutputHistory {
                 && snapshot.changes.iter().all(|change| match change {
                     OutputChange::Rows(start, _) => *start >= row,
                     OutputChange::Archived(_) => true,
-                    OutputChange::Reflow { .. } | OutputChange::Reset => false,
+                    OutputChange::Reflow { .. } | OutputChange::Reset(_) => false,
                 })
         });
         if previous != Some(row) {
@@ -395,13 +407,27 @@ impl OutputHistory {
                 let blank = cell_hash(&Cell::default());
                 let _ = grid.visit_rows(line + from..line + end, |at, cells| {
                     let previous = &mut self.rows[(at - line).0 as usize];
-                    if cells
-                        .into_iter()
-                        .zip(&previous.hashes)
-                        .take_while(|(cell, _)| spoken_cell(cell) == (' ', &[]))
-                        .any(|(_, old)| *old != blank)
+                    let mut erased = None;
+                    for (i, (cell, old)) in cells.into_iter().zip(&mut previous.hashes).enumerate()
                     {
-                        *previous = PreviousRow::default();
+                        if *old != blank
+                            && !is_spacer(cell.flags)
+                            && spoken_cell(cell) == (' ', &[])
+                        {
+                            *old = blank;
+                            erased.get_or_insert(i);
+                        }
+                    }
+                    if let Some(from) = erased {
+                        if !previous.wrapped {
+                            while previous.hashes.last() == Some(&blank) {
+                                previous.hashes.pop();
+                            }
+                        }
+                        if previous.joined == 0 || from < previous.joined {
+                            previous.joined = from;
+                        }
+                        previous.joined = previous.joined.min(previous.hashes.len());
                     }
                     ControlFlow::<()>::Continue(())
                 });
@@ -1095,14 +1121,67 @@ mod tests {
 
     #[test]
     fn moving_a_submitted_command_keeps_only_the_new_cells_audible() {
-        for (write, expected) in [("X", "X"), ("Xpwd", "Xpwd")] {
-            let (mut term, mut parser, mut history) = output_reader(40, 4);
-            parser.advance(&mut term, b"pwd");
-            let (seen, _) = history.read(term.output_snapshot(), None, None);
+        for (before, move_row) in [("\r\n/home", "\x1b[T\r\x1b[@"), ("\x1b[T\n", "\r\x1b[@")] {
+            for (write, expected) in [("X", "X"), ("Xpwd", "Xpwd")] {
+                let (mut term, mut parser, mut history) = output_reader(40, 4);
+                parser.advance(&mut term, b"pwd");
+                let (seen, _) = history.read(term.output_snapshot(), None, None);
+                let input = term.mark_cursor_line();
+                parser.advance(&mut term, before.as_bytes());
+                let (seen, _) = history.read(term.output_snapshot(), Some(seen), Some(input));
+                parser.advance(&mut term, format!("{move_row}{write}\r\n").as_bytes());
+                let (_, output) = history.read(term.output_snapshot(), Some(seen), None);
+                assert_eq!(output, NewOutput::Lines(vec![expected.into()]));
+            }
+        }
+    }
+
+    #[test]
+    fn a_result_moved_over_a_wrapped_command_remains_readable() {
+        for (down, refresh, resize) in [
+            ("\x1b[E", false, false),
+            ("\r\n", false, false),
+            ("\x1b[E", true, false),
+            ("\r\n", true, true),
+        ] {
+            let (mut term, mut parser, mut history) = output_reader(8, 4);
+            parser.advance(&mut term, b"echo abc");
+            let (mut seen, _) = history.read(term.output_snapshot(), None, None);
             let input = term.mark_cursor_line();
-            parser.advance(&mut term, b"\r\n/home");
-            let (seen, _) = history.read(term.output_snapshot(), Some(seen), Some(input));
-            parser.advance(&mut term, format!("\x1b[T\r\x1b[@{write}\r\n").as_bytes());
+            parser.advance(&mut term, format!("tail{down}ready").as_bytes());
+            let mut end = Some(term.grid().marked_line_end(input));
+            if refresh {
+                (seen, _) = history.read(term.output_snapshot(), Some(seen), end.take());
+            }
+            parser.advance(&mut term, b"\x1b[2;1H\x1b[M");
+            if resize {
+                term.resize(TermSize::new(14, 4));
+            }
+            parser.advance(&mut term, b"\r\n");
+            let (_, output) = history.read(term.output_snapshot(), Some(seen), end);
+            assert_eq!(
+                output,
+                NewOutput::Lines(vec!["ready".into()]),
+                "{down:?} {refresh} {resize}"
+            );
+        }
+    }
+
+    #[test]
+    fn resizes_between_writes_keep_an_earlier_erase() {
+        for (erase, expected) in [("", "ready"), ("\x1b[2K", "foo ready")] {
+            let (mut term, mut parser, mut history) = output_reader(10, 5);
+            parser.advance(&mut term, b"one\r\nfoo\r\ntwo\x1b[2;1H");
+            let (seen, _) = history.read(term.output_snapshot(), None, None);
+            parser.advance(
+                &mut term,
+                format!("{erase}foo ready\x1b[H\x1b[2K\x1b[4;1Hwrapped row\x1b[3;1H").as_bytes(),
+            );
+            for i in 0..=OUTPUT_READ_ROWS {
+                term.resize(TermSize::new(11 - i as usize % 2, 5));
+                parser.advance(&mut term, b"\r\x1b[2KX");
+            }
+            parser.advance(&mut term, b"\x1b[2;1H\r\n");
             let (_, output) = history.read(term.output_snapshot(), Some(seen), None);
             assert_eq!(output, NewOutput::Lines(vec![expected.into()]));
         }

@@ -1739,12 +1739,14 @@ fn accessibility_erasing_a_word_allows_the_same_word_again() {
         ]);
         assert_eq!(output, ["foo ready"], "{erase:?}");
     }
-    let output = observed_output(&[
-        ("foo bar", false),
-        ("\r   \r", true),
-        ("foo\x1b[K ready\r\n", true),
-    ]);
-    assert_eq!(output, ["foo ready"]);
+    for (erase, after, expected) in [
+        ("\r   \r", "foo\x1b[K ready\r\n", "foo ready"),
+        ("\x1b[1;5H   \x1b[1;5H", "bar ready\r\n", "bar ready"),
+        ("\r   \x1b[1;8H", " ready\r\n", "ready"),
+    ] {
+        let output = observed_output(&[("foo bar", false), (erase, true), (after, true)]);
+        assert_eq!(output, [expected], "{erase:?}");
+    }
     for (after, expected) in [
         ("\x1b[P\r\n", vec![]),
         ("\x1b[P\x1b[3Cready\r\n", vec!["ready"]),
@@ -1767,6 +1769,12 @@ fn accessibility_erasing_indented_text_allows_the_same_prefix_again() {
 
 #[test]
 fn accessibility_scrolling_a_partial_region_keeps_fixed_rows() {
+    for rows in [
+        "abc\u{754c}\r\nxxxx5\x1b[?69h\x1b[2;4s\x1b[2;6H",
+        "abc\u{754c}xyz\r\n1234567890\x1b[?69h\x1b[5;10s\x1b[2;11H",
+    ] {
+        assert!(observed_output(&[(rows, false), ("\x1b[T\r\n", true)]).is_empty());
+    }
     for prefix in ["xx", "xxxx", "xxxxa"] {
         let output = observed_output(&[
             (&format!("\x1b[?69h\x1b[5;10saaaabbbbcc\x1b[2;1H{prefix}"), false),

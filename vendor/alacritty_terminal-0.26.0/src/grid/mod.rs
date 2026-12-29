@@ -1,7 +1,7 @@
 //! A specialized 2D grid implementation optimized for use in a terminal.
 
 use std::cmp::{max, min};
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::mem;
 use std::ops::{Bound, Deref, Index, IndexMut, Range, RangeBounds};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -200,7 +200,7 @@ struct MarkedLine {
     start: u64,
     end: u64,
     open: bool,
-    shortened: bool,
+    redrawn: bool,
 }
 
 /// Maximum number of recent rows tracked for output announcements.
@@ -240,6 +240,14 @@ impl OutputRow {
         &mut self.columns.make_contiguous()[columns.start - self.edited..columns.end - self.edited]
     }
 
+    /// Follow a pending row that a line deletion moved above the reader.
+    pub fn reader_row(first: u64, rows: &VecDeque<Self>, mark: u64) -> u64 {
+        (first..mark)
+            .zip(rows)
+            .find(|(_, origin)| origin.source == mark && origin.keep != 0)
+            .map_or(mark, |(row, _)| row)
+    }
+
     fn unchanged(source: u64) -> Self {
         Self {
             source,
@@ -254,7 +262,7 @@ impl OutputRow {
 #[derive(Clone, Debug)]
 pub enum OutputChange {
     Rows(u64, VecDeque<OutputRow>),
-    Reset,
+    Reset(Option<BTreeSet<u64>>),
     Archived(Range<u64>),
     Reflow {
         revision: u64,
@@ -429,7 +437,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             start: row - wraps as u64,
             end: row,
             open: true,
-            shortened: false,
+            redrawn: false,
         };
         row
     }
@@ -453,6 +461,9 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         if self.cursor.point.line > from {
             let row = self.document_row(from);
             self.after_break = self.after_break.max(row + 1);
+            if self.marked_line.open && self.cursor_row() > self.marked_line.end {
+                self.finish_command(self.cursor_row());
+            }
         }
     }
 
@@ -469,8 +480,15 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         }
         command.open = false;
         let last = command.end;
-        command.shortened = row < last;
+        command.redrawn |= row < last;
         command.end = last.min(row);
+        if self.tracks_output() {
+            self.mark_echo(last);
+        }
+    }
+
+    fn mark_echo(&mut self, last: u64) {
+        let command = &self.marked_line;
         // Echoes move with their cells. A later overwrite, even of the same
         // character, replaces the cell and makes the new output readable.
         let start = command
@@ -492,10 +510,10 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         }
     }
 
-    /// Widening can join a shortened command to its result on the same row.
+    /// Edits and resizes can put output on a row that held the command.
     pub fn first_output_row(&self, end: u64) -> u64 {
         let command = &self.marked_line;
-        if command.shortened && end == command.end {
+        if command.redrawn && end == command.end {
             command.start
         } else {
             end.saturating_add(1)
@@ -888,12 +906,39 @@ impl<T> Grid<T> {
         top.saturating_add_signed(i64::from(line.0))
     }
 
+    pub(crate) fn tracks_output(&self) -> bool {
+        self.output_mark.is_some()
+    }
+
     fn record_output_change(&mut self, change: OutputChange) {
-        if self.output_mark.is_none() {
+        if !self.tracks_output() {
             return;
         }
         if self.output_changes.len() == OUTPUT_READ_ROWS {
-            self.output_changes.pop_front();
+            // Keep the row numbers of evicted edits. Clearing the interval
+            // between two such edits would repeat unrelated text.
+            let mut stale = Some(BTreeSet::new());
+            for lost in self.output_changes.drain(..2) {
+                match lost {
+                    OutputChange::Reset(rows) => stale = rows,
+                    OutputChange::Rows(first, rows) => {
+                        let Some(edits) = &mut stale else { break };
+                        for (i, row) in (first..).zip(rows) {
+                            if row.source != i || row.keep != usize::MAX || !row.columns.is_empty()
+                            {
+                                edits.insert(i);
+                            }
+                        }
+                        if edits.len() > 2 * OUTPUT_READ_ROWS {
+                            stale = None;
+                        }
+                    }
+                    _ => (),
+                }
+            }
+            if stale.as_ref().is_none_or(|rows| !rows.is_empty()) {
+                self.output_changes.push_front(OutputChange::Reset(stale));
+            }
         }
         self.output_changes.push_back(change);
     }
@@ -929,10 +974,19 @@ impl<T> Grid<T> {
         lines: &Range<Line>,
         delta: i32,
         columns: Option<Range<usize>>,
-    ) {
+    ) where
+        T: GridCell + Default + PartialEq,
+    {
         let rows = self.document_row(lines.start)..self.document_row(lines.end);
         if rows.is_empty() || delta == 0 {
             return;
+        }
+        let command = &self.marked_line;
+        if self.tracks_output() && rows.start <= command.end && command.start < rows.end {
+            if command.open {
+                self.mark_echo(command.end);
+            }
+            self.marked_line.redrawn = true;
         }
         if columns.is_none() && rows.start < self.after_break && self.after_break <= rows.end {
             self.after_break = self
@@ -967,7 +1021,7 @@ impl<T> Grid<T> {
     }
 
     pub(crate) fn record_edit(&mut self, line: Line, cols: Range<Column>, shift: i32) {
-        if self.output_mark.is_none() || cols.is_empty() {
+        if !self.tracks_output() || cols.is_empty() {
             return;
         }
         let row = self.document_row(line);

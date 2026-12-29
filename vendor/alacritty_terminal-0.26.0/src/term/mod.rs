@@ -1635,10 +1635,13 @@ impl<T> Term<T> {
             if let Some(mut row) = row {
                 if row[0].flags.contains(Flags::WIDE_CHAR_SPACER) {
                     row[0] = bg.into();
+                    self.grid
+                        .record_edit(line, columns.start..columns.start + 1, 0);
                 }
                 let last = row.len() - 1;
                 if row[last].flags.contains(Flags::WIDE_CHAR) {
                     row[last] = bg.into();
+                    self.grid.record_edit(line, columns.end - 1..columns.end, 0);
                 }
                 for cell in &mut row {
                     cell.flags
@@ -2254,6 +2257,9 @@ impl<T> Term<T> {
     }
 
     fn record_cell_edit(&mut self, line: Line, columns: Range<Column>, shift: i32) {
+        if !self.grid.tracks_output() {
+            return;
+        }
         let length = self.grid[line].line_length();
         if length <= columns.start {
             self.grid.record_erase(line..line + 1, length.0);

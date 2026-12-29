@@ -7,7 +7,7 @@ use crate::index::{Boundary, Column, Line};
 use crate::term::cell::{Flags, ResetDiscriminant};
 
 use crate::grid::row::Row;
-use crate::grid::{Dimensions, Grid, GridCell, OUTPUT_READ_ROWS, OutputChange, RowEnd};
+use crate::grid::{Dimensions, Grid, GridCell, OUTPUT_READ_ROWS, OutputChange, OutputRow, RowEnd};
 
 impl<T: GridCell + Default + PartialEq> Grid<T> {
     /// Resize the grid's width and/or height.
@@ -127,6 +127,11 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                     };
                 }
             }
+            if let Some(mark) = self.output_mark
+                && let Some(OutputChange::Rows(first, rows)) = self.output_changes.back()
+            {
+                self.output_mark = Some(OutputRow::reader_row(*first, rows, mark));
+            }
             if let Some(mut mark) = self.output_mark
                 && let Some(i) = containing(mark)
                 && let Some(row) = remap(i)
@@ -186,7 +191,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                 // The reader's line was evicted. No saved column belongs
                 // to the same row number in the new layout.
                 self.output_mark = Some(self.history_origin);
-                self.record_output_change(OutputChange::Reset);
+                self.record_output_change(OutputChange::Reset(None));
             }
         }
     }
