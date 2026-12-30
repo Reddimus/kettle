@@ -1605,15 +1605,20 @@ impl<T> Term<T> {
             let cleared = if let Some(source) = source {
                 let cleared = self.whole_glyphs(line, columns.clone());
                 let (source, dest) = self.grid.row_pair_unobserved(origin + source, line);
-                dest[cleared.start..columns.start].fill(bg.into());
-                dest[columns.end..cleared.end].fill(bg.into());
-                let row = &mut dest[columns.clone()];
-                let source = &source[columns.clone()];
+                if source[left].flags.contains(Flags::WIDE_CHAR_SPACER) {
+                    left += 1;
+                }
+                if source[right - 1].flags.contains(Flags::WIDE_CHAR) {
+                    right -= 1;
+                }
+                Self::fill_blanks(&mut dest[cleared.start..left], bg, track);
+                Self::fill_blanks(&mut dest[right..cleared.end], bg, track);
+                let row = &mut dest[left..right];
+                let source = &source[left..right];
                 if track {
                     for (cell, incoming) in row.iter_mut().zip(source) {
-                        let keep_completed = cell.flags.contains(Flags::COMPLETED_OUTPUT)
-                            && cell.is_output_blank()
-                            && incoming.is_output_blank();
+                        let keep_completed =
+                            cell.is_completed_blank() && incoming.is_output_blank();
                         *cell = incoming.clone();
                         if keep_completed {
                             cell.flags.insert(Flags::COMPLETED_OUTPUT);
@@ -1621,15 +1626,6 @@ impl<T> Term<T> {
                     }
                 } else {
                     row.clone_from_slice(source);
-                }
-                if row[0].flags.contains(Flags::WIDE_CHAR_SPACER) {
-                    row[0] = bg.into();
-                    left += 1;
-                }
-                let last = row.len() - 1;
-                if row[last].flags.contains(Flags::WIDE_CHAR) {
-                    row[last] = bg.into();
-                    right -= 1;
                 }
                 for cell in row.iter_mut() {
                     cell.flags
@@ -2039,12 +2035,12 @@ impl<T> Term<T> {
         }
 
         trace!("Wrapping input");
-        let from = self.grid.cursor_row();
+        let from = self.grid.tracks_output().then(|| self.grid.cursor_row());
 
         let margins = self.horizontal_region();
         if margins.start == 0 && margins.end == self.columns() {
             let point = self.grid.cursor.point;
-            if !self.grid.tracks_output() || !self.grid[point].flags.contains(Flags::WRAPLINE) {
+            if from.is_none() || !self.grid[point].flags.contains(Flags::WRAPLINE) {
                 self.grid
                     .edit_marks(point, |cell| cell.flags.insert(Flags::WRAPLINE));
             }
@@ -2063,7 +2059,9 @@ impl<T> Term<T> {
             self.grid.cursor.point.line += 1;
         }
 
-        self.grid.record_wrap(from);
+        if let Some(from) = from {
+            self.grid.record_wrap(from);
+        }
         self.grid.cursor.point.column = self.horizontal_region().start;
         self.grid.cursor.input_needs_wrap = false;
         self.damage_cursor();
@@ -2290,12 +2288,12 @@ impl<T> Term<T> {
     }
 
     #[inline]
-    fn fill_blanks(cells: &mut [Cell], bg: Color, keep_completed: bool) {
-        if keep_completed {
+    fn fill_blanks(cells: &mut [Cell], bg: Color, track: bool) {
+        if track {
             for cell in cells {
-                let completed = cell.flags & Flags::COMPLETED_OUTPUT;
+                let completed = cell.is_completed_blank();
                 *cell = bg.into();
-                cell.flags |= completed;
+                cell.flags.set(Flags::COMPLETED_OUTPUT, completed);
             }
         } else {
             for cell in cells {
@@ -2329,14 +2327,28 @@ impl<T> Term<T> {
         self.damage
             .damage_line(line.0 as usize, 0, self.columns() - 1);
 
+        let track = self.grid.tracks_output();
         let (row, changed) = self.erase_or_shift_row(line, source..Column(columns));
         let row = &mut row[..];
 
+        let extend = track && changed && row[source.0].is_completed_blank();
         for offset in (0..num_cells).rev() {
-            row.swap(destination + offset, source.0 + offset);
+            if track && changed {
+                row[destination + offset] = mem::take(&mut row[source.0 + offset]);
+            } else {
+                row.swap(destination + offset, source.0 + offset);
+            }
         }
 
-        Self::fill_blanks(&mut row[source.0..destination], bg, !changed);
+        let inserted = &mut row[source.0..destination];
+        if extend {
+            // Inserting at a completed word break extends it to the whole gap.
+            let mut blank = Cell::from(bg);
+            blank.flags.insert(Flags::COMPLETED_OUTPUT);
+            inserted.fill(blank);
+        } else {
+            Self::fill_blanks(inserted, bg, track);
+        }
         self.repair_wide_cells(line);
         if changed {
             self.record_cell_edit(line, source..Column(columns), count as i32);
@@ -2367,14 +2379,19 @@ impl<T> Term<T> {
         self.clear_wide_boundary(line, Column(columns));
         self.damage
             .damage_line(line.0 as usize, 0, self.columns() - 1);
+        let track = self.grid.tracks_output();
         let (row, changed) = self.erase_or_shift_row(line, Column(start)..Column(columns));
         let row = &mut row[..Column(columns)];
 
         for offset in 0..num_cells {
-            row.swap(start + offset, end + offset);
+            if track && changed {
+                row[start + offset] = mem::take(&mut row[end + offset]);
+            } else {
+                row.swap(start + offset, end + offset);
+            }
         }
 
-        Self::fill_blanks(&mut row[columns - count..], bg, !changed);
+        Self::fill_blanks(&mut row[columns - count..], bg, track);
         self.repair_wide_cells(line);
         if changed {
             self.record_cell_edit(line, Column(start)..Column(columns), -(count as i32));
@@ -2410,14 +2427,7 @@ impl<T> Term<T> {
         }
 
         let (row, changed) = self.erase_or_shift_row(line, start..end);
-        for cell in &mut row[start..end] {
-            let mut blank = Cell::from(bg);
-            if cell.flags.contains(Flags::COMPLETED_OUTPUT) && (!changed || cell.is_output_blank())
-            {
-                blank.flags.insert(Flags::COMPLETED_OUTPUT);
-            }
-            *cell = blank;
-        }
+        Self::fill_blanks(&mut row[start..end], bg, true);
         (start..end, changed)
     }
 
@@ -2762,6 +2772,11 @@ impl<T: EventListener> Term<T> {
         self.grid.cursor.template = template;
         self.grapheme_anchor = point.map(|point| {
             if text.len() > 1 {
+                if self.grid.tracks_output()
+                    && self.grapheme_anchor.is_some_and(|old| old.width > width)
+                {
+                    self.grid.restore_displaced_blank(point);
+                }
                 self.grid.edit_marks(point, |cell| {
                     for &c in &text[1..] {
                         cell.push_zerowidth(c);

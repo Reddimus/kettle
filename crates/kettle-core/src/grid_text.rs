@@ -1810,10 +1810,18 @@ mod tests {
     }
 
     #[test]
-    fn scrolling_one_end_of_a_wrapped_redraw_keeps_it_silent_on_clear() {
-        for (region, want) in [
-            ("2;3", vec!["ok".into(), "end".into()]),
-            ("3;5", vec!["ok".into()]),
+    fn editing_part_of_a_wrapped_redraw_keeps_the_rest_silent_on_clear() {
+        let both = &["ok", "end"][..];
+        for (edit, want) in [
+            ("\x1b[2;3r\x1b[T\x1b[r", both),
+            ("\x1b[3;5r\x1b[T\x1b[r", &["ok"]),
+            ("\x1b[?69h\x1b[1;3s\x1b[2;3r\x1b[T\x1b[r\x1b[?69l", both),
+            ("\x1b[?69h\x1b[1;3s\x1b[3;4r\x1b[T\x1b[r\x1b[?69l", both),
+            ("\x1b[2H\x1b[2K\x1b[H", both),
+            ("\x1b[2HZZZZZ\x1b[H", both),
+            ("\x1b[2H\r\n\x1b[H", &["ok", "ABCD", "end"]),
+            ("\x1b[2H\r\n\x1b[HX", &["ABCD", "end"]),
+            ("\x1b[1;2H\u{301}", &["end"]),
         ] {
             let (mut term, mut parser, mut history) = output_reader(4, 6);
             let (seen, _) = history.read(term.output_snapshot(), None, None);
@@ -1821,12 +1829,12 @@ mod tests {
                 &mut term,
                 b"ok\r\none\r\ntwo\r\ntri\r\nend\r\n\x1b[2HABCDEFGHIJKL",
             );
-            parser.advance(
-                &mut term,
-                format!("\x1b[{region}r\x1b[T\x1b[r\x1b[2J").as_bytes(),
-            );
-            let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
-            assert_eq!(out, NewOutput::Lines(want), "{region}");
+            parser.advance(&mut term, format!("{edit}\x1b[2J").as_bytes());
+            let (_, NewOutput::Lines(out)) = history.read(term.output_snapshot(), Some(seen), None)
+            else {
+                panic!()
+            };
+            assert_eq!(out, want, "{edit:?}");
         }
     }
 
@@ -1862,6 +1870,41 @@ mod tests {
                 NewOutput::Lines(vec![want.into(), "y".into()]),
                 "{repaint}"
             );
+        }
+    }
+
+    fn cleared_margin_output(text: &str, edit: &str) -> NewOutput {
+        let (mut term, mut parser, mut history) = output_reader(40, 4);
+        let (seen, _) = history.read(term.output_snapshot(), None, None);
+        let bytes = format!("\x1b[?69h\x1b[1;10s{text}{edit}\x1b[H\x1b[2J$ ");
+        parser.advance(&mut term, bytes.as_bytes());
+        history.read(term.output_snapshot(), Some(seen), None).1
+    }
+
+    #[test]
+    fn clipping_both_wide_glyphs_preserves_completed_spaces() {
+        let out = cleared_margin_output("foo  bar\r\n\x1b[3G界界", "\x1b[4;5s\x1b[S");
+        assert_eq!(out, NewOutput::Lines(vec!["foo  bar".into()]));
+    }
+
+    #[test]
+    fn shifting_text_and_spaces_keeps_completed_word_breaks() {
+        for (text, edit, want) in [
+            ("a bc\r\n", "2P", "a c"),
+            ("a bc\r\n", "2@", "a  c"),
+            ("a  c\r\n", "P", "a  c"),
+        ] {
+            let out = cleared_margin_output(text, &format!("\x1b[T\x1b[1;3s\x1b[2;2H\x1b[{edit}"));
+            assert_eq!(out, NewOutput::Lines(vec![want.into()]), "{edit}");
+        }
+    }
+
+    #[test]
+    fn narrowing_a_replacement_restores_only_the_completed_space() {
+        for (old, want) in [("X ", "foo bar"), ("界", "foobar")] {
+            let text = format!("\x1b[?2027hfoo{old}bar\r\n");
+            let out = cleared_margin_output(&text, "\x1b[T\x1b[2;4H⌚\u{fe0e}");
+            assert_eq!(out, NewOutput::Lines(vec![want.into()]), "{old}");
         }
     }
 
@@ -1926,12 +1969,7 @@ mod tests {
                 vec!["two".into()],
             ),
         ] {
-            let (mut term, mut parser, mut history) = output_reader(40, 4);
-            let (seen, _) = history.read(term.output_snapshot(), None, None);
-            let bytes = format!("\x1b[?69h\x1b[1;10s{text}{scroll}\x1b[H\x1b[2J$ ");
-            parser.advance(&mut term, bytes.as_bytes());
-            let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
-            assert_eq!(out, NewOutput::Lines(want));
+            assert_eq!(cleared_margin_output(text, scroll), NewOutput::Lines(want));
         }
     }
 

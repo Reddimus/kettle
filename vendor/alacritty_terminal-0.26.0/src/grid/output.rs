@@ -267,10 +267,11 @@ pub struct ObservedOutput<T = Cell> {
     pub above: VecDeque<PreviousRow>,
     pub rows: VecDeque<PreviousRow>,
     pub archived: VecDeque<Range<u64>>,
-    pub(super) redraw: Range<u64>,
+    pub(super) redraws: Vec<Range<u64>>,
     changes: Vec<Range<u64>>,
     replacements: Vec<(u64, PreviousRow)>,
     pub(super) repaint: Option<Box<super::Repaint>>,
+    pub(super) displaced_blank: bool,
     reflowed: bool,
     blank: u64,
     pending: Option<OutputChange>,
@@ -395,6 +396,38 @@ impl<T> ObservedOutput<T> {
             .is_some_and(|range| range.contains(&row))
             && self.replacements.is_empty()
             && !self.distant_row(row)
+    }
+
+    #[cold]
+    pub(super) fn complete_through(&mut self, row: u64) {
+        if let Some(repaint) = &mut self.repaint
+            && row >= repaint.point.line
+        {
+            repaint.redraw = false;
+        }
+        self.redraws.retain_mut(|range| {
+            range.start = range.start.max(row + 1);
+            !range.is_empty()
+        });
+    }
+
+    pub(super) fn redrawing(&self, row: u64) -> bool {
+        self.redraws.iter().any(|range| range.contains(&row))
+    }
+
+    // Separate redraws can straddle a completed line.
+    pub(super) fn redraw(&mut self, rows: Range<u64>) {
+        let full = self.redraws.len() == OUTPUT_READ_ROWS;
+        if let Some(range) = self
+            .redraws
+            .iter_mut()
+            .find(|range| full || range.start <= rows.end && rows.start <= range.end)
+        {
+            range.start = range.start.min(rows.start);
+            range.end = range.end.max(rows.end);
+        } else {
+            self.redraws.push(rows);
+        }
     }
 
     pub(super) fn touch(&mut self, rows: Range<u64>) {
@@ -663,7 +696,7 @@ impl<T> Grid<T> {
                 row.saturating_add_signed(i64::from(delta))
                     .clamp(range.start, range.end)
             };
-            for dirty in output.changes.iter_mut().chain([&mut output.redraw]) {
+            for dirty in output.changes.iter_mut().chain(&mut output.redraws) {
                 if dirty.is_empty() {
                     continue;
                 }
@@ -675,6 +708,7 @@ impl<T> Grid<T> {
                 }
             }
             output.changes.retain(|dirty| !dirty.is_empty());
+            output.redraws.retain(|dirty| !dirty.is_empty());
             let blank = if delta > 0 {
                 range.start..shift(range.start)
             } else {
@@ -984,8 +1018,13 @@ impl<T> Grid<T> {
         if self.tracks_output() {
             self.finish_repaint();
             let output = self.output.as_mut().unwrap();
-            if keep == 0 && rows.contains(&output.redraw.start) {
-                output.redraw = 0..0;
+            if keep == 0 {
+                output.redraws.retain_mut(|range| {
+                    if rows.contains(&range.start) {
+                        range.start = rows.end;
+                    }
+                    !range.is_empty()
+                });
             }
             for (row, old) in &mut output.distant {
                 if rows.contains(row) {
@@ -1029,12 +1068,13 @@ impl Grid<Cell> {
         // prompt in different columns of the same row.
         if rows.start < self.after_break
             && (self.after_break < rows.end
-                || !output.redraw.is_empty()
-                    && output.redraw.start < rows.end
-                    && output.redraw.end > rows.start)
+                || output
+                    .redraws
+                    .iter()
+                    .any(|range| range.start < rows.end && range.end > rows.start))
         {
             for row in rows.start..rows.end.min(self.after_break) {
-                if output.redraw.contains(&row) {
+                if output.redrawing(row) {
                     continue;
                 }
                 let line = lines.start + (row - rows.start) as usize;
@@ -1046,7 +1086,7 @@ impl Grid<Cell> {
             if self.after_break <= rows.end {
                 self.after_break = rows.start;
             } else {
-                output.redraw = rows;
+                output.redraw(rows);
             }
         }
     }
@@ -1234,12 +1274,13 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             self.reflow_distant(boundary);
         }
         let output = self.output.as_mut().unwrap();
-        for range in output.archived.iter_mut().chain([&mut output.redraw]) {
+        for range in output.archived.iter_mut().chain(&mut output.redraws) {
             *range = match (boundary(range.start), boundary(range.end)) {
                 (Some(start), Some(end)) => start..end,
                 _ => 0..0,
             };
         }
+        output.redraws.retain(|range| !range.is_empty());
         output.reflowed = true;
         // Only the original coordinates identify which fragment of a join was edited.
         let mut edits = output.changes.clone();

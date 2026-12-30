@@ -356,6 +356,10 @@ impl Cell {
         self.matches_output(' ', &[], Flags::empty())
     }
 
+    pub(crate) fn is_completed_blank(&self) -> bool {
+        self.flags.contains(Flags::COMPLETED_OUTPUT) && self.is_output_blank()
+    }
+
     pub(crate) fn matches_output(&self, c: char, marks: &[char], flags: Flags) -> bool {
         (self.c == c || marks.is_empty() && matches!((self.c, c), ('\t', ' ') | (' ', '\t')))
             && self.zerowidth().unwrap_or_default() == marks
