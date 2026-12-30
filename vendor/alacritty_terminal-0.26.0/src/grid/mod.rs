@@ -371,11 +371,18 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         let row = self.cursor_row();
         if let Some(output) = &self.output
             && let Some(repaint) = &output.repaint
-            && (repaint.point.line != row
-                || repaint.point.column != self.combining_column()
-                || repaint.cell.zerowidth().is_none_or(<[char]>::is_empty))
         {
-            self.record_replacement();
+            let column = self.cursor.point.column;
+            let wrapping = self.cursor.input_needs_wrap
+                && column == repaint.point.column
+                && repaint.cell.flags.contains(Flags::WRAPLINE);
+            let marks = repaint.cell.zerowidth().unwrap_or_default();
+            let combining = !marks.is_empty()
+                && (column != 0 || self.cursor.input_needs_wrap)
+                && repaint.point.column == self.combining_column();
+            if repaint.point.line != row || !wrapping && !combining {
+                self.record_replacement();
+            }
         }
         if row > self.marked_line.end {
             self.finish_command(row);
@@ -1197,14 +1204,22 @@ impl Grid<Cell> {
             .cell
             .matches_output(cell.c, cell.zerowidth().unwrap_or_default(), cell.flags)
         {
-            cell.flags |= repaint.cell.flags & Flags::COMPLETED_OUTPUT;
+            // A wrapped wide glyph is complete only when its spacer wraps again.
+            let completed = repaint.cell.flags & Flags::COMPLETED_OUTPUT;
             if let Some(next) = repaint.next.take() {
                 repaint.point.column += 1;
                 repaint.displaced = !next.flags.contains(Flags::WIDE_CHAR_SPACER);
                 repaint.cell = next;
                 repaint.edit = false;
+                if !repaint.displaced {
+                    return;
+                }
             } else {
                 output.repaint = None;
+            }
+            cell.flags |= completed;
+            if cell.flags.contains(Flags::WIDE_CHAR_SPACER) && point.column > 0 {
+                self.raw[point.line][point.column - 1].flags |= completed;
             }
         } else if let Some(marks) = repaint.cell.zerowidth()
             && !marks.is_empty()
@@ -1324,7 +1339,12 @@ impl Grid<Cell> {
                         let next = &self.raw[point.line][Column(i + 1)];
                         (!next.matches_output(' ', &[], Flags::empty())).then(|| next.clone())
                     } else if let Some(spacer) = trailing.filter(|_| wrapped) {
-                        Some(spacer.clone())
+                        let mut spacer = spacer.clone();
+                        spacer.flags.set(
+                            Flags::COMPLETED_OUTPUT,
+                            old.flags.contains(Flags::COMPLETED_OUTPUT),
+                        );
+                        Some(spacer)
                     } else {
                         pending.as_ref().and_then(|prior| prior.next.clone())
                     };

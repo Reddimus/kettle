@@ -234,7 +234,8 @@ impl PreviousRow {
             .unwrap_or(from)
             .min(from)
             .min(self.hashes.len());
-        self.boundary = Some(at);
+        // Only a full line erase leaves a boundary without a prefix.
+        self.boundary = (!self.hashes.is_empty()).then_some(at);
         self.joined = self.joined.min(at);
     }
 }
@@ -250,6 +251,7 @@ enum OutputChange {
         starts: Vec<u64>,
         columns: usize,
         ends: Vec<RowEnd>,
+        below: Vec<(u64, PreviousRow)>,
         edits: Vec<Range<u64>>,
     },
 }
@@ -266,7 +268,7 @@ pub struct ObservedOutput<T = Cell> {
     pub archived: VecDeque<Range<u64>>,
     pub(super) redraw: Range<u64>,
     changes: Vec<Range<u64>>,
-    replacements: Vec<(u64, Vec<u64>)>,
+    replacements: Vec<(u64, PreviousRow)>,
     pub(super) repaint: Option<Box<super::Repaint>>,
     reflowed: bool,
     blank: u64,
@@ -371,7 +373,8 @@ impl<T> ObservedOutput<T> {
             return 0..0;
         };
         let start = repaint.point.column.0;
-        start..start + 1 + usize::from(repaint.next.is_some())
+        let wide = repaint.cell.flags.contains(Flags::WIDE_CHAR);
+        start..start + 1 + usize::from(repaint.next.is_some() || wide)
     }
 
     /// The span that needs comparing on the next read.
@@ -433,23 +436,18 @@ impl<T> ObservedOutput<T> {
         // read. Keep the earlier text until the final width is known.
         self.replacements.clear();
         let line = Line((self.reader as i64 - grid.document_row(Line(0)) as i64) as i32);
-        for (i, old) in self.above.iter_mut().rev().enumerate() {
+        for (i, old) in self.above.iter().rev().enumerate() {
             let at = line - (i + 1);
             if at < grid.topmost_line() || at > grid.bottommost_line() || !grid.row_end(at).wraps {
                 break;
             }
             let row = grid.document_row(at);
-            // Overwriting the start of a continuation also sets an edit boundary.
-            let continuation = old.boundary == Some(0)
-                && at > grid.topmost_line()
-                && grid.row_end(at - 1i32).wraps;
             if !old.wrapped
                 && !old.crossed
-                && (old.boundary.is_none() || !old.hashes.is_empty() || continuation)
                 && !self.changes.iter().any(|range| range.contains(&row))
             {
-                let prior = mem::replace(old, grid.with_row(at, self.capture.unwrap()));
-                self.replacements.push((row, prior.hashes));
+                self.replacements
+                    .push((row, grid.with_row(at, self.capture.unwrap())));
             }
         }
         self.reader
@@ -478,10 +476,16 @@ impl<T> ObservedOutput<T> {
                 starts,
                 columns,
                 ends,
+                below,
                 edits,
                 ..
             }) => {
                 self.reflow(row, &starts, columns, ends.into_iter(), &edits);
+                for (at, previous) in below {
+                    if at >= self.reader + self.rows.len() as u64 {
+                        self.set_previous(at, previous);
+                    }
+                }
                 self.discard_before(origin);
             }
             None => return,
@@ -553,9 +557,21 @@ impl<T> ObservedOutput<T> {
             let mut edited = false;
             let mut crossed = false;
             let mut connected = true;
-            while let Some(part) = old.pop_front() {
+            while let Some(mut part) = old.pop_front() {
                 // A new wrap can overwrite a separate line with its own saved prefix.
                 if connected {
+                    // A cleared line joined in full is a replacement. When it
+                    // still wraps, keep the reader on the original cursor row.
+                    let erased_line =
+                        saved.is_empty() && part.boundary == Some(0) && part.hashes.is_empty();
+                    if let Some((_, current)) = replacements.next_if(|(row, _)| *row == previous)
+                        && (!erased_line || current.hashes.len() >= columns)
+                    {
+                        original.extend_from_slice(&saved[original.len()..]);
+                        original.extend(part.hashes);
+                        original.resize(saved.len() + current.hashes.len(), self.blank);
+                        part = current;
+                    }
                     crossed |= part.crossed;
                     if !edited {
                         if part.joined > 0 || column.is_none() {
@@ -568,11 +584,6 @@ impl<T> ObservedOutput<T> {
                         // A prior resize can mark the whole line, including its read prefix.
                         edited |= (part.joined < part.hashes.len() || !part.wrapped)
                             && (part.edited || edits.iter().any(|range| range.contains(&previous)));
-                    }
-                    if let Some((_, prior)) = replacements.next_if(|(row, _)| *row == previous) {
-                        original.extend_from_slice(&saved[original.len()..]);
-                        original.extend(prior);
-                        original.resize(saved.len() + part.hashes.len(), self.blank);
                     }
                     saved.extend(part.hashes);
                     connected = part.wrapped;
@@ -867,17 +878,28 @@ impl Grid<Cell> {
             let unread = at >= output.reader || previous.is_some_and(|old| old.crossed);
             let visible = !unread && !changed;
             crossed = unread && dest < output.reader;
+            let capture = || output.capture.unwrap()(&self.raw[line]);
             old.push_back(match previous {
                 Some(old) if !visible => old.clone(),
                 None if !visible && !output.distant_row(at) => PreviousRow::default(),
-                _ => output.capture.unwrap()(&self.raw[line]),
+                _ => capture(),
             });
-            // Moving blanks must not move an edit boundary outside the margins.
+            // Moving unchanged cells must not pull an edit boundary into the margins.
+            let clean =
+                !changed && !crossed && !old[1].boundary.is_some_and(|at| cols.contains(&at));
+            let mut current = None;
             if cols.clone().all(|col| {
-                self.raw[line][Column(col)].matches_output(' ', &[], Flags::empty())
-                    && old
-                        .iter()
-                        .all(|row| row.hashes.get(col).is_none_or(|hash| *hash == output.blank))
+                let hash = |row: &PreviousRow| row.hashes.get(col).copied().unwrap_or(output.blank);
+                let incoming = hash(&old[1]);
+                if hash(&old[0]) != incoming {
+                    return false;
+                }
+                if incoming == output.blank
+                    && self.raw[line][Column(col)].matches_output(' ', &[], Flags::empty())
+                {
+                    return true;
+                }
+                clean && (visible || hash(current.get_or_insert_with(capture)) == incoming)
             }) {
                 return;
             }
@@ -1042,24 +1064,15 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         let top = self.document_row(Line(0));
         let bottom = top + self.screen_lines() as u64;
         let reader = output.saved_above().end;
+        // The last resize already saved the complete lines crossing the window.
+        if matches!(output.pending, Some(OutputChange::Reflow { .. })) && output.changes.is_empty()
+        {
+            return;
+        }
         if output.distant.is_empty() {
             if output.changes.is_empty() {
-                // A later resize can still change which fragment joins the reader.
-                // Resolve it only if a wrap might cross the lower edge.
-                let edge = reader + OUTPUT_READ_ROWS as u64;
-                let end = output.bottom.min(bottom);
-                if edge >= end {
+                if reader + OUTPUT_READ_ROWS as u64 >= output.bottom.min(bottom) {
                     return;
-                }
-                if !output.replacements.is_empty() {
-                    let first = Line((edge as i64 - top as i64 - 1) as i32);
-                    let count = (end - edge).min(OUTPUT_READ_ROWS as u64 + 1) as usize;
-                    if !self
-                        .row_ends(first..first + count)
-                        .any(|(_, end)| end.wraps)
-                    {
-                        return;
-                    }
                 }
             } else if output.replacements.is_empty()
                 && output.bottom <= reader + 1
@@ -1070,10 +1083,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         }
         let mut output = self.output.take().unwrap();
         // Leave consecutive resizes coalesced until we need individual rows.
-        if !output.distant.is_empty()
-            || !output.changes.is_empty()
-            || !output.replacements.is_empty()
-        {
+        if !output.distant.is_empty() || !output.changes.is_empty() {
             output.apply();
         }
         // Keep all parts of a line crossing the lower edge when a resize joins them.
@@ -1252,10 +1262,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             self.history_origin
         };
         let limit = OUTPUT_READ_ROWS as u64;
-        let previous_end = mark + limit;
-        let below = containing(previous_end)
-            .filter(|_| previous_end < output.bottom)
-            .and_then(remap);
+        let has_more = mark + limit < output.bottom;
         if output.bottom > 0 {
             // Narrowing can consume blank lines at the bottom of the old screen.
             if let Some(new) = boundary(output.bottom).or_else(|| {
@@ -1268,6 +1275,12 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             }
         }
         if let Some((i, row)) = anchor {
+            // A replacement wrap can advance the reader as far as the cursor.
+            let window_end = if output.replacements.is_empty() {
+                row
+            } else {
+                mapped.max(row)
+            } + limit;
             let top = self.history_origin + self.history_size() as u64;
             // A later scroll may carry a row above the reader past it.
             // Include complete logical lines that fit the window in both layouts.
@@ -1289,7 +1302,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                 .iter()
                 .copied()
                 .chain(self.row_ends(line..).map(|(_, end)| end))
-                .take(OUTPUT_READ_ROWS + (row - from) as usize)
+                .take((window_end - from) as usize)
                 .collect();
             let revision_after = self.revision();
             let output = self.output.as_mut().unwrap();
@@ -1312,6 +1325,25 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             } else {
                 output.apply();
             }
+            // Coalesced resizes still use the original reader and line starts.
+            let entering = has_more
+                .then(|| before.partition_point(|&start| start <= output.reader + limit))
+                .and_then(|past| past.checked_sub(1))
+                .and_then(|index| remap(first + index));
+            // Widening can bring lower rows into the window. Capturing them
+            // must not commit a replacement at an intermediate width.
+            let mut below = Vec::new();
+            if let Some(start) = entering
+                && start > row
+            {
+                let end = window_end.min(output.bottom).min(top + self.lines as u64);
+                let capture = output.capture.unwrap();
+                for at in start..end {
+                    let line = Line((at as i64 - top as i64) as i32);
+                    below.push((at, self.with_row(line, capture)));
+                }
+            }
+            let output = self.output.as_mut().unwrap();
             output.pending = Some(OutputChange::Reflow {
                 revision: revision_after,
                 from,
@@ -1320,33 +1352,12 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                 starts: before,
                 columns: self.columns,
                 ends,
+                below,
                 edits,
             });
             if lost > 0 {
                 // The next reflow must start at the surviving suffix.
                 output.apply();
-            }
-            // Widening can bring lower rows into the saved window.
-            if let Some(start) = below
-                && start > row
-                && start < row + limit
-            {
-                let mut output = self.output.take().unwrap();
-                output.apply();
-                let end = (row + limit)
-                    .min(output.bottom)
-                    .min(top + self.lines as u64);
-                let start = start.max(output.reader + output.rows.len() as u64);
-                output
-                    .rows
-                    .resize_with((start - output.reader) as usize, PreviousRow::default);
-                for at in start..end {
-                    let line = Line((at as i64 - top as i64) as i32);
-                    output
-                        .rows
-                        .push_back(self.with_row(line, output.capture.unwrap()));
-                }
-                self.output = Some(output);
             }
         } else {
             let tail = distance.zip(edge.filter(|&r| r >= floor));
@@ -1375,7 +1386,6 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
     // A resize can split a distant edit, or move a saved line outside the reader's window.
     fn reflow_distant(&mut self, boundary: impl Fn(u64) -> Option<u64>) {
         let mut output = self.output.take().unwrap();
-        output.apply();
         let mut saved: std::collections::BTreeMap<_, _> = output.distant.drain(..).collect();
         let mut group = ObservedOutput::<T>::default();
         let top = self.document_row(Line(0));

@@ -172,7 +172,7 @@ impl OutputHistory {
         let line = grid.cursor.point.line;
         let key = (grid.revision(), row, seen.is_some());
         let now = OutputCursor { row, column: 0 };
-        if self.last == Some(key) {
+        if self.last == Some(key) && saved.changed().is_none() {
             return (now, NewOutput::Lines(Vec::new()));
         }
         let limit = grid
@@ -1128,6 +1128,13 @@ mod tests {
     fn matching_margin_scrolls_move_the_read_prefix_with_the_text() {
         for (initial, write, scroll, finish, want) in [
             (
+                "1111\r\n1111      foo bar baz\x1b[2;15H",
+                "\x1b[3XNEW",
+                "T",
+                "\x1b[2;18H\r\n",
+                "NEW baz",
+            ),
+            (
                 "\x1b[2;11Hfoo bar baz\x1b[2;15H",
                 "\x1b[3XNEW",
                 "T",
@@ -1165,8 +1172,24 @@ mod tests {
         }
     }
 
+    fn check_repaint(initial: &str, writes: &[&str], finish: &str, want: &str) {
+        let (mut term, mut parser, mut history) = output_reader(40, 4);
+        parser.advance(&mut term, initial.as_bytes());
+        let (mut seen, _) = history.read(term.output_snapshot(), None, None);
+        for write in writes {
+            parser.advance(&mut term, write.as_bytes());
+            let (next, out) = history.read(term.output_snapshot(), Some(seen), None);
+            assert_eq!(out, NewOutput::Lines(vec![]));
+            seen = next;
+        }
+        parser.advance(&mut term, format!("{finish}\r\n").as_bytes());
+        let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+        assert_eq!(out, NewOutput::Lines(vec![want.into()]), "{writes:?}");
+    }
+
     #[test]
     fn a_refresh_between_a_repaint_and_its_accent_keeps_the_original_prefix() {
+        let cafe = "Cafe\u{301}";
         for (write, finish, want) in [
             ("\rCafe", "\u{301} ready", "ready"),
             (" ready\rCafe", "\u{301}", "ready"),
@@ -1174,15 +1197,27 @@ mod tests {
             ("\rCafe", " ready", "Cafe ready"),
             ("\rCafe\r", "Cafe\u{301} ready", "Cafe\u{301} ready"),
         ] {
-            let (mut term, mut parser, mut history) = output_reader(40, 4);
-            parser.advance(&mut term, "Cafe\u{301}".as_bytes());
-            let (seen, _) = history.read(term.output_snapshot(), None, None);
-            parser.advance(&mut term, write.as_bytes());
-            let (seen, _) = history.read(term.output_snapshot(), Some(seen), None);
-            parser.advance(&mut term, format!("{finish}\r\n").as_bytes());
-            let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
-            assert_eq!(out, NewOutput::Lines(vec![want.into()]));
+            check_repaint(cafe, &[write], finish, want);
         }
+        let result = "Cafe\u{301} ready";
+        check_repaint(cafe, &["\rCafe", "\r"], result, result);
+    }
+
+    #[test]
+    fn returning_to_column_zero_ends_a_combining_repaint() {
+        let result = "E\u{301}clair ready";
+        check_repaint("E\u{301}clair", &["\rE"], "\u{301}clair ready", "ready");
+        check_repaint("E\u{301}clair", &["\rE\r"], result, result);
+    }
+
+    #[test]
+    fn a_refresh_before_a_width_selector_keeps_the_spacer() {
+        check_repaint(
+            "\x1b[?2027h\u{2764}\u{fe0f}bar",
+            &[" ready\r\u{2764}"],
+            "\u{fe0f}",
+            "ready",
+        );
     }
 
     #[test]
@@ -1774,9 +1809,49 @@ mod tests {
     }
 
     #[test]
+    fn a_wide_repaint_stays_complete_only_if_it_wraps_again() {
+        for (glyph, repaint, finish, want) in [
+            ("界", "界  y", "", "c界"),
+            ("界", "界", "  y", "c界"),
+            ("界", "文  y", "", "c"),
+            ("界\u{301}", "界\u{301}", "", "c"),
+        ] {
+            let (mut term, mut parser, mut history) = output_reader(5, 4);
+            let (mut seen, _) = history.read(term.output_snapshot(), None, None);
+            let bytes = format!(
+                "\x1b[1;3Hc{glyph}  y\r\n\x1b[?69h\x1b[1;2s\x1b[T\x1b[?69l\x1b[1;3Hc{repaint}"
+            );
+            parser.advance(&mut term, bytes.as_bytes());
+            if !finish.is_empty() {
+                (seen, _) = history.read(term.output_snapshot(), Some(seen), None);
+                parser.advance(&mut term, finish.as_bytes());
+            }
+            parser.advance(&mut term, b"\x1b[H\x1b[2J");
+            let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+            assert_eq!(
+                out,
+                NewOutput::Lines(vec![want.into(), "y".into()]),
+                "{repaint}"
+            );
+        }
+    }
+
+    #[test]
     fn clearing_after_a_margin_scroll_keeps_completed_output() {
         for (text, scroll, want) in [
             ("done\r\n", "\x1b[T\x1b[2Hd", vec!["done".into()]),
+            ("done\r\n", "\x1b[T\x1b[100;2;1;2;1$x", vec!["done".into()]),
+            ("coat\r\n", "\x1b[T\x1b[99;2;1;2;2$x", vec!["cat".into()]),
+            (
+                "coat\r\ncX",
+                "\x1b[T\x1b[3;1;3;2;1;2;1;1$v",
+                vec!["cat".into()],
+            ),
+            (
+                "coat\r\n",
+                "\x1b[T\x1b[2;1;2;1;1;2;2;1$v",
+                vec!["cat".into()],
+            ),
             ("coat\r\n", "\x1b[T\x1b[2HcXat", vec!["cat".into()]),
             ("été\r\n", "\x1b[T\x1b[2Hé", vec!["été".into()]),
             (
@@ -1937,10 +2012,13 @@ mod tests {
 
     #[test]
     fn narrowing_does_not_repeat_a_rewrapped_status_line() {
-        for (status, finish) in [
-            ("abcdefghX", "\x1b[T\r\n"),
-            ("12:34 OKX", "\x1b[T\r\n"),
-            ("12:34 OKb", "\r\n"),
+        for (status, finish, want) in [
+            ("      OKb", "\r\n", vec![]),
+            ("\x1b[2Kabcdefghb", "\r\n", vec![]),
+            ("\x1b[2KabcdefghX", "\r\n", vec!["Xravo".into()]),
+            ("abcdefghX", "\x1b[T\r\n", vec![]),
+            ("12:34 OKX", "\x1b[T\r\n", vec![]),
+            ("12:34 OKb", "\r\n", vec![]),
         ] {
             let (mut term, mut parser, mut history) = output_reader(8, 4);
             parser.advance(&mut term, b"123456\r\nbravo");
@@ -1950,7 +2028,35 @@ mod tests {
             term.resize(TermSize::new(7, 4));
             parser.advance(&mut term, finish.as_bytes());
             let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
-            assert_eq!(out, NewOutput::Lines(vec![]), "{status}");
+            assert_eq!(out, NewOutput::Lines(want), "{status}");
+        }
+    }
+
+    #[test]
+    fn reflow_keeps_both_ends_of_a_tall_read_window() {
+        let height = OUTPUT_READ_ROWS as usize + 5;
+        for (row, edit, widths, position, text) in [
+            (200, "\x1b[2Kabcdefghb", &[7, 16, 7][..], "201;4", "!"),
+            (201, "\x1b[2Kabcdefghb", &[16, 7], "202;4", "!"),
+            (202, " 9:34 OKb", &[16, 17], "200;11", "!"),
+            (200, "", &[6, 7, 16, 14], "199;9", "YY"),
+        ] {
+            let (mut term, mut parser, mut history) = output_reader(8, height);
+            let initial =
+                format!("\x1b[20H12345678lmnop\x1b[{row}H11111111zz\x1b[H123456\r\nbravo");
+            parser.advance(&mut term, initial.as_bytes());
+            let (seen, _) = history.read(term.output_snapshot(), None, None);
+            parser.advance(&mut term, format!("\x1b[H{edit}\x1b[2;6H").as_bytes());
+            let (seen, _) = history.read(term.output_snapshot(), Some(seen), None);
+            for &width in widths {
+                term.resize(TermSize::new(width, height));
+            }
+            parser.advance(&mut term, b"\x1b[100H");
+            let (seen, out) = history.read(term.output_snapshot(), Some(seen), None);
+            assert_eq!(out, NewOutput::Lines(vec![]), "{row}");
+            parser.advance(&mut term, format!("\x1b[{position}H{text}\r\n").as_bytes());
+            let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+            assert_eq!(out, NewOutput::Lines(vec![text.into()]), "{row}");
         }
     }
 
@@ -1998,8 +2104,10 @@ mod tests {
             ("12345678\r\nbravo", "\x1b[2KabcdefghX", &[], "abcdefgh"),
             ("123456\r\nbravo", "abcdefghX", &[], "abcdefgh"),
             ("123456\r\nbravo", "abcdefghX", &[7], "abcdefg"),
+            ("123456\r\nbravo", "\x1b[2KabcdefghX", &[7], "abcdefg"),
             ("abcd\r\nbravo", "abcdefghX", &[12, 7], "efg"),
             ("123456\r\nbravo", "abcdefghX", &[16], "Xravo"),
+            ("1\r\nbravo", " 9:34 OKX", &[16], "Xravo"),
             (
                 "123456\r\nbravo",
                 "\x1b[2KabcdefghX",

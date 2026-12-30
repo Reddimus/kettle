@@ -175,6 +175,8 @@ impl<T: EventListener> Term<T> {
                 | Flags::PARTIAL_WRAPLINE,
         );
         let partial_column = self.horizontal_region().end - 1;
+        let track = self.grid.tracks_output();
+        let mut completed = Vec::new();
         for row in area.rows.clone() {
             let line = Line(row as i32);
             let partial_wrap = self.grid[line][partial_column]
@@ -184,19 +186,33 @@ impl<T: EventListener> Term<T> {
             let wrap = self.grid[line][Column(self.columns() - 1)]
                 .flags
                 .contains(Flags::WRAPLINE);
-            if !self.grid.tracks_output()
-                || self.grid[line][area.columns.clone()]
-                    .iter()
-                    .any(|old| changes_text(old, &cell))
-            {
+            let mut changed = false;
+            if track {
+                for (i, old) in self.grid[line][area.columns.clone()].iter().enumerate() {
+                    if changes_text(old, &cell) {
+                        changed = true;
+                    } else if old.flags.contains(Flags::COMPLETED_OUTPUT) {
+                        completed.push(area.columns.start + i);
+                    }
+                }
+            }
+            if !track || changed {
                 let erased = self.erase_cells(line, area.columns.start, area.columns.end);
-                for cell in &mut self.grid[line][erased] {
-                    cell.flags.insert(Flags::DRAWN);
+                let row = &mut self.grid[line];
+                if erased != area.columns {
+                    for cell in &mut row[erased] {
+                        cell.flags.insert(Flags::DRAWN);
+                    }
                 }
             }
             let last = Column(self.columns() - 1);
             let cells = self.grid.row_mut_unobserved(line);
             cells[area.columns.clone()].fill(cell.clone());
+            if track {
+                for column in completed.drain(..) {
+                    cells[column].flags.insert(Flags::COMPLETED_OUTPUT);
+                }
+            }
             cells[last].flags.set(Flags::WRAPLINE, wrap);
             cells[partial_column]
                 .flags
@@ -304,17 +320,22 @@ impl<T: EventListener> Term<T> {
                 if cells[width - 1].flags.contains(Flags::WIDE_CHAR) {
                     cells[width - 1] = Self::rect_blank(&cells[width - 1], true);
                 }
+                // A copy keeps the destination's wrap and completion state.
                 for cell in &mut cells {
                     cell.flags.insert(Flags::DRAWN);
                     cell.flags.remove(
-                        Flags::WRAPLINE | Flags::LEADING_WIDE_CHAR_SPACER | Flags::PARTIAL_WRAPLINE,
+                        Flags::WRAPLINE
+                            | Flags::LEADING_WIDE_CHAR_SPACER
+                            | Flags::PARTIAL_WRAPLINE
+                            | Flags::COMPLETED_OUTPUT,
                     );
                 }
                 cells
             })
             .collect();
         let partial_column = self.horizontal_region().end - 1;
-        for (offset, cells) in snapshot.iter().enumerate() {
+        let track = self.grid.tracks_output();
+        for (offset, mut cells) in snapshot.into_iter().enumerate() {
             let line = Line((destination.rows.start + offset) as i32);
             let partial_wrap = self.grid[line][partial_column]
                 .flags
@@ -323,19 +344,27 @@ impl<T: EventListener> Term<T> {
             let last = Column(self.columns() - 1);
             let wrap = self.grid[line][last].flags.contains(Flags::WRAPLINE);
             let columns = destination.columns.start..destination.columns.start + width;
-            if !self.grid.tracks_output()
-                || self.grid[line][columns.clone()]
-                    .iter()
-                    .zip(cells)
-                    .any(|(old, new)| changes_text(old, new))
-            {
+            let mut changed = false;
+            if track {
+                for (old, new) in self.grid[line][columns.clone()].iter().zip(&mut cells) {
+                    if changes_text(old, new) {
+                        changed = true;
+                    } else {
+                        new.flags |= old.flags & Flags::COMPLETED_OUTPUT;
+                    }
+                }
+            }
+            if !track || changed {
                 let erased = self.erase_cells(line, columns.start, columns.end);
-                for cell in &mut self.grid[line][erased] {
-                    cell.flags.insert(Flags::DRAWN);
+                let row = &mut self.grid[line];
+                if erased != columns {
+                    for cell in &mut row[erased] {
+                        cell.flags.insert(Flags::DRAWN);
+                    }
                 }
             }
             let row = self.grid.row_mut_unobserved(line);
-            row[columns].clone_from_slice(cells);
+            row[columns].clone_from_slice(&cells);
             row[last].flags.set(Flags::WRAPLINE, wrap);
             row[partial_column]
                 .flags
