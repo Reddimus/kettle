@@ -415,18 +415,24 @@ impl<T> ObservedOutput<T> {
         self.redraws.iter().any(|range| range.contains(&row))
     }
 
-    // Separate redraws can straddle a completed line.
+    // Wraps and scrolls can also bring earlier redraws together.
     pub(super) fn redraw(&mut self, rows: Range<u64>) {
-        let full = self.redraws.len() == OUTPUT_READ_ROWS;
-        if let Some(range) = self
-            .redraws
-            .iter_mut()
-            .find(|range| full || range.start <= rows.end && rows.start <= range.end)
-        {
-            range.start = range.start.min(rows.start);
-            range.end = range.end.max(rows.end);
-        } else {
-            self.redraws.push(rows);
+        let ranges = &mut self.redraws;
+        let index = ranges.partition_point(|range| range.start < rows.start);
+        ranges.insert(index, rows);
+        ranges.dedup_by(|next, previous| {
+            if previous.end < next.start {
+                return false;
+            }
+            previous.end = previous.end.max(next.end);
+            true
+        });
+        if ranges.len() > OUTPUT_READ_ROWS {
+            let closest = (1..ranges.len())
+                .min_by_key(|&i| ranges[i].start - ranges[i - 1].end)
+                .unwrap();
+            let next = ranges.remove(closest);
+            ranges[closest - 1].end = next.end;
         }
     }
 
@@ -1062,37 +1068,42 @@ impl Grid<Cell> {
         }) {
             self.redraw_command();
         }
-        let output = self.output.as_mut().unwrap();
-        output.apply();
-        // A partial scroll can put a completed line and an unfinished
-        // prompt in different columns of the same row.
-        if rows.start < self.after_break
-            && (self.after_break < rows.end
-                || output
-                    .redraws
-                    .iter()
-                    .any(|range| range.start < rows.end && range.end > rows.start))
-        {
-            for row in rows.start..rows.end.min(self.after_break) {
-                if output.redrawing(row) {
-                    continue;
-                }
-                let line = lines.start + (row - rows.start) as usize;
-                let cells = &mut self.raw[line][..];
-                for cell in cells.iter_mut().rev().skip_while(|cell| cell.is_empty()) {
-                    cell.flags_mut().insert(Flags::COMPLETED_OUTPUT);
-                }
-            }
+        self.output.as_mut().unwrap().apply();
+        if self.mark_completed(rows.clone()) {
             if self.after_break <= rows.end {
                 self.after_break = rows.start;
             } else {
-                output.redraw(rows);
+                self.output.as_mut().unwrap().redraw(rows);
             }
         }
     }
 }
 
 impl<T: GridCell + Default + PartialEq> Grid<T> {
+    // A partial scroll or reflow can mix finished and unfinished text on one row.
+    pub(super) fn mark_completed(&mut self, rows: Range<u64>) -> bool {
+        let output = self.output.as_ref().unwrap();
+        let unfinished = || output.redraws.iter().chain(&output.archived);
+        if rows.start >= self.after_break
+            || self.after_break >= rows.end
+                && !unfinished().any(|range| range.start < rows.end && rows.start < range.end)
+        {
+            return false;
+        }
+        let top = self.document_row(Line(0));
+        for row in rows.start..rows.end.min(self.after_break) {
+            if unfinished().any(|range| range.contains(&row)) {
+                continue;
+            }
+            let line = Line((row as i64 - top as i64) as i32);
+            let cells = &mut self.raw[line][..];
+            for cell in cells.iter_mut().rev().skip_while(|cell| cell.is_empty()) {
+                cell.flags_mut().insert(Flags::COMPLETED_OUTPUT);
+            }
+        }
+        true
+    }
+
     fn redraw_command(&mut self) {
         let command = &self.marked_line;
         if command.open {
@@ -1274,13 +1285,17 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             self.reflow_distant(boundary);
         }
         let output = self.output.as_mut().unwrap();
-        for range in output.archived.iter_mut().chain(&mut output.redraws) {
-            *range = match (boundary(range.start), boundary(range.end)) {
-                (Some(start), Some(end)) => start..end,
-                _ => 0..0,
+        let remap_range = |range: &mut Range<u64>| {
+            let start = containing(range.start).and_then(remap);
+            let end = remap(before.partition_point(|&s| s < range.end));
+            let (Some(start), Some(end)) = (start, end) else {
+                return false;
             };
-        }
-        output.redraws.retain(|range| !range.is_empty());
+            *range = start..end;
+            !range.is_empty()
+        };
+        output.archived.retain_mut(remap_range);
+        output.redraws.retain_mut(remap_range);
         output.reflowed = true;
         // Only the original coordinates identify which fragment of a join was edited.
         let mut edits = output.changes.clone();

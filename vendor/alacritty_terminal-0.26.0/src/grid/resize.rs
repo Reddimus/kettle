@@ -90,11 +90,25 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             let command = &self.marked_line;
             below[2] = remaining(command.end + 1);
             below[3] = remaining(command.start);
-            (
-                (self.cursor_row(), mark),
-                self.output_distance(mark),
-                self.output_rows(0, &[]),
-            )
+            let old = self.output_rows(0, &[]);
+            for pair in old.0.windows(2) {
+                let rows = pair[0]..pair[1];
+                if rows.start >= self.after_break {
+                    break;
+                }
+                if rows.start + 1 == rows.end {
+                    continue;
+                }
+                self.mark_completed(rows.clone());
+                if self.after_break < rows.end {
+                    // Narrowing can push part of the unfinished line above the next clear.
+                    self.after_break = rows.start;
+                    if rows.end > self.document_row(Line(0)) {
+                        self.output.as_mut().unwrap().redraw(rows);
+                    }
+                }
+            }
+            ((self.cursor_row(), mark), self.output_distance(mark), old)
         });
         let mut clamped = 0;
         let mut column = 0;

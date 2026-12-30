@@ -405,8 +405,9 @@ impl Cell {
     /// Remove all wide char data from a cell.
     #[inline(never)]
     pub fn clear_wide(&mut self) {
-        self.flags
-            .remove(Flags::WIDE_CHAR | Flags::PROTECTED | Flags::GRAPHEME);
+        self.flags.remove(
+            Flags::WIDE_CHAR | Flags::PROTECTED | Flags::GRAPHEME | Flags::COMPLETED_OUTPUT,
+        );
         if let Some(extra) = self.extra.as_mut() {
             Arc::make_mut(extra).zerowidth = Vec::new();
         }

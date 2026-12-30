@@ -1810,6 +1810,61 @@ mod tests {
     }
 
     #[test]
+    fn reflow_keeps_only_completed_parts_of_a_wrap_on_clear() {
+        let clear = "\x1b[H\x1b[2J";
+        let edit = "12345678\r\n\x1b[HA";
+        let split = "ok\r\n12345678\x1b[2H\r\n\x1b[H";
+        let pushed = "123456789abcd\x1b[H\r\n\x1b[H";
+        let redraw = "\x1b[2H\r\n\x1b[H12345678\x1b[H\r\n";
+        for (initial, write, columns, tail, want) in [
+            ("ABCDE\r\n\x1b[2H", "X", 8, clear, &[][..]),
+            ("", split, 5, "\x1b[2J", &["ok", "1234"]),
+            ("", pushed, 2, "\x1b[2J", &["12", "34"]),
+            ("", redraw, 6, clear, &["1234"]),
+            ("", edit, 3, clear, &["56", "78"]),
+            ("", &format!("{edit}{clear}"), 5, "", &["5", "678"]),
+        ] {
+            let (mut term, mut parser, mut history) = output_reader(4, 4);
+            parser.advance(&mut term, initial.as_bytes());
+            let (seen, _) = history.read(term.output_snapshot(), None, None);
+            parser.advance(&mut term, write.as_bytes());
+            term.resize(TermSize::new(columns, 4));
+            parser.advance(&mut term, tail.as_bytes());
+            let (_, NewOutput::Lines(out)) = history.read(term.output_snapshot(), Some(seen), None)
+            else {
+                panic!()
+            };
+            assert_eq!(out, want, "{write:?}");
+        }
+    }
+
+    #[test]
+    fn clearing_an_empty_viewport_leaves_new_output_readable() {
+        let (mut term, mut parser, mut history) = output_reader(8, 4);
+        let (seen, _) = history.read(term.output_snapshot(), None, None);
+        parser.advance(&mut term, b"x\r\n\x1b[H \x1b[H\x1b[2JOK\r\n");
+        let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+        assert_eq!(out, NewOutput::Lines(vec!["OK".into()]));
+    }
+
+    #[test]
+    fn extending_a_redraw_at_the_limit_keeps_the_gap_readable() {
+        let gap = OUTPUT_READ_ROWS as usize * 2;
+        for edit in ["\x1b[2H!", "\x1b[3H123456789\x1b[H!"] {
+            let (mut term, mut parser, mut history) = output_reader(8, gap + 2);
+            parser.advance(&mut term, format!("\x1b[{gap}H").as_bytes());
+            let (seen, _) = history.read(term.output_snapshot(), None, None);
+            parser.advance(&mut term, b"ok\r\nx\r\n");
+            for row in (3..=gap + 1).rev().step_by(2) {
+                parser.advance(&mut term, format!("\x1b[{row}H!").as_bytes());
+            }
+            parser.advance(&mut term, format!("{edit}\x1b[H\x1b[2J").as_bytes());
+            let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+            assert_eq!(out, NewOutput::Lines(vec!["ok".into()]), "{edit:?}");
+        }
+    }
+
+    #[test]
     fn editing_part_of_a_wrapped_redraw_keeps_the_rest_silent_on_clear() {
         let both = &["ok", "end"][..];
         for (edit, want) in [
@@ -1925,6 +1980,8 @@ mod tests {
                 vec!["cat".into()],
             ),
             ("coat\r\n", "\x1b[T\x1b[2HcXat", vec!["cat".into()]),
+            ("foo界bar\r\n", "\x1b[T\x1b[2;4HX", vec!["foobar".into()]),
+            ("foo界bar\r\n", "\x1b[T\x1b[2;5HX", vec!["foobar".into()]),
             ("été\r\n", "\x1b[T\x1b[2Hé", vec!["été".into()]),
             (
                 "e\u{301}x\r\n",

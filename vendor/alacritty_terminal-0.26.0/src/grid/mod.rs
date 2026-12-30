@@ -882,12 +882,14 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         let region = Line(0)..Line(self.lines as i32);
 
         // Clearing moves even the unfinished prompt into history, without a line break.
-        let top = self.document_row(Line(0));
-        let unfinished = self.after_break.max(top)..top + positions as u64;
         if self.tracks_output() {
             self.finish_repaint();
+            let top = self.document_row(Line(0));
+            let end = top + positions as u64;
+            let unfinished = self.after_break.max(top)..end;
             let output = self.output.as_mut().unwrap();
-            for range in output.redraws.drain(..).chain([unfinished]) {
+            for mut range in output.redraws.drain(..).chain([unfinished]) {
+                range.end = range.end.min(end);
                 if range.is_empty() {
                     continue;
                 }
