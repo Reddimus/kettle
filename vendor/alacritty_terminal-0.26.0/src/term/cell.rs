@@ -352,6 +352,10 @@ impl Cell {
         self.extra.as_ref().map(|extra| extra.zerowidth.as_slice())
     }
 
+    pub(crate) fn is_output_blank(&self) -> bool {
+        self.matches_output(' ', &[], Flags::empty())
+    }
+
     pub(crate) fn matches_output(&self, c: char, marks: &[char], flags: Flags) -> bool {
         (self.c == c || marks.is_empty() && matches!((self.c, c), ('\t', ' ') | (' ', '\t')))
             && self.zerowidth().unwrap_or_default() == marks

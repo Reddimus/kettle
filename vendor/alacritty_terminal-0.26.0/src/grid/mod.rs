@@ -993,6 +993,16 @@ impl<T> Grid<T> {
         &mut self.raw[line]
     }
 
+    pub(crate) fn row_pair_unobserved(
+        &mut self,
+        source: Line,
+        destination: Line,
+    ) -> (&Row<T>, &mut Row<T>) {
+        self.revision.bump();
+        let (source, dest) = self.raw.pair_mut(source, destination);
+        (source, dest)
+    }
+
     /// Reset a visible region within the grid.
     pub fn reset_region<D, R: RangeBounds<Line>>(&mut self, bounds: R)
     where
@@ -1212,6 +1222,14 @@ impl Grid<Cell> {
             // A wrapped wide glyph is complete only when its spacer wraps again.
             let completed = repaint.cell.flags & Flags::COMPLETED_OUTPUT;
             if let Some(next) = repaint.next.take() {
+                // Narrowing already restored a displaced space.
+                if next.is_output_blank() {
+                    cell.flags |= completed;
+                    self.raw[point.line][point.column + 1].flags |=
+                        next.flags & Flags::COMPLETED_OUTPUT;
+                    output.repaint = None;
+                    return;
+                }
                 repaint.point.column += 1;
                 repaint.displaced = !next.flags.contains(Flags::WIDE_CHAR_SPACER);
                 repaint.cell = next;
@@ -1339,26 +1357,36 @@ impl Grid<Cell> {
             // A narrow base at the edge can widen and restore a wrapped spacer.
             if same || wrapped && i + 1 == self.columns && old.c == ' ' && !spacer {
                 // VS15 can narrow a wide base after its spacer displaced the next cell.
-                let mut next =
-                    if flags.contains(Flags::WIDE_CHAR) && !expected.contains(Flags::WIDE_CHAR) {
-                        let next = &self.raw[point.line][Column(i + 1)];
-                        (!next.matches_output(' ', &[], Flags::empty())).then(|| next.clone())
-                    } else if let Some(spacer) = trailing.filter(|_| wrapped) {
-                        let mut spacer = spacer.clone();
-                        spacer.flags.set(
-                            Flags::COMPLETED_OUTPUT,
-                            old.flags.contains(Flags::COMPLETED_OUTPUT),
-                        );
-                        Some(spacer)
-                    } else {
-                        pending.as_ref().and_then(|prior| prior.next.clone())
-                    };
+                let mut next = if flags.contains(Flags::WIDE_CHAR)
+                    && !expected.contains(Flags::WIDE_CHAR)
+                {
+                    let mut next = self.raw[point.line][Column(i + 1)].clone();
+                    // The displaced glyph loses its spacer before it can be repainted.
+                    if next.flags.contains(Flags::WIDE_CHAR) && i + 2 < self.columns {
+                        next.flags |= self.raw[point.line][Column(i + 2)].flags & Flags::WRAPLINE;
+                    }
+                    (!next.is_output_blank() || next.flags.contains(Flags::COMPLETED_OUTPUT))
+                        .then_some(next)
+                } else if wrapped && expected.contains(Flags::WIDE_CHAR) {
+                    Some(Cell {
+                        flags: Flags::WIDE_CHAR_SPACER
+                            | Flags::WRAPLINE
+                            | (old.flags & Flags::COMPLETED_OUTPUT),
+                        ..Cell::default()
+                    })
+                } else {
+                    pending.as_ref().and_then(|prior| prior.next.clone())
+                };
                 let (column, mut cell) = if marks.is_empty()
                     && let Some(spacer) = next.take()
                 {
                     (Column(i + 1), spacer)
                 } else {
-                    (Column(i), old.clone())
+                    let mut cell = old.clone();
+                    if cell.flags.contains(Flags::WIDE_CHAR) {
+                        cell.flags.remove(Flags::WRAPLINE);
+                    }
+                    (Column(i), cell)
                 };
                 cell.flags |= flags & Flags::LEADING_WIDE_CHAR_SPACER;
                 let repaint = Repaint {

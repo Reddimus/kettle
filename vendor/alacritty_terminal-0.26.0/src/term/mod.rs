@@ -1590,6 +1590,7 @@ impl<T> Term<T> {
             .filter(|selection| self.selection_outside_region(selection, origin, bottom, &columns));
         self.grid
             .record_margin_scroll(origin..bottom, columns.clone());
+        let track = self.grid.tracks_output();
         for offset in 0..height {
             let offset = if down { height - 1 - offset } else { offset };
             let line = origin + offset;
@@ -1602,7 +1603,25 @@ impl<T> Term<T> {
             // its outside half, as xterm's scrollInMargins does.
             let (mut left, mut right) = (columns.start, columns.end);
             let cleared = if let Some(source) = source {
-                let mut row = self.grid[origin + source][columns.clone()].to_vec();
+                let cleared = self.whole_glyphs(line, columns.clone());
+                let (source, dest) = self.grid.row_pair_unobserved(origin + source, line);
+                dest[cleared.start..columns.start].fill(bg.into());
+                dest[columns.end..cleared.end].fill(bg.into());
+                let row = &mut dest[columns.clone()];
+                let source = &source[columns.clone()];
+                if track {
+                    for (cell, incoming) in row.iter_mut().zip(source) {
+                        let keep_completed = cell.flags.contains(Flags::COMPLETED_OUTPUT)
+                            && cell.is_output_blank()
+                            && incoming.is_output_blank();
+                        *cell = incoming.clone();
+                        if keep_completed {
+                            cell.flags.insert(Flags::COMPLETED_OUTPUT);
+                        }
+                    }
+                } else {
+                    row.clone_from_slice(source);
+                }
                 if row[0].flags.contains(Flags::WIDE_CHAR_SPACER) {
                     row[0] = bg.into();
                     left += 1;
@@ -1616,11 +1635,6 @@ impl<T> Term<T> {
                     cell.flags
                         .remove(Flags::WRAPLINE | Flags::LEADING_WIDE_CHAR_SPACER);
                 }
-                let cleared = self.whole_glyphs(line, columns.clone());
-                let dest = self.grid.row_mut_unobserved(line);
-                dest[cleared.start..columns.start].fill(bg.into());
-                dest[columns.clone()].clone_from_slice(&row);
-                dest[columns.end..cleared.end].fill(bg.into());
                 cleared
             } else {
                 let (cleared, changed) = self.clear_cells(line, columns.start, columns.end);
@@ -2266,13 +2280,28 @@ impl<T> Term<T> {
         let changed = !self.grid.tracks_output()
             || self.grid[line][columns]
                 .iter()
-                .any(|cell| !cell.matches_output(' ', &[], Flags::empty()));
+                .any(|cell| !cell.is_output_blank());
         let row = if changed {
             &mut self.grid[line]
         } else {
             self.grid.row_mut_unobserved(line)
         };
         (row, changed)
+    }
+
+    #[inline]
+    fn fill_blanks(cells: &mut [Cell], bg: Color, keep_completed: bool) {
+        if keep_completed {
+            for cell in cells {
+                let completed = cell.flags & Flags::COMPLETED_OUTPUT;
+                *cell = bg.into();
+                cell.flags |= completed;
+            }
+        } else {
+            for cell in cells {
+                *cell = bg.into();
+            }
+        }
     }
 
     pub(super) fn insert_blank_cells(&mut self, count: usize) {
@@ -2307,11 +2336,7 @@ impl<T> Term<T> {
             row.swap(destination + offset, source.0 + offset);
         }
 
-        // Cells were just moved out toward the end of the line;
-        // fill in between source and dest with blanks.
-        for cell in &mut row[source.0..destination] {
-            *cell = bg.into();
-        }
+        Self::fill_blanks(&mut row[source.0..destination], bg, !changed);
         self.repair_wide_cells(line);
         if changed {
             self.record_cell_edit(line, source..Column(columns), count as i32);
@@ -2343,18 +2368,13 @@ impl<T> Term<T> {
         self.damage
             .damage_line(line.0 as usize, 0, self.columns() - 1);
         let (row, changed) = self.erase_or_shift_row(line, Column(start)..Column(columns));
-        let row = &mut row[..];
+        let row = &mut row[..Column(columns)];
 
         for offset in 0..num_cells {
             row.swap(start + offset, end + offset);
         }
 
-        // Clear last `count` cells in the row. If deleting 1 char, need to delete
-        // 1 cell.
-        let end = columns - count;
-        for cell in &mut row[end..columns] {
-            *cell = bg.into();
-        }
+        Self::fill_blanks(&mut row[columns - count..], bg, !changed);
         self.repair_wide_cells(line);
         if changed {
             self.record_cell_edit(line, Column(start)..Column(columns), -(count as i32));
@@ -2381,17 +2401,18 @@ impl<T> Term<T> {
         let Range { start, end } = self.whole_glyphs(line, start..end);
         self.damage.damage_line(line.0 as usize, start.0, end.0 - 1);
         if !self.grid.tracks_output() {
-            for cell in &mut self.grid.row_mut_unobserved(line)[start..end] {
-                *cell = bg.into();
-            }
+            Self::fill_blanks(
+                &mut self.grid.row_mut_unobserved(line)[start..end],
+                bg,
+                false,
+            );
             return (start..end, true);
         }
 
         let (row, changed) = self.erase_or_shift_row(line, start..end);
         for cell in &mut row[start..end] {
             let mut blank = Cell::from(bg);
-            if cell.flags.contains(Flags::COMPLETED_OUTPUT)
-                && (!changed || cell.matches_output(' ', &[], Flags::empty()))
+            if cell.flags.contains(Flags::COMPLETED_OUTPUT) && (!changed || cell.is_output_blank())
             {
                 blank.flags.insert(Flags::COMPLETED_OUTPUT);
             }

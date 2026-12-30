@@ -899,9 +899,7 @@ impl Grid<Cell> {
                 if hash(&old[0]) != incoming {
                     return false;
                 }
-                if incoming == output.blank
-                    && self.raw[line][Column(col)].matches_output(' ', &[], Flags::empty())
-                {
+                if incoming == output.blank && self.raw[line][Column(col)].is_output_blank() {
                     return true;
                 }
                 clean && (visible || hash(current.get_or_insert_with(capture)) == incoming)
@@ -1021,7 +1019,7 @@ impl Grid<Cell> {
             let line = lines.start + (row - rows.start) as usize;
             self.raw[line][columns.clone()]
                 .iter()
-                .any(|cell| !cell.matches_output(' ', &[], Flags::empty()))
+                .any(|cell| !cell.is_output_blank())
         }) {
             self.redraw_command();
         }

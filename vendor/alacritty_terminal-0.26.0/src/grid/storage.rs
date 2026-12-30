@@ -838,7 +838,7 @@ impl<T> Storage<T> {
     }
 
     /// Mutable access to two different rows at once.
-    #[inline]
+    #[inline(always)]
     pub fn pair_mut(&mut self, a: Line, b: Line) -> (&mut Row<T>, &mut Row<T>) {
         let a = self.compute_index(a);
         let b = self.compute_index(b);

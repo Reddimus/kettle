@@ -1236,6 +1236,8 @@ mod tests {
         let finish = "\x1b[2;2Hn\u{301}\x1b[H\x1b[2J";
         check_repaint("", &[repaint], finish, "⌚\u{fe0e}n\u{301}ow");
         check_repaint("", &[repaint, "\x1b[C"], finish, "⌚\u{fe0e}ow");
+        let space = "\x1b[?69h\x1b[1;10s\x1b[?2027h⌚\u{fe0e} now\r\n\x1b[T\x1b[2H⌚\u{fe0e}";
+        check_repaint("", &[space], "\x1b[H\x1b[2J", "⌚\u{fe0e} now");
     }
 
     #[test]
@@ -1319,9 +1321,11 @@ mod tests {
 
     #[test]
     fn narrowing_at_the_edge_can_restore_the_displaced_cell() {
-        let old = "\x1b[?2027hXXX⌚\u{fe0e}bc";
-        check_scrolled_repaint(old, "XXX⌚\u{fe0e}bc", vec![]);
-        check_scrolled_repaint(old, "XXX⌚\u{fe0e}b", vec!["XXX⌚\u{fe0e}b".into()]);
+        for row in ["XXX⌚\u{fe0e}b", "XX⌚\u{fe0e}界", "XX⌚\u{fe0e}界\u{301}"] {
+            let old = format!("\x1b[?2027h{row}c");
+            check_scrolled_repaint(&old, &format!("{row}c"), vec![]);
+            check_scrolled_repaint(&old, row, vec![row.into()]);
+        }
     }
 
     #[test]
@@ -1828,16 +1832,23 @@ mod tests {
 
     #[test]
     fn a_wide_repaint_stays_complete_only_if_it_wraps_again() {
-        for (glyph, repaint, finish, want) in [
-            ("界", "界  y", "", "c界"),
-            ("界", "界", "  y", "c界"),
-            ("界", "文  y", "", "c"),
-            ("界\u{301}", "界\u{301}", "", "c"),
+        for (text, repaint, finish, want) in [
+            ("c界", "c界  y", "", "c界"),
+            ("c界", "c界", "  y", "c界"),
+            ("c界", "c文  y", "", "c"),
+            ("c界\u{301}", "c界\u{301}", "", "c"),
+            ("\x1b[?2027h⌚\u{fe0e}界", "⌚\u{fe0e}界", "", "⌚\u{fe0e}"),
+            (
+                "\x1b[?2027h⌚\u{fe0e}界",
+                "⌚\u{fe0e}界  y",
+                "",
+                "⌚\u{fe0e}界",
+            ),
         ] {
             let (mut term, mut parser, mut history) = output_reader(5, 4);
             let (mut seen, _) = history.read(term.output_snapshot(), None, None);
             let bytes = format!(
-                "\x1b[1;3Hc{glyph}  y\r\n\x1b[?69h\x1b[1;2s\x1b[T\x1b[?69l\x1b[1;3Hc{repaint}"
+                "\x1b[1;3H{text}  y\r\n\x1b[?69h\x1b[1;2s\x1b[T\x1b[?69l\x1b[1;3H{repaint}"
             );
             parser.advance(&mut term, bytes.as_bytes());
             if !finish.is_empty() {
@@ -1884,6 +1895,23 @@ mod tests {
                 vec!["⌚\u{fe0e}now".into()],
             ),
             ("done now\r\n", "\x1b[T", vec!["done now".into()]),
+            (
+                "a b\r\n",
+                "\x1b[T\x1b[1;2s\x1b[2;2H\x1b[@",
+                vec!["a b".into()],
+            ),
+            (
+                "a b\r\n",
+                "\x1b[T\x1b[1;2s\x1b[2;2H\x1b[P",
+                vec!["a b".into()],
+            ),
+            ("foo  bar\r\n", "\x1b[4;5s\x1b[S", vec!["foo  bar".into()]),
+            ("fooxxbar\r\n", "\x1b[4;5s\x1b[S", vec!["foobar".into()]),
+            (
+                "foo  bar\r\n\x1b[4Gxx",
+                "\x1b[4;5s\x1b[S",
+                vec!["foobar".into()],
+            ),
             ("a b\r\n", "\x1b[T\x1b[2;2H\x1b[X", vec!["a b".into()]),
             ("a bc\r\n", "\x1b[T\x1b[2;2H\x1b[2X", vec!["a c".into()]),
             ("a b\r\n", "\x1b[T\x1b[2;2;2;2$z", vec!["a b".into()]),
