@@ -147,6 +147,8 @@ pub struct PreviousRow {
     /// The part already read on preceding rows before they were joined.
     pub joined: usize,
     pub wrapped: bool,
+    /// A rewrite still waiting to be read, even after a refresh.
+    pub edited: bool,
 }
 
 impl PreviousRow {
@@ -168,6 +170,7 @@ impl PreviousRow {
                 boundary: row.erase_boundary(origin.keep),
                 joined: row.joined.min(origin.keep),
                 wrapped: false,
+                edited: row.edited,
             };
         }
         if origin.keep == 0 && origin.columns.is_empty() {
@@ -199,6 +202,7 @@ impl PreviousRow {
             wrapped,
             boundary: prior.and_then(|row| row.boundary),
             joined: prior.map_or(0, |row| row.joined),
+            edited: prior.is_some_and(|row| row.edited),
         };
         row.edited_from(origin.edited, blank);
         row
@@ -206,7 +210,7 @@ impl PreviousRow {
 
     fn erase_boundary(&self, keep: usize) -> Option<usize> {
         self.boundary
-            .or(self.wrapped.then_some(keep))
+            .or((keep < self.hashes.len() || self.wrapped).then_some(keep))
             .map(|at| at.min(keep))
     }
 
@@ -290,7 +294,7 @@ impl<T> ObservedOutput<T> {
         }
     }
 
-    fn saved_above(&self) -> Range<u64> {
+    pub(super) fn saved_above(&self) -> Range<u64> {
         match &self.pending {
             Some(OutputChange::Reflow { from, row, .. }) => *from..*row,
             _ => self.reader.saturating_sub(self.above.len() as u64)..self.reader,
@@ -365,7 +369,11 @@ impl<T> ObservedOutput<T> {
         }
     }
 
-    pub(super) fn mark(&mut self, origin: u64, revision: u64) -> u64 {
+    pub(super) fn mark(&mut self, grid: &Grid<T>, revision: u64) -> u64
+    where
+        T: GridCell,
+    {
+        let origin = grid.history_origin;
         if let Some(OutputChange::Reflow {
             row,
             origin: before,
@@ -380,6 +388,22 @@ impl<T> ObservedOutput<T> {
         }
         self.apply();
         self.discard_before(origin);
+        // Keep the old text for a cursor return. Only a resize needs the
+        // visible prefix of a new wrap observed above the reader.
+        let line = Line((self.reader as i64 - grid.document_row(Line(0)) as i64) as i32);
+        for (i, old) in self.above.iter_mut().rev().enumerate() {
+            let at = line - (i + 1);
+            if at < grid.topmost_line() || at > grid.bottommost_line() || !grid.row_end(at).wraps {
+                break;
+            }
+            let row = grid.document_row(at);
+            if !old.wrapped
+                && old.boundary.is_none()
+                && !self.changes.iter().any(|range| range.contains(&row))
+            {
+                *old = grid.with_row(at, self.capture.unwrap());
+            }
+        }
         self.reader
     }
 
@@ -486,7 +510,9 @@ impl<T> ObservedOutput<T> {
                             column = Some(saved.len() + at);
                             edited = at < part.hashes.len();
                         }
-                        edited |= edits.iter().any(|range| range.contains(&previous));
+                        // A prior resize can mark the whole line, including its read prefix.
+                        edited |= (part.joined < part.hashes.len() || !part.wrapped)
+                            && (part.edited || edits.iter().any(|range| range.contains(&previous)));
                     }
                     saved.extend(part.hashes);
                     connected = part.wrapped;
@@ -495,7 +521,7 @@ impl<T> ObservedOutput<T> {
                 if starts.binary_search(&previous).is_ok() {
                     break;
                 }
-                if previous == mark && !edited {
+                if previous == mark && !edited && !old.front().is_some_and(|row| row.edited) {
                     joined = saved.len();
                     column = Some(joined);
                 }
@@ -511,6 +537,7 @@ impl<T> ObservedOutput<T> {
                     hashes: hashes.by_ref().take(width).collect(),
                     boundary: column.filter(|at| *at < width),
                     joined: joined.min(width),
+                    edited,
                 });
                 if !end.wraps {
                     break;
@@ -539,18 +566,18 @@ impl<T> Grid<T> {
                 row.saturating_add_signed(i64::from(delta))
                     .clamp(range.start, range.end)
             };
-            output.changes.retain_mut(|dirty| {
+            for dirty in output.changes.iter_mut().chain([&mut output.redraw]) {
+                if dirty.is_empty() {
+                    continue;
+                }
                 if range.contains(&dirty.start) {
                     dirty.start = shift(dirty.start);
                 }
                 if range.start < dirty.end && dirty.end <= range.end {
                     dirty.end = shift(dirty.end);
                 }
-                !dirty.is_empty()
-            });
-            if range.contains(&output.redraw.start) && !output.redraw.is_empty() {
-                output.redraw = shift(output.redraw.start)..shift(output.redraw.end);
             }
+            output.changes.retain(|dirty| !dirty.is_empty());
             let blank = if delta > 0 {
                 range.start..shift(range.start)
             } else {
@@ -586,7 +613,7 @@ impl<T> Grid<T> {
             && rows.start < output.bottom
             && output.bottom <= rows.end
         {
-            output.bottom = if rows.start > output.reader {
+            output.bottom = if rows.start > output.saved_above().end {
                 rows.start
             } else {
                 0
@@ -639,9 +666,11 @@ impl<T> Grid<T> {
         }
         // Margin scrolls move cells in order in moved_columns.
         let Some(delta) = delta else {
-            let Some(output) = &mut self.output else {
+            if !self.tracks_output() {
                 return;
-            };
+            }
+            self.scroll_past_reader(rows.clone(), 0);
+            let output = self.output.as_mut().unwrap();
             output.apply();
             // A partial scroll can put a completed line and an unfinished
             // prompt in different columns of the same row.
@@ -831,8 +860,8 @@ impl<T> Grid<T> {
             }
             for (row, old) in &mut output.distant {
                 if rows.contains(row) {
-                    old.hashes.truncate(keep);
                     old.boundary = old.erase_boundary(keep);
+                    old.hashes.truncate(keep);
                     old.wrapped = false;
                     old.joined = old.joined.min(keep);
                 }
@@ -852,9 +881,10 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
     // A changed continuation needs its whole logical line when a resize joins rows.
     pub(super) fn complete_distant(&mut self) {
         let output = self.output.as_ref().unwrap();
+        let reader = output.saved_above().end;
         if output.distant.is_empty()
-            && output.bottom <= output.reader + 1
-            && output.changes.iter().all(|r| r.start >= output.reader)
+            && output.bottom <= reader + 1
+            && output.changes.iter().all(|r| r.start >= reader)
         {
             return;
         }
@@ -1078,6 +1108,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                 && *last == revision
                 && *origin == self.history_origin
                 && *previous == mark
+                // The saved starts and reader are both in the original layout.
                 && starts.partition_point(|start| *start <= output.reader) == i + 1 - first
             {
                 before = mem::take(starts);

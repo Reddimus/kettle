@@ -19,7 +19,7 @@ impl<T> Term<T> {
                 {
                     continue;
                 }
-                for cell in &mut grid[Line(line)][..] {
+                for cell in &mut grid.row_mut_unobserved(Line(line))[..] {
                     cell.flags.remove(Flags::PARTIAL_WRAPLINE);
                 }
             }
@@ -40,7 +40,7 @@ impl<T> Term<T> {
                 let row = &grid[Line(line)];
                 let wrapped = row[old_column].flags.contains(flag);
                 if wrapped || row[column].flags.contains(flag) {
-                    let row = &mut grid[Line(line)];
+                    let row = grid.row_mut_unobserved(Line(line));
                     row[old_column].flags.remove(flag);
                     row[column].flags.set(flag, wrapped);
                 }

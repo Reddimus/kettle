@@ -352,6 +352,18 @@ impl Cell {
         self.extra.as_ref().map(|extra| extra.zerowidth.as_slice())
     }
 
+    pub(crate) fn matches_output(&self, c: char, marks: &[char], flags: Flags) -> bool {
+        (self.c == c || marks.is_empty() && matches!((self.c, c), ('\t', ' ') | (' ', '\t')))
+            && self.zerowidth().unwrap_or_default() == marks
+            && !(self.flags ^ flags).intersects(
+                Flags::WRAPLINE
+                    | Flags::WIDE_CHAR
+                    | Flags::WIDE_CHAR_SPACER
+                    | Flags::LEADING_WIDE_CHAR_SPACER
+                    | Flags::COMMAND_ECHO,
+            )
+    }
+
     /// Write a new zerowidth character to this cell.
     ///
     /// Combining marks beyond [`MAX_ZEROWIDTH_PER_CELL`] are dropped. Without a

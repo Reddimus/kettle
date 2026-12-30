@@ -62,7 +62,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             // A scroll can now move observed text past the saved rows.
             let bottom = self.document_row(Line(self.lines as i32));
             if let Some(output) = &mut self.output
-                && bottom > output.reader + OUTPUT_READ_ROWS as u64
+                && bottom > output.saved_above().end + OUTPUT_READ_ROWS as u64
             {
                 output.bottom = bottom;
             }
@@ -80,11 +80,9 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                 self.mark_echo(self.marked_line.start, self.marked_line.end);
             }
             self.complete_distant();
-            let mark = self
-                .output
-                .as_mut()
-                .unwrap()
-                .mark(self.history_origin, revision);
+            let mut output = self.output.take().unwrap();
+            let mark = output.mark(self, revision);
+            self.output = Some(output);
             let bottom = self.document_row(Line(self.lines as i32));
             let remaining = |row: u64| bottom.saturating_sub(row.max(self.history_origin)) as usize;
             below[1] = remaining(mark);

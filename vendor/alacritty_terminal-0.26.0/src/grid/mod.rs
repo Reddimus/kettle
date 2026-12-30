@@ -887,7 +887,7 @@ impl<T> Grid<T> {
     }
 
     #[cold]
-    fn record_write(&mut self, index: Line) {
+    pub(crate) fn record_write(&mut self, index: Line) {
         let row = self.document_row(index);
         let output = self.output.as_mut().unwrap();
         output.remember(row, &self.raw[index]);
@@ -1089,22 +1089,35 @@ impl Grid<Cell> {
     // before the reader refreshes. Padding over blanks isn't a redraw.
     #[cold]
     pub(crate) fn record_print(&mut self, text: impl Iterator<Item = char>, flags: Flags) {
+        // Compare both halves before the first write clears the old spacer.
+        if flags.contains(Flags::WIDE_CHAR_SPACER) {
+            return;
+        }
         let output = self.output.as_ref().unwrap();
         let point = self.cursor.point;
         let row = self.cursor_row();
         let mut redraw = row < self.after_break && !output.redraw.contains(&row);
         let end = self[point.line].occ;
+        let mut changed = false;
         for (i, c) in (point.column.0..).zip(text) {
-            if i >= end && !redraw {
+            if i >= end && changed {
                 break;
             }
             let old = &self.raw[point.line][Column(i)];
-            let spacer = old.flags.contains(Flags::WIDE_CHAR_SPACER);
-            if !spacer
-                && (old.c == c || old.c == '\t' && c == ' ')
-                && old.zerowidth().unwrap_or_default().is_empty()
+            if old.matches_output(c, &[], flags)
+                && (!flags.contains(Flags::WIDE_CHAR)
+                    || self.raw[point.line][Column(i + 1)].matches_output(
+                        ' ',
+                        &[],
+                        Flags::WIDE_CHAR_SPACER,
+                    ))
             {
                 continue;
+            }
+            let spacer = old.flags.contains(Flags::WIDE_CHAR_SPACER);
+            if !changed {
+                self.record_write(point.line);
+                changed = true;
             }
             if redraw {
                 self.output.as_mut().unwrap().redraw = row..row + 1;
@@ -1114,12 +1127,8 @@ impl Grid<Cell> {
             let continuation =
                 i == 0 && row > self.history_origin && self.row_end(point.line - 1i32).wraps;
             if (c == ' ' || continuation || spacer)
-                && !flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+                && !flags.contains(Flags::LEADING_WIDE_CHAR_SPACER)
             {
-                self.output
-                    .as_mut()
-                    .unwrap()
-                    .remember(row, &self.raw[point.line]);
                 let start = i.saturating_sub(usize::from(spacer));
                 self.record_edit(point.line, Column(start)..Column(i + 1), 0);
             }

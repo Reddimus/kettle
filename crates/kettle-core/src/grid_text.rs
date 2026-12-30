@@ -99,9 +99,8 @@ fn wraps(cells: &Row<Cell>) -> bool {
 fn previous_row(cells: &Row<Cell>) -> PreviousRow {
     PreviousRow {
         hashes: prefixes(cells).collect(),
-        boundary: None,
-        joined: 0,
         wrapped: wraps(cells),
+        ..PreviousRow::default()
     }
 }
 
@@ -297,7 +296,8 @@ impl OutputHistory {
         });
         // A redraw can replace the saved prefix, even with ordinary spaces.
         if let Some(dirty) = saved.changed() {
-            // A new wrap above the cursor can later join the current line.
+            let blank = cell_hash(&Cell::default());
+            // A new wrap over unchanged text still counts as already read.
             if dirty.start < row && seen.is_some() {
                 let depth = saved.above.len();
                 let _ = grid.visit_rows_rev(line - depth..line, |at, cells| {
@@ -306,7 +306,17 @@ impl OutputHistory {
                     }
                     let previous = &mut saved.above[depth - (line - at).0 as usize];
                     if !previous.wrapped && previous.boundary.is_none() {
-                        *previous = previous_row(cells);
+                        let mut current = prefixes(cells);
+                        let width = current.len();
+                        if current
+                            .by_ref()
+                            .take(previous.hashes.len())
+                            .eq(previous.hashes.iter().copied())
+                            && current.all(|hash| hash == blank)
+                        {
+                            previous.hashes.resize(width, blank);
+                            previous.wrapped = true;
+                        }
                     }
                     ControlFlow::Continue(())
                 });
@@ -314,7 +324,6 @@ impl OutputHistory {
             let from = dirty.start.saturating_sub(row) as usize;
             let end = saved.rows.len().min(dirty.end.saturating_sub(row) as usize);
             if from < end {
-                let blank = cell_hash(&Cell::default());
                 let _ = grid.visit_rows(line + from..line + end, |at, cells| {
                     let previous = &mut saved.rows[(at - line).0 as usize];
                     // After reflow the cursor may land just past a joined prefix.
@@ -327,8 +336,9 @@ impl OutputHistory {
                     {
                         if *old == PreviousRow::UNTRACKED {
                             *old = cell_hash(cell);
-                        } else if *old != blank && *old != cell_hash(cell) {
+                        } else if *old != cell_hash(cell) {
                             *old = blank;
+                            previous.edited = true;
                             if !is_spacer(cell.flags) && comparable_cell(cell) == (' ', &[]) {
                                 erased.get_or_insert(i);
                             }
@@ -1072,13 +1082,47 @@ mod tests {
     }
 
     #[test]
+    fn scrolling_a_repaint_past_the_reader_only_reads_replaced_echoes() {
+        for (edit, echo) in [
+            ("\x1b[1;6H\x1b[P", false),
+            ("\x1b[1;6H\x1b[@", false),
+            ("\x1b[1;6;1;40$z", false),
+            ("\x1b[1;1;1;40${", false),
+            ("\x1b[1;1;1;5;1$r", false),
+            ("\x1b[1;1;1;5;1$t", false),
+            ("\x1b[32;1;6;1;40$x", false),
+            ("\x1b[88;1;1;1;5$x", false),
+            ("\x1b[1;1;1;5;1;1;1;1$v", false),
+            ("\x1b[1;6H ", false),
+            ("\x1b[HX", false),
+            ("\x1b[HXXXXX", false),
+            ("\x1b[H\t", false),
+            ("\x1b[HXXXXX", true),
+        ] {
+            let (mut term, mut parser, mut history) = output_reader(40, 4);
+            parser.advance(&mut term, b"alpha\r\nbravo");
+            let (seen, _) = history.read(term.output_snapshot(), None, None);
+            parser.advance(&mut term, b"\x1b[H\x1b[1\"qXXXXX\x1b[0\"q");
+            let input = echo.then(|| term.mark_cursor_line());
+            parser.advance(&mut term, b"\x1b[2;6H");
+            let (seen, _) = history.read(term.output_snapshot(), Some(seen), input);
+            parser.advance(&mut term, edit.as_bytes());
+            parser.advance(&mut term, b"\x1b[2;6H\x1b[T\r\n");
+            let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+            let want = if echo { vec!["XXXXX".into()] } else { vec![] };
+            assert_eq!(out, NewOutput::Lines(want), "{edit:?} {echo}");
+        }
+    }
+
+    #[test]
     fn scrolling_back_and_forth_does_not_replay_a_status_line() {
         for motion in [
             "\x1b[2H\x1b[M\x1b[L\x1b[4;9H",
             "\x1b[2;3r\x1b[S\x1b[r\x1b[4;9H\x1b[2T\r\n",
+            "\x1b[?69h\x1b[6;10s\x1b[2;3r\x1b[T\x1b[?69l\x1b[r\x1b[4;9H\x1b[T\r\n",
         ] {
             let (mut term, mut parser, mut history) = output_reader(40, 5);
-            parser.advance(&mut term, b"r0\r\nr1\r\n12345\r\nbravo123");
+            parser.advance(&mut term, b"r0\r\nr1   more\r\n12345\r\nbravo123");
             let (seen, _) = history.read(term.output_snapshot(), None, None);
             parser.advance(&mut term, b"\x1b[3HXXXXX\x1b[4;9H");
             let (seen, _) = history.read(term.output_snapshot(), Some(seen), None);
@@ -1245,6 +1289,24 @@ mod tests {
         parser.advance(&mut term, b"\n");
         let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
         assert_eq!(out, NewOutput::Lines(vec!["result".into()]));
+    }
+
+    #[test]
+    fn narrowing_twice_keeps_a_replacement_above_the_reflowed_reader() {
+        let (mut term, mut parser, mut history) = output_reader(40, 220);
+        let line = "x".repeat(36) + "\r\n";
+        parser.advance(&mut term, line.repeat(7).as_bytes());
+        parser.advance(&mut term, b"old12345\r\n");
+        parser.advance(&mut term, line.repeat(23).as_bytes());
+        let (seen, _) = history.read(term.output_snapshot(), None, None);
+        term.resize(TermSize::new(8, 220));
+        parser.advance(&mut term, b"\x1b[36Hresult!!\x1b[152H");
+        term.resize(TermSize::new(4, 220));
+        parser.advance(&mut term, b"\x1b[11H");
+        let (seen, _) = history.read(term.output_snapshot(), Some(seen), None);
+        parser.advance(&mut term, b"\r\n\r\n");
+        let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+        assert_eq!(out, NewOutput::Lines(vec!["resu".into(), "lt!!".into()]));
     }
 
     #[test]
@@ -1445,6 +1507,27 @@ mod tests {
     }
 
     #[test]
+    fn scrolling_one_end_of_a_wrapped_redraw_keeps_it_silent_on_clear() {
+        for (region, want) in [
+            ("2;3", vec!["ok".into(), "end".into()]),
+            ("3;5", vec!["ok".into()]),
+        ] {
+            let (mut term, mut parser, mut history) = output_reader(4, 6);
+            let (seen, _) = history.read(term.output_snapshot(), None, None);
+            parser.advance(
+                &mut term,
+                b"ok\r\none\r\ntwo\r\ntri\r\nend\r\n\x1b[2HABCDEFGHIJKL",
+            );
+            parser.advance(
+                &mut term,
+                format!("\x1b[{region}r\x1b[T\x1b[r\x1b[2J").as_bytes(),
+            );
+            let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+            assert_eq!(out, NewOutput::Lines(want), "{region}");
+        }
+    }
+
+    #[test]
     fn clearing_after_a_margin_scroll_keeps_completed_output() {
         for (text, scroll, want) in [
             ("done now\r\n", "\x1b[T", vec!["done now".into()]),
@@ -1594,17 +1677,75 @@ mod tests {
 
     #[test]
     fn returning_to_an_edited_wrap_reads_the_replacement() {
-        for (edit, want) in [("XXXX", "XXXX5678"), ("\x1b[2KabcdefghX", "abcdefgh")] {
+        for (initial, edit, join, want) in [
+            ("12345678bravo", "XXXX", false, "XXXX5678"),
+            ("12345678bravo", "\x1b[2KabcdefghX", false, "abcdefgh"),
+            ("12345678\r\nbravo", "\x1b[2KabcdefghX", false, "abcdefgh"),
+            ("123456\r\nbravo", "abcdefghX", false, "abcdefgh"),
+            ("123456\r\nbravo", "abcdefghX", true, "Xravo"),
+            ("123456\r\nbravo", "\x1b[2KabcdefghX", true, "abcdefghXravo"),
+        ] {
             let (mut term, mut parser, mut history) = output_reader(8, 4);
-            parser.advance(&mut term, b"12345678bravo");
+            parser.advance(&mut term, initial.as_bytes());
             let (seen, _) = history.read(term.output_snapshot(), None, None);
             parser.advance(&mut term, format!("\x1b[H{edit}\x1b[2;6H").as_bytes());
             let (seen, _) = history.read(term.output_snapshot(), Some(seen), None);
-            parser.advance(&mut term, b"\x1b[H");
+            if join {
+                term.resize(TermSize::new(16, 4));
+            } else {
+                parser.advance(&mut term, b"\x1b[H");
+            }
             let (seen, _) = history.read(term.output_snapshot(), Some(seen), None);
             parser.advance(&mut term, b"\r\n");
             let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
             assert_eq!(out, NewOutput::Lines(vec![want.into()]));
+        }
+    }
+
+    #[test]
+    fn only_a_rewritten_wrap_counts_towards_the_output_limit() {
+        let limit = OUTPUT_READ_ROWS as usize;
+        for (edit, want) in [
+            ("123456  a", NewOutput::Lines(vec!["a".into(); limit])),
+            ("abcdefgha", NewOutput::Many(OUTPUT_READ_ROWS + 1)),
+        ] {
+            let (mut term, mut parser, mut history) = output_reader(8, 4);
+            parser.advance(&mut term, b"123456\r\nb");
+            let (seen, _) = history.read(term.output_snapshot(), None, None);
+            parser.advance(&mut term, format!("\x1b[H{edit}").as_bytes());
+            let (seen, _) = history.read(term.output_snapshot(), Some(seen), None);
+            parser.advance(&mut term, b"\x1b[H");
+            let (seen, _) = history.read(term.output_snapshot(), Some(seen), None);
+            parser.advance(&mut term, b"\r\n\r\n");
+            parser.advance(&mut term, &b"a\r\n".repeat(limit - 1));
+            let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+            assert_eq!(out, want, "{edit:?}");
+        }
+    }
+
+    #[test]
+    fn an_edited_middle_row_keeps_its_start_across_refreshes_and_resizes() {
+        for (tail, row, height, intermediate, width, jump, want) in [
+            ("IJKL", 2, 6, Some(6), 24, "", "aYYdefghIJKL"),
+            ("IJKLMNOPQRST", 3, 6, Some(10), 30, "", "IYYLMNOPQRST"),
+            ("IJKL", 2, 4, None, 24, "", "aYYdefghIJKL"),
+            ("IJKL", 2, 4, None, 24, "\r", "12345678aYYdefghIJKL"),
+        ] {
+            let (mut term, mut parser, mut history) = output_reader(8, height);
+            parser.advance(&mut term, format!("12345678abcdefgh{tail}\r\n").as_bytes());
+            let (mut seen, _) = history.read(term.output_snapshot(), None, None);
+            parser.advance(&mut term, format!("\x1b[{row};2HYY").as_bytes());
+            if let Some(columns) = intermediate {
+                term.resize(TermSize::new(columns, height));
+            } else {
+                (seen, _) = history.read(term.output_snapshot(), Some(seen), None);
+            }
+            term.resize(TermSize::new(width, height));
+            parser.advance(&mut term, jump.as_bytes());
+            let (seen, _) = history.read(term.output_snapshot(), Some(seen), None);
+            parser.advance(&mut term, b"\r\n");
+            let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+            assert_eq!(out, NewOutput::Lines(vec![want.into()]), "{intermediate:?}");
         }
     }
 
