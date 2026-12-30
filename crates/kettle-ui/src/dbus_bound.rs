@@ -1,15 +1,8 @@
-//! Session-bus connections that size no buffer from an oversized message.
-//!
-//! zbus reads the 16-byte primary header of a message and then resizes its
-//! receive buffer to the declared length, up to the 128 MiB the specification
-//! allows, before the rest has arrived. Any peer on the bus can address a
-//! message to a connection's unique name, so every connection Kettle opens
-//! reads through [`Bounded`], which looks at that header first and reads a
-//! message longer than [`MAX_MESSAGE_BYTES`] into a small scratch buffer and
-//! drops it. zbus never sees the message, and the connection stays up: closing
-//! it would let the same peer reset Kettle's view of the desktop settings. A
-//! length past the specification's limit still ends the connection unread, as
-//! it does in zbus.
+//! Keep Kettle's session-bus connections open when a message exceeds
+//! [`MAX_MESSAGE_BYTES`]. zbus accepts messages up to 128 MiB. [`Bounded`]
+//! reads the primary header first and drains messages over Kettle's limit through a
+//! small buffer so they cannot reset Kettle's view of desktop settings.
+//! Lengths past the D-Bus specification limit still end the connection.
 use std::os::fd::OwnedFd;
 use std::os::linux::net::SocketAddrExt as _;
 use std::os::unix::net::{SocketAddr, UnixStream};
@@ -231,12 +224,22 @@ impl<R: ReadHalf> ReadHalf for Bounded<R> {
                     self.skip = len;
                     log::debug!("dropped a {len}-byte session bus message unread");
                 }
-                // In bounds, or malformed and zbus's to refuse.
                 _ => {
-                    return self
+                    // zbus validates unknown types as signals, then reads the
+                    // next message itself. Discard the signal here so the next
+                    // header also goes through our size check.
+                    let signal = zbus::message::Type::Signal as u8;
+                    let unknown = header[1] > signal;
+                    if unknown {
+                        already_received_bytes[1] = signal;
+                    }
+                    let message = self
                         .inner
                         .receive_message(seq, already_received_bytes, already_received_fds)
-                        .await;
+                        .await?;
+                    if !unknown {
+                        return Ok(message);
+                    }
                 }
             }
         }

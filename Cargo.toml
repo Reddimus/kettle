@@ -30,7 +30,7 @@ exclude = [
     "vendor/portable-pty-0.9.0",
     "vendor/vte-0.15.0",
     "vendor/wgpu-hal-30.0.2",
-    "vendor/zbus-5.19.1",
+    "vendor/zbus-5.19.2",
 ]
 
 [workspace.package]
@@ -189,7 +189,7 @@ vte = { path = "vendor/vte-0.15.0" }
 # Match GLES resource binding to the GLSL version emitted by Naga.
 wgpu-hal = { path = "vendor/wgpu-hal-30.0.2" }
 # AccessKit requires zbus 5. Check the Unix user lookup before reading the name.
-zbus = { path = "vendor/zbus-5.19.1" }
+zbus = { path = "vendor/zbus-5.19.2" }
 
 [profile.release]
 opt-level = 3
