@@ -18,7 +18,8 @@ condensed to user-visible changes; for the full original notes, run
   arrives in pieces, or repeat earlier text when a carriage return and newline
   arrive separately after a pane gains focus. Scrolling and resizing keep
   unread edits separate from unchanged status lines and command echoes.
-  Turning accessibility off stops output tracking in every pane.
+  Turning accessibility off stops output tracking in every pane, including
+  tabs moved into that window later.
 - Typing after narrowing a pane no longer overwrites a wide character that
   wrapped at the new right edge.
 - Shift+click and Shift+Home or End extend a plain click's selection anchor

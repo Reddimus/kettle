@@ -23,6 +23,15 @@ impl GridCell for usize {
     }
 }
 
+#[test]
+fn submitting_without_a_reader_skips_row_flags_and_command_tracking() {
+    // The usize fixture has no flags, so even reading one wrap would panic.
+    let mut grid = Grid::<usize>::new(2, 4, 0);
+    grid.cursor.point.line = Line(1);
+    assert_eq!(grid.mark_cursor_line(), 1);
+    assert!(!grid.marked_line.open);
+}
+
 // Clearing an empty screen keeps nothing, with or without history, while a
 // line of content is kept through its last non-empty row.
 #[test]

@@ -616,6 +616,12 @@ impl<T> Grid<T> {
             let blank = if delta > 0 {
                 range.start..shift(range.start)
             } else {
+                // A later downward scroll must not treat these unread rows as status lines.
+                let reader = output.reader;
+                let crossed = shift(reader)..shift(range.end).min(reader);
+                if !crossed.is_empty() {
+                    output.touch(crossed);
+                }
                 shift(range.end)..range.end
             };
             output.touch(blank);
@@ -664,10 +670,13 @@ impl<T> Grid<T> {
         let Some(output) = &mut self.output else {
             return;
         };
-        if rows.start >= output.saved_above().end {
+        if output.replacements.is_empty() && rows.start >= output.saved_above().end {
             return;
         }
         output.apply();
+        if rows.start >= output.reader {
+            return;
+        }
         // Several short scrolls can carry the same row past the reader.
         let start = rows.start;
         let end = output.reader.min(rows.end.saturating_sub(count));
@@ -684,58 +693,20 @@ impl<T> Grid<T> {
             .retain(|(at, _)| !(start..end).contains(at) || changed(*at));
     }
 
-    pub(crate) fn record_scroll(&mut self, lines: &Range<Line>, delta: Option<i32>)
+    pub(super) fn record_scroll(&mut self, lines: &Range<Line>, delta: i32)
     where
         T: GridCell + Default + PartialEq,
     {
         let rows = self.document_row(lines.start)..self.document_row(lines.end);
-        if rows.is_empty() || delta == Some(0) {
+        if rows.is_empty() || delta == 0 {
             return;
         }
         if self.tracks_output() {
             self.finish_repaint();
-            let command = &self.marked_line;
-            if rows.start <= command.end && command.start < rows.end {
-                if command.open {
-                    self.mark_echo(command.start, command.end);
-                }
-                self.marked_line.redrawn = true;
+            if rows.start <= self.marked_line.end && self.marked_line.start < rows.end {
+                self.redraw_command();
             }
         }
-        // Margin scrolls move cells in order in moved_columns.
-        let Some(delta) = delta else {
-            if !self.tracks_output() {
-                return;
-            }
-            self.scroll_past_reader(rows.clone(), 0);
-            let output = self.output.as_mut().unwrap();
-            output.apply();
-            // A partial scroll can put a completed line and an unfinished
-            // prompt in different columns of the same row.
-            if rows.start < self.after_break
-                && (self.after_break < rows.end
-                    || !output.redraw.is_empty()
-                        && output.redraw.start < rows.end
-                        && output.redraw.end > rows.start)
-            {
-                for row in rows.start..rows.end.min(self.after_break) {
-                    if output.redraw.contains(&row) {
-                        continue;
-                    }
-                    let line = lines.start + (row - rows.start) as usize;
-                    let cells = &mut self.raw[line][..];
-                    for cell in cells.iter_mut().rev().skip_while(|cell| cell.is_empty()) {
-                        cell.flags_mut().insert(Flags::COMPLETED_OUTPUT);
-                    }
-                }
-                if self.after_break <= rows.end {
-                    self.after_break = rows.start;
-                } else {
-                    output.redraw = rows;
-                }
-            }
-            return;
-        };
         if rows.start < self.after_break && self.after_break <= rows.end {
             self.after_break = self
                 .after_break
@@ -830,6 +801,7 @@ impl<T> Grid<T> {
             let at = self.document_row(line);
             changed = output.changes.iter().any(|dirty| dirty.contains(&at));
             let visible = at < output.reader && !changed;
+            changed |= at >= output.reader && dest < output.reader;
             old.push_back(match output.previous(at) {
                 Some(old) if !visible => old.clone(),
                 None if !visible && !output.distant_row(at) => PreviousRow::default(),
@@ -923,7 +895,62 @@ impl<T> Grid<T> {
     }
 }
 
+impl Grid<Cell> {
+    pub(crate) fn record_margin_scroll(&mut self, lines: Range<Line>, columns: Range<Column>) {
+        if !self.tracks_output() || lines.is_empty() {
+            return;
+        }
+        self.finish_repaint();
+        let rows = self.document_row(lines.start)..self.document_row(lines.end);
+        let command = &self.marked_line;
+        let mut overlap = rows.start.max(command.start)..rows.end.min(command.end + 1);
+        if overlap.any(|row| {
+            let line = lines.start + (row - rows.start) as usize;
+            self.raw[line][columns.clone()]
+                .iter()
+                .any(|cell| !cell.matches_output(' ', &[], Flags::empty()))
+        }) {
+            self.redraw_command();
+        }
+        self.scroll_past_reader(rows.clone(), 0);
+        let output = self.output.as_mut().unwrap();
+        output.apply();
+        // A partial scroll can put a completed line and an unfinished
+        // prompt in different columns of the same row.
+        if rows.start < self.after_break
+            && (self.after_break < rows.end
+                || !output.redraw.is_empty()
+                    && output.redraw.start < rows.end
+                    && output.redraw.end > rows.start)
+        {
+            for row in rows.start..rows.end.min(self.after_break) {
+                if output.redraw.contains(&row) {
+                    continue;
+                }
+                let line = lines.start + (row - rows.start) as usize;
+                let cells = &mut self.raw[line][..];
+                for cell in cells.iter_mut().rev().skip_while(|cell| cell.is_empty()) {
+                    cell.flags_mut().insert(Flags::COMPLETED_OUTPUT);
+                }
+            }
+            if self.after_break <= rows.end {
+                self.after_break = rows.start;
+            } else {
+                output.redraw = rows;
+            }
+        }
+    }
+}
+
 impl<T: GridCell + Default + PartialEq> Grid<T> {
+    fn redraw_command(&mut self) {
+        let command = &self.marked_line;
+        if command.open {
+            self.mark_echo(command.start, command.end);
+        }
+        self.marked_line.redrawn = true;
+    }
+
     // A changed continuation needs its whole logical line when a resize joins rows.
     pub(super) fn complete_distant(&mut self) {
         let output = self.output.as_ref().unwrap();
@@ -1055,13 +1082,13 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             Some((start + offset).min(remap(i + 1).unwrap_or(u64::MAX)))
         };
         let command = &mut self.marked_line;
-        let wrapped = command.end > command.start;
+        let span = command.end.saturating_sub(command.start);
         if start <= mapped {
             command.start = start;
         }
         if command.open && command.end == cursor {
             command.end = mapped;
-            command.redrawn |= wrapped && command.start == mapped;
+            command.redrawn |= mapped.saturating_sub(command.start) < span;
         } else if let Some(next) = command_boundary(command.end + 1) {
             command.end = next.saturating_sub(1);
         } else if !command.open && reply <= mapped {

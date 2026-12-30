@@ -1001,7 +1001,7 @@ impl App {
             }
             Err(WindowOpen::AdoptTab { tab: dt, paste, .. }) => {
                 log::warn!("tear-off: open_window failed; tab kept in source window");
-                ws.mux.attach_tab(dt, Some(closing_idx));
+                ws.mux.restore_tab(dt, closing_idx);
                 ws.restore_moved_paste_state(*paste);
             }
             Err(_) => unreachable!("open_window returns the WindowOpen it was given"),
@@ -1478,7 +1478,7 @@ impl App {
             };
             let Some(mut target) = self.windows.remove(&target_seq) else {
                 // Target vanished between latch and drop — keep the tab.
-                ws.mux.attach_tab(dt, Some(donor_active));
+                ws.mux.restore_tab(dt, donor_active);
                 return;
             };
             self.release_focus_report_to(ws, &dt);
@@ -1525,7 +1525,7 @@ impl App {
                 self.sync_pane_focus_reports(&mut target);
                 self.windows.insert(target_seq, target);
             } else {
-                torn.mux.attach_tab(dt, Some(donor_active));
+                torn.mux.restore_tab(dt, donor_active);
                 self.windows.insert(td.seq, torn);
                 return;
             }
@@ -1945,7 +1945,7 @@ impl App {
                 if let Some(bridge) = self.wayland.as_mut() {
                     bridge.abandon_drag_carrier();
                 }
-                ws.mux.attach_tab(dt, Some(index));
+                ws.mux.restore_tab(dt, index);
                 ws.restore_moved_paste_state(*paste);
                 self.resize_all(ws);
             }

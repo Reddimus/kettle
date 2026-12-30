@@ -1946,6 +1946,25 @@ fn accessibility_deactivation_releases_both_screens_and_restarts_output() {
 }
 
 #[test]
+fn moving_a_tab_releases_both_screens_in_every_pane() {
+    let (mux, left, right) = title_test_split_mux();
+    let mut source = WindowState::new(1, mux);
+    let mut target = WindowState::new(2, Mux::new());
+    target.deactivate_accessibility();
+    for id in [left, right] {
+        observe_foreign_output(&source, id);
+        source.mux.panes[&id].term.term.lock().unwrap().swap_alt();
+        observe_foreign_output(&source, id);
+    }
+    target.mux.attach_tab(source.mux.detach_tab(0).unwrap(), None);
+    source.deactivate_accessibility();
+    for id in [left, right] {
+        let term = target.mux.panes[&id].term.term.lock().unwrap();
+        assert!(!term.grid().tracks_output() && !term.primary_grid().tracks_output());
+    }
+}
+
+#[test]
 fn accessibility_pane_lifetime_prunes_churn_and_moves_without_an_adapter() {
     use super::OutputAnnouncement;
     use winit::keyboard::Key;

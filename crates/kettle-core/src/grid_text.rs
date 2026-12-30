@@ -1192,6 +1192,58 @@ mod tests {
     }
 
     #[test]
+    fn scrolling_a_repainted_wrap_only_reads_real_changes() {
+        for (old, repaint, want) in [
+            ("XXXX b", "XXXX b", vec![]),
+            ("XXX界b", "XXX界b", vec![]),
+            ("XXXX界", "XXXX界", vec![]),
+            ("XXXXe\u{301}b", "XXXXe\u{301}b", vec![]),
+            ("XXXX b", "XXXX ", vec!["XXXX".into()]),
+            ("XXXX b", "XXXX \x1b[2H\x1b[1;5H b", vec!["XXXX".into()]),
+            ("XXXX b", "XXXXyb", vec!["XXXXy".into()]),
+        ] {
+            let (mut term, mut parser, mut history) = output_reader(5, 4);
+            parser.advance(&mut term, b"aaaa\r\nbrav");
+            let (seen, _) = history.read(term.output_snapshot(), None, None);
+            parser.advance(&mut term, format!("\x1b[H{old}\x1b[2;5H").as_bytes());
+            let (seen, _) = history.read(term.output_snapshot(), Some(seen), None);
+            parser.advance(
+                &mut term,
+                format!("\x1b[H{repaint}\x1b[2;5H\x1b[T\r\n").as_bytes(),
+            );
+            let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+            assert_eq!(out, NewOutput::Lines(want), "{repaint:?}");
+        }
+    }
+
+    #[test]
+    fn scrolling_back_across_the_reader_keeps_pending_text() {
+        for (old, write, scroll, want) in [
+            (
+                "XXXXX",
+                "XXXXX\r",
+                "\x1b[?69h\x1b[1;10s\x1b[2;3r\x1b[S\x1b[T\x1b[r\x1b[?69l",
+                "XXXXX",
+            ),
+            (
+                "alpha",
+                "hello\r\nworld\x1b[3;1H",
+                "\x1b[2;4r\x1b[2S\x1b[T\x1b[r",
+                "world",
+            ),
+        ] {
+            let (mut term, mut parser, mut history) = output_reader(40, 4);
+            parser.advance(&mut term, format!("top\r\n{old}\r\n").as_bytes());
+            let (seen, _) = history.read(term.output_snapshot(), None, None);
+            parser.advance(&mut term, write.as_bytes());
+            let (seen, _) = history.read(term.output_snapshot(), Some(seen), None);
+            parser.advance(&mut term, format!("{scroll}\x1b[3;6H\r\n").as_bytes());
+            let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+            assert_eq!(out, NewOutput::Lines(vec![want.into()]), "{scroll:?}");
+        }
+    }
+
+    #[test]
     fn scrolling_back_and_forth_does_not_replay_a_status_line() {
         for motion in [
             "\x1b[2H\x1b[M\x1b[L\x1b[4;9H",
@@ -1521,6 +1573,7 @@ mod tests {
     #[test]
     fn a_prompt_redrawn_above_a_line_break_stays_silent_on_clear() {
         for (initial, edit, want) in [
+            ("e\u{301}\r\nbravo\x1b[H", "e\u{301}\u{300}", vec![]),
             ("\r\n", "\x1b[H$ ", vec![]),
             ("", "one\tA\r\n\x1b[H\x1b[4G ", vec!["one     A".into()]),
             ("", "one\r\ntwo\r\n\x1b[H$  ", vec!["two".into()]),
@@ -1753,6 +1806,37 @@ mod tests {
     }
 
     #[test]
+    fn scrolling_after_narrowing_does_not_repeat_a_rewrapped_status_line() {
+        let (mut term, mut parser, mut history) = output_reader(8, 4);
+        parser.advance(&mut term, b"123456\r\nbravo");
+        let (seen, _) = history.read(term.output_snapshot(), None, None);
+        parser.advance(&mut term, b"\x1b[HabcdefghX\x1b[2;6H");
+        let (seen, _) = history.read(term.output_snapshot(), Some(seen), None);
+        term.resize(TermSize::new(7, 4));
+        parser.advance(&mut term, b"\x1b[T\r\n");
+        let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+        assert_eq!(out, NewOutput::Lines(vec![]));
+    }
+
+    #[test]
+    fn extending_a_combining_sequence_keeps_the_joined_prefix_silent() {
+        let (mut term, mut parser, mut history) = output_reader(8, 4);
+        parser.advance(&mut term, "123456\r\ne\u{301}ravo".as_bytes());
+        let (seen, _) = history.read(term.output_snapshot(), None, None);
+        parser.advance(
+            &mut term,
+            "\x1b[Habcdefghe\u{301}\u{300}\x1b[2;6H".as_bytes(),
+        );
+        let (seen, _) = history.read(term.output_snapshot(), Some(seen), None);
+        term.resize(TermSize::new(16, 4));
+        parser.advance(&mut term, b"\r");
+        let (seen, _) = history.read(term.output_snapshot(), Some(seen), None);
+        parser.advance(&mut term, b"\r\n");
+        let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+        assert_eq!(out, NewOutput::Lines(vec!["e\u{301}\u{300}ravo".into()]));
+    }
+
+    #[test]
     fn returning_to_an_edited_wrap_reads_the_replacement() {
         for (initial, edit, widths, want) in [
             ("12345678bravo", "XXXX", &[][..], "XXXX5678"),
@@ -1912,6 +1996,13 @@ mod tests {
     fn redrawing_a_submitted_command_keeps_only_the_result() {
         for (before, after, typed, redraw) in [
             (40, 40, "status\r\n$ pw", "\x1b[A\r\n\x1b[5Gd"),
+            (
+                40,
+                40,
+                "status\r\n$ pw",
+                "\x1b[?69h\x1b[1;10s\x1b[T\x1b[?69l",
+            ),
+            (8, 16, "status\r\nabcdefghijklmnopqr", "\x1b[2A"),
             (8, 16, "status\r\nabcdefghij", "\x1b[A"),
             (8, 10, "echo abctail\r", "\r\n"),
             (8, 8, "echo abctail", "\x1b[A\r\n"),
@@ -2088,6 +2179,20 @@ mod tests {
         let end = term.grid().marked_line_end(input);
         let (_, out) = history.read(term.output_snapshot(), Some(seen), Some(end));
         assert_eq!(out, NewOutput::Lines(vec!["Y".into(), "b".into()]));
+    }
+
+    #[test]
+    fn scrolling_blank_columns_keeps_delayed_echo_silent() {
+        let (mut term, mut parser, mut history) = output_reader(40, 4);
+        parser.advance(&mut term, b"status\r\n$ pw");
+        let (seen, _) = history.read(term.output_snapshot(), None, None);
+        let input = term.mark_cursor_line();
+        parser.advance(
+            &mut term,
+            b"\x1b[?69h\x1b[11;20s\x1b[T\x1b[?69l\r\n\x1b[5Gd\r\n/home\r\n",
+        );
+        let (_, out) = history.read(term.output_snapshot(), Some(seen), Some(input));
+        assert_eq!(out, NewOutput::Lines(vec!["/home".into()]));
     }
 
     #[test]

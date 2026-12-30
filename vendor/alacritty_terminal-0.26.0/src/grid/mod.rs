@@ -361,6 +361,10 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
 
     pub(crate) fn mark_cursor_line(&mut self) -> u64 {
         let row = self.cursor_row();
+        if !self.tracks_output() {
+            return row;
+        }
+        self.finish_repaint();
         let wraps = self
             .row_ends(..self.cursor.point.line)
             .rev()
@@ -369,18 +373,15 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             .count();
         let first = row - wraps as u64;
         // Discard old command text before a scroll can move unrelated rows here.
-        if self.tracks_output() {
-            self.finish_repaint();
-            let following = self
-                .row_ends(self.cursor.point.line..)
-                .take_while(|(_, end)| end.wraps)
-                .count();
-            let last = row + following as u64;
-            self.forget_command(first..last + 1);
-            // A scroll can move either end of a long command into the reader's window.
-            self.mark_cells(first..row.saturating_sub(OUTPUT_READ_ROWS as u64));
-            self.mark_cells(row + 1..last + 1);
-        }
+        let following = self
+            .row_ends(self.cursor.point.line..)
+            .take_while(|(_, end)| end.wraps)
+            .count();
+        let last = row + following as u64;
+        self.forget_command(first..last + 1);
+        // A scroll can move either end of a long command into the reader's window.
+        self.mark_cells(first..row.saturating_sub(OUTPUT_READ_ROWS as u64));
+        self.mark_cells(row + 1..last + 1);
         self.marked_line = MarkedLine {
             submitted: row,
             start: first,
@@ -614,7 +615,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             return;
         }
 
-        self.record_scroll(region, Some(positions as i32));
+        self.record_scroll(region, positions as i32);
 
         // Which implementation we can use depends on the existence of a scrollback history.
         //
@@ -743,7 +744,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             let fixed = region.end - positions..Line(screen_lines);
             if region.end.0 < screen_lines {
                 // Only the region scrolled into history. Fixed rows now have later document indices.
-                self.record_scroll(&fixed, Some(positions as i32));
+                self.record_scroll(&fixed, positions as i32);
             }
             if region.end.0 < screen_lines && !self.raw.rotate_lines(fixed, positions, false) {
                 for i in (region.end.0..screen_lines).rev().map(Line::from) {
@@ -752,7 +753,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             }
         } else {
             // Rotate lines without moving anything into history.
-            self.record_scroll(region, Some(-(positions as i32)));
+            self.record_scroll(region, -(positions as i32));
             self.raw.unwrap_lines(region);
             if !self.raw.rotate_lines(region.clone(), positions, true) {
                 for i in (region.start.0..region.end.0 - positions as i32).map(Line::from) {
@@ -915,8 +916,8 @@ impl<T> Grid<T> {
         output.touch(row..row + 1);
     }
 
-    // A base printed over its own combining marks is an edit only if the
-    // marks have not been restored by the time we use the row.
+    // Reprinting a cell clears its combining marks and soft wrap. Only count
+    // an edit if they have not been restored by the time we use the row.
     #[inline]
     fn finish_repaint(&mut self) {
         if let Some(output) = &self.output
@@ -1152,6 +1153,16 @@ impl Grid<Cell> {
         let output = self.output.as_mut().unwrap();
         let Some(repaint) = output.repaint.as_mut().filter(|r| r.point == here) else {
             edit(&mut self[point]);
+            let output = self.output.as_mut().unwrap();
+            if here.line < self.after_break && !output.redraw.contains(&here.line) {
+                output.redraw = here.line..here.line + 1;
+            }
+            if point.column == 0
+                && here.line > self.history_origin
+                && self.row_end(point.line - 1i32).wraps
+            {
+                self.record_edit(point.line, point.column..point.column + 1, 0);
+            }
             return;
         };
         self.revision.bump();
@@ -1182,12 +1193,11 @@ impl Grid<Cell> {
         let point = self.cursor.point;
         let row = self.cursor_row();
         // A variation selector can repaint the same cluster at a different width.
-        let mut prior = self
-            .output
-            .as_mut()
-            .unwrap()
-            .repaint
-            .take_if(|repaint| repaint.point == Point::new(row, point.column));
+        // Printing at the right edge again means the pending wrap was canceled.
+        let mut prior = self.output.as_mut().unwrap().repaint.take_if(|repaint| {
+            repaint.point == Point::new(row, point.column)
+                && !repaint.cell.flags.contains(Flags::WRAPLINE)
+        });
         self.finish_repaint();
         let output = self.output.as_ref().unwrap();
         let past = point.column.0 + text.len();
@@ -1221,15 +1231,23 @@ impl Grid<Cell> {
             if !marks.is_empty() && flags.contains(Flags::GRAPHEME) && i + 1 < self.columns {
                 expected.set(Flags::WIDE_CHAR, old.flags.contains(Flags::WIDE_CHAR));
             }
-            let same = old.matches_output(c, marks, expected)
-                && (!expected.contains(Flags::WIDE_CHAR)
-                    || pending.is_some()
-                    || self.raw[point.line][Column(i + 1)].matches_output(
+            // A leading spacer is temporary when the next row already starts wide.
+            if flags.contains(Flags::LEADING_WIDE_CHAR_SPACER) {
+                expected &= old.flags;
+            }
+            // A wide glyph carries the wrap on its spacer.
+            let trailing = (expected.contains(Flags::WIDE_CHAR) && pending.is_none())
+                .then(|| &self.raw[point.line][Column(i + 1)]);
+            let wrapped = trailing.unwrap_or(old).flags.contains(Flags::WRAPLINE);
+            let same = old.matches_output(c, marks, expected | (old.flags & Flags::WRAPLINE))
+                && trailing.is_none_or(|cell| {
+                    cell.matches_output(
                         ' ',
                         &[],
-                        Flags::WIDE_CHAR_SPACER,
-                    ));
-            if same && marks.is_empty() {
+                        Flags::WIDE_CHAR_SPACER | (cell.flags & Flags::WRAPLINE),
+                    )
+                });
+            if same && marks.is_empty() && !wrapped {
                 continue;
             }
             let spacer = old.flags.contains(Flags::WIDE_CHAR_SPACER);
@@ -1240,16 +1258,26 @@ impl Grid<Cell> {
                 && !flags.contains(Flags::LEADING_WIDE_CHAR_SPACER);
             if same {
                 // VS15 can narrow a wide base after its spacer displaced the next cell.
-                let next =
+                let mut next =
                     if flags.contains(Flags::WIDE_CHAR) && !expected.contains(Flags::WIDE_CHAR) {
                         let next = &self.raw[point.line][Column(i + 1)];
                         (!next.matches_output(' ', &[], Flags::empty())).then(|| next.clone())
+                    } else if let Some(spacer) = trailing.filter(|_| wrapped) {
+                        Some(spacer.clone())
                     } else {
                         pending.as_ref().and_then(|prior| prior.next.clone())
                     };
+                let (column, mut cell) = if marks.is_empty()
+                    && let Some(spacer) = next.take()
+                {
+                    (Column(i + 1), spacer)
+                } else {
+                    (Column(i), old.clone())
+                };
+                cell.flags |= flags & Flags::LEADING_WIDE_CHAR_SPACER;
                 let repaint = Repaint {
-                    point: Point::new(row, Column(i)),
-                    cell: old.clone(),
+                    point: Point::new(row, column),
+                    cell,
                     next,
                     edit,
                     redraw,

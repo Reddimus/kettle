@@ -1602,7 +1602,8 @@ impl<T> Term<T> {
             .selection
             .take()
             .filter(|selection| self.selection_outside_region(selection, origin, bottom, &columns));
-        self.grid.record_scroll(&(origin..bottom), None);
+        self.grid
+            .record_margin_scroll(origin..bottom, columns.clone());
         for offset in 0..height {
             let offset = if down { height - 1 - offset } else { offset };
             let line = origin + offset;
@@ -2056,12 +2057,10 @@ impl<T> Term<T> {
         let margins = self.horizontal_region();
         if margins.start == 0 && margins.end == self.columns() {
             let point = self.grid.cursor.point;
-            if self.grid.tracks_output() && !self.grid[point].flags.contains(Flags::WRAPLINE) {
-                self.grid.record_write(point.line);
+            if !self.grid.tracks_output() || !self.grid[point].flags.contains(Flags::WRAPLINE) {
+                self.grid
+                    .edit_marks(point, |cell| cell.flags.insert(Flags::WRAPLINE));
             }
-            self.grid.row_mut_unobserved(point.line)[point.column]
-                .flags
-                .insert(Flags::WRAPLINE);
         } else {
             self.may_have_partial_wraps = true;
             let line = self.grid.cursor.point.line;
@@ -2468,7 +2467,13 @@ impl<T> Term<T> {
                     .flags
                     .contains(Flags::LEADING_WIDE_CHAR_SPACER)
                 {
-                    self.grid[line][column]
+                    // A replacement wide glyph keeps the wrap and edits only its own row.
+                    if self.grid.tracks_output()
+                        && (point.column != 0 || !flags.contains(Flags::WIDE_CHAR))
+                    {
+                        self.grid.record_write(line);
+                    }
+                    self.grid.row_mut_unobserved(line)[column]
                         .flags
                         .remove(Flags::LEADING_WIDE_CHAR_SPACER | Flags::PROTECTED);
                 }
