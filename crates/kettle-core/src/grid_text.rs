@@ -210,10 +210,7 @@ impl OutputHistory {
                 .filter(|(_, last, active)| !active && *last <= row)
                 .map(|(_, last, _)| last)
                 .filter(|last| {
-                    saved
-                        .changed
-                        .as_ref()
-                        .is_none_or(|dirty| dirty.start >= *last)
+                    saved.changed().is_none_or(|dirty| dirty.start >= *last)
                         && self.width == grid.columns()
                 })
         };
@@ -299,7 +296,7 @@ impl OutputHistory {
             false
         });
         // A redraw can replace the saved prefix, even with ordinary spaces.
-        if let Some(dirty) = &saved.changed {
+        if let Some(dirty) = saved.changed() {
             // A new wrap above the cursor can later join the current line.
             if dirty.start < row && seen.is_some() {
                 let depth = saved.above.len();
@@ -307,7 +304,10 @@ impl OutputHistory {
                     if !wraps(cells) {
                         return ControlFlow::Break(());
                     }
-                    saved.above[depth - (line - at).0 as usize] = previous_row(cells);
+                    let previous = &mut saved.above[depth - (line - at).0 as usize];
+                    if !previous.wrapped {
+                        *previous = previous_row(cells);
+                    }
                     ControlFlow::Continue(())
                 });
             }
@@ -319,13 +319,8 @@ impl OutputHistory {
                     let previous = &mut saved.rows[(at - line).0 as usize];
                     // After reflow the cursor may land just past a joined prefix.
                     // A return to column zero still reads a rewrite from the start.
-                    if resized
-                        && at == line
-                        && previous.joined == 0
-                        && previous.boundary.is_none()
-                        && unread_from(previous, cells) == 0
-                    {
-                        previous.joined = grid.cursor.point.column.0.min(previous.hashes.len());
+                    if resized && at == line && previous.boundary.is_none() {
+                        previous.joined = previous.joined.min(grid.cursor.point.column.0);
                     }
                     let mut erased = None;
                     for (i, (cell, old)) in cells.into_iter().zip(&mut previous.hashes).enumerate()
@@ -1048,6 +1043,33 @@ mod tests {
     }
 
     #[test]
+    fn resizing_after_a_write_does_not_replay_a_scrolled_status_line() {
+        for (row, edit, scroll, expected) in [
+            (2, "!", "\x1b[T", vec![]),
+            (2, "\x1b[Hty\x1b[3;6H!", "\x1b[T", vec![]),
+            (1, "!", "\x1b[T\x1b[T", vec![]),
+            (
+                1,
+                "\x1b[Hfresh\x1b[3;6H!",
+                "\x1b[T\x1b[T",
+                vec!["fresh".into()],
+            ),
+        ] {
+            let (mut term, mut parser, mut history) = output_reader(40, 4);
+            parser.advance(&mut term, b"first\r\nalpha\r\nbravo");
+            let (seen, _) = history.read(term.output_snapshot(), None, None);
+            parser.advance(&mut term, format!("\x1b[{row}HXXXXX\x1b[3;6H").as_bytes());
+            let (seen, _) = history.read(term.output_snapshot(), Some(seen), None);
+            parser.advance(&mut term, edit.as_bytes());
+            term.resize(TermSize::new(41, 4));
+            parser.advance(&mut term, scroll.as_bytes());
+            parser.advance(&mut term, b"\r\n");
+            let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+            assert_eq!(out, NewOutput::Lines(expected));
+        }
+    }
+
+    #[test]
     fn moving_spoken_rows_past_the_reader_does_not_announce_them_again() {
         for (initial, edit, width, height, finish) in [
             ("12345678\r\nbravo", "\x1b[Habcdefghx", 16, 4, "\r\n"),
@@ -1387,7 +1409,7 @@ mod tests {
     #[test]
     fn clearing_after_a_margin_scroll_keeps_completed_output() {
         for (text, scroll, want) in [
-            ("done\r\n", "\x1b[T", vec!["done".into()]),
+            ("done now\r\n", "\x1b[T", vec!["done now".into()]),
             ("done\r\n$ ", "\x1b[T", vec!["done".into()]),
             ("done\r\n\x1b[15G$ ", "\x1b[T", vec!["done".into()]),
             ("one\r\n\x1b[H$  ", "\x1b[T", vec![]),
@@ -1533,14 +1555,30 @@ mod tests {
     }
 
     #[test]
+    fn returning_to_an_edited_wrap_reads_the_replacement() {
+        let (mut term, mut parser, mut history) = output_reader(8, 4);
+        parser.advance(&mut term, b"12345678bravo");
+        let (seen, _) = history.read(term.output_snapshot(), None, None);
+        parser.advance(&mut term, b"\x1b[HXXXX\x1b[2;6H");
+        let (seen, _) = history.read(term.output_snapshot(), Some(seen), None);
+        parser.advance(&mut term, b"\x1b[H");
+        let (seen, _) = history.read(term.output_snapshot(), Some(seen), None);
+        parser.advance(&mut term, b"\r\n");
+        let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+        assert_eq!(out, NewOutput::Lines(vec!["XXXX5678".into()]));
+    }
+
+    #[test]
     fn editing_a_continuation_keeps_the_joined_prefix_silent() {
         for height in [4, OUTPUT_READ_ROWS as usize + 5] {
-            for (tail, edit, column, want) in [
-                ("abcdef", "\x1b[2XYY", 9, "YYcdef"),
-                ("abcdef", "YY", 9, "YYcdef"),
-                (" abcdef", "YY", 9, "YYbcdef"),
-                ("abcdef", "\x1b[CYY", 9, "aYYdef"),
-                ("abcdef", "\x1b[CYY", 1, "12345678aYYdef"),
+            for (tail, edit, jump, want) in [
+                ("abcdef", "\x1b[2XYY", "\x1b[1;9H", "YYcdef"),
+                ("abcdef", "YY", "\x1b[1;9H", "YYcdef"),
+                (" abcdef", "YY", "\x1b[1;9H", "YYbcdef"),
+                ("abcdef", "\x1b[CYY", "\x1b[1;9H", "aYYdef"),
+                ("abcdef", "\x1b[CYY", "\x1b[H", "12345678aYYdef"),
+                (" abcdef", "YY", "", "YYbcdef"),
+                ("abcdef", "\x1b[CYY", "", "aYYdef"),
             ] {
                 let out = after_distant_reflow(
                     8,
@@ -1548,7 +1586,7 @@ mod tests {
                     &format!("12345678{tail}\r\n"),
                     &format!("\x1b[2H{edit}"),
                     20,
-                    &format!("\x1b[1;{column}H"),
+                    jump,
                 );
                 assert_eq!(out, NewOutput::Lines(vec![want.into()]));
             }
@@ -1722,6 +1760,22 @@ mod tests {
             let end = term.grid().marked_line_end(input);
             let (_, output) = history.read(term.output_snapshot(), Some(seen), Some(end));
             assert_eq!(output, NewOutput::Lines(vec!["b".into(); count]));
+        }
+    }
+
+    #[test]
+    fn narrowing_a_submitted_command_keeps_its_first_row_silent() {
+        let rows = OUTPUT_READ_ROWS as usize;
+        for width in [8, 16] {
+            let (mut term, mut parser, mut history) = output_reader(width, rows + 5);
+            parser.advance(&mut term, &vec![b'x'; (rows + 3) * 8 + 1]);
+            let (seen, _) = history.read(term.output_snapshot(), None, None);
+            let input = term.mark_cursor_line();
+            term.resize(TermSize::new(8, rows + 5));
+            parser.advance(&mut term, b"\x1b[H\r\nb\r\n");
+            let end = term.grid().marked_line_end(input);
+            let (_, out) = history.read(term.output_snapshot(), Some(seen), Some(end));
+            assert_eq!(out, NewOutput::Lines(vec!["b".into()]));
         }
     }
 

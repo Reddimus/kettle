@@ -357,7 +357,6 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             .take_while(|(_, end)| end.wraps)
             .count();
         let first = row - wraps as u64;
-        let start = first.max(row.saturating_sub(OUTPUT_READ_ROWS as u64));
         // Discard old command text before a scroll can move unrelated rows here.
         if self.tracks_output() {
             let following = self
@@ -367,12 +366,12 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             let last = row + following as u64;
             self.forget_command(first..last + 1);
             // A scroll can move either end of a long command into the reader's window.
-            self.mark_cells(first..start);
+            self.mark_cells(first..row.saturating_sub(OUTPUT_READ_ROWS as u64));
             self.mark_cells(row + 1..last + 1);
         }
         self.marked_line = MarkedLine {
             submitted: row,
-            start,
+            start: first,
             end: row,
             open: true,
             redrawn: false,
@@ -1094,10 +1093,8 @@ impl Grid<Cell> {
                 redraw = false;
             }
             // A change at the start of a continuation must survive a join.
-            let continuation = i == 0
-                && old.c != ' '
-                && row > self.history_origin
-                && self.row_end(point.line - 1i32).wraps;
+            let continuation =
+                i == 0 && row > self.history_origin && self.row_end(point.line - 1i32).wraps;
             if (c == ' ' || continuation || spacer)
                 && !self
                     .cursor
