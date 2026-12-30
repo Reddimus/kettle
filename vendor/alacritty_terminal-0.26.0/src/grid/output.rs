@@ -251,6 +251,7 @@ enum OutputChange {
         starts: Vec<u64>,
         columns: usize,
         ends: Vec<RowEnd>,
+        has_more: bool,
         below: Vec<(u64, PreviousRow)>,
         edits: Vec<Range<u64>>,
     },
@@ -373,8 +374,11 @@ impl<T> ObservedOutput<T> {
             return 0..0;
         };
         let start = repaint.point.column.0;
-        let wide = repaint.cell.flags.contains(Flags::WIDE_CHAR);
-        start..start + 1 + usize::from(repaint.next.is_some() || wide)
+        let wide = usize::from(repaint.cell.flags.contains(Flags::WIDE_CHAR));
+        let next = repaint.next.as_ref().map_or(0, |cell| {
+            1 + usize::from(cell.flags.contains(Flags::WIDE_CHAR))
+        });
+        start..start + 1 + wide.max(next)
     }
 
     /// The span that needs comparing on the next read.
@@ -529,7 +533,7 @@ impl<T> ObservedOutput<T> {
         row: u64,
         starts: &[u64],
         columns: usize,
-        mut ends: impl Iterator<Item = RowEnd>,
+        ends: impl Iterator<Item = RowEnd>,
         edits: &[Range<u64>],
     ) {
         let mark = self.reader;
@@ -541,6 +545,7 @@ impl<T> ObservedOutput<T> {
         let mut previous = starts[skip].max(top);
         old.drain(..(previous - top) as usize);
         old.append(&mut self.rows);
+        let mut ends = ends.peekable();
         for _ in 0..skip {
             ends.find(|end| !end.wraps);
         }
@@ -550,6 +555,7 @@ impl<T> ObservedOutput<T> {
             .rev()
             .peekable();
         while !old.is_empty() {
+            let still_wraps = ends.peek().is_some_and(|end| end.wraps);
             let above = previous < starts[reader];
             let mut original = Vec::new();
             let mut column = None;
@@ -565,7 +571,7 @@ impl<T> ObservedOutput<T> {
                     let erased_line =
                         saved.is_empty() && part.boundary == Some(0) && part.hashes.is_empty();
                     if let Some((_, current)) = replacements.next_if(|(row, _)| *row == previous)
-                        && (!erased_line || current.hashes.len() >= columns)
+                        && (!erased_line || still_wraps)
                     {
                         original.extend_from_slice(&saved[original.len()..]);
                         original.extend(part.hashes);
@@ -885,8 +891,7 @@ impl Grid<Cell> {
                 _ => capture(),
             });
             // Moving unchanged cells must not pull an edit boundary into the margins.
-            let clean =
-                !changed && !crossed && !old[1].boundary.is_some_and(|at| cols.contains(&at));
+            let clean = !crossed && !old[1].boundary.is_some_and(|at| cols.contains(&at));
             let mut current = None;
             if cols.clone().all(|col| {
                 let hash = |row: &PreviousRow| row.hashes.get(col).copied().unwrap_or(output.blank);
@@ -1262,7 +1267,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             self.history_origin
         };
         let limit = OUTPUT_READ_ROWS as u64;
-        let has_more = mark + limit < output.bottom;
+        let mut has_more = mark + limit < output.bottom;
         if output.bottom > 0 {
             // Narrowing can consume blank lines at the bottom of the old screen.
             if let Some(new) = boundary(output.bottom).or_else(|| {
@@ -1311,6 +1316,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                 row: previous,
                 origin,
                 starts,
+                has_more: earlier_more,
                 edits: earlier,
                 ..
             }) = &mut output.pending
@@ -1322,6 +1328,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             {
                 before = mem::take(starts);
                 edits = mem::take(earlier);
+                has_more |= *earlier_more;
             } else {
                 output.apply();
             }
@@ -1352,6 +1359,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                 starts: before,
                 columns: self.columns,
                 ends,
+                has_more,
                 below,
                 edits,
             });

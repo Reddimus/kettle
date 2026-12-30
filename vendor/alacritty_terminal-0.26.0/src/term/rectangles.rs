@@ -151,7 +151,9 @@ impl<T: EventListener> Term<T> {
             Flags::WIDE_CHAR
                 | Flags::WIDE_CHAR_SPACER
                 | Flags::LEADING_WIDE_CHAR_SPACER
-                | Flags::PARTIAL_WRAPLINE,
+                | Flags::PARTIAL_WRAPLINE
+                | Flags::COMPLETED_OUTPUT
+                | Flags::COMMAND_ECHO,
         );
         if keep_attributes {
             blank.set_underline_color(cell.underline_color());
@@ -272,9 +274,13 @@ impl<T: EventListener> Term<T> {
                 }
                 blank.flags.insert(Flags::DRAWN);
                 blank.flags.set(Flags::WRAPLINE, wrap);
-                if track && !changed && changes_text(&cells[Column(col)], &blank) {
-                    cells = &mut self.grid[line];
-                    changed = true;
+                if track {
+                    if !changes_text(&cells[Column(col)], &blank) {
+                        blank.flags |= flags & Flags::COMPLETED_OUTPUT;
+                    } else if !changed {
+                        cells = &mut self.grid[line];
+                        changed = true;
+                    }
                 }
                 cells[Column(col)] = blank;
             }
@@ -327,7 +333,8 @@ impl<T: EventListener> Term<T> {
                         Flags::WRAPLINE
                             | Flags::LEADING_WIDE_CHAR_SPACER
                             | Flags::PARTIAL_WRAPLINE
-                            | Flags::COMPLETED_OUTPUT,
+                            | Flags::COMPLETED_OUTPUT
+                            | Flags::COMMAND_ECHO,
                     );
                 }
                 cells

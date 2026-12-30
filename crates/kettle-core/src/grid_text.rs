@@ -1126,19 +1126,22 @@ mod tests {
 
     #[test]
     fn matching_margin_scrolls_move_the_read_prefix_with_the_text() {
+        let matching = "1111\r\n1111      foo bar baz\x1b[2;15H";
+        let finish_edit = "\x1b[2;18H\r\n";
         for (initial, write, scroll, finish, want) in [
+            (matching, "\x1b[3XNEW", "T", finish_edit, "NEW baz"),
             (
-                "1111\r\n1111      foo bar baz\x1b[2;15H",
-                "\x1b[3XNEW",
+                matching,
+                "\x1b[3XNEW\x1b[1;20HZ",
                 "T",
-                "\x1b[2;18H\r\n",
+                finish_edit,
                 "NEW baz",
             ),
             (
                 "\x1b[2;11Hfoo bar baz\x1b[2;15H",
                 "\x1b[3XNEW",
                 "T",
-                "\x1b[2;18H\r\n",
+                finish_edit,
                 "NEW baz",
             ),
             ("alpha\r\nbravo\x1b[H", "bravo", "T", "\x1b[3H", "bravo"),
@@ -1218,6 +1221,21 @@ mod tests {
             "\u{fe0f}",
             "ready",
         );
+        check_repaint(
+            "\x1b[?2027h⌚\u{fe0e}界bar",
+            &[" ready\r⌚"],
+            "\u{fe0e}界",
+            "ready",
+        );
+    }
+
+    #[test]
+    fn a_refresh_after_narrowing_keeps_the_displaced_cell() {
+        let repaint =
+            "\x1b[?69h\x1b[1;10s\x1b[?2027h⌚\u{fe0e}n\u{301}ow\r\n\x1b[T\x1b[2H⌚\u{fe0e}";
+        let finish = "\x1b[2;2Hn\u{301}\x1b[H\x1b[2J";
+        check_repaint("", &[repaint], finish, "⌚\u{fe0e}n\u{301}ow");
+        check_repaint("", &[repaint, "\x1b[C"], finish, "⌚\u{fe0e}ow");
     }
 
     #[test]
@@ -1866,6 +1884,10 @@ mod tests {
                 vec!["⌚\u{fe0e}now".into()],
             ),
             ("done now\r\n", "\x1b[T", vec!["done now".into()]),
+            ("a b\r\n", "\x1b[T\x1b[2;2H\x1b[X", vec!["a b".into()]),
+            ("a bc\r\n", "\x1b[T\x1b[2;2H\x1b[2X", vec!["a c".into()]),
+            ("a b\r\n", "\x1b[T\x1b[2;2;2;2$z", vec!["a b".into()]),
+            ("coat\r\n", "\x1b[T\x1b[2;2;2;2${", vec!["cat".into()]),
             ("done\r\n$ ", "\x1b[T", vec!["done".into()]),
             ("done\r\n\x1b[15G$ ", "\x1b[T", vec!["done".into()]),
             ("one\r\n\x1b[H$  ", "\x1b[T", vec![]),
@@ -2033,17 +2055,38 @@ mod tests {
     }
 
     #[test]
+    fn widening_an_erased_line_that_still_wraps_keeps_the_cursor_prefix() {
+        for (width, want) in [
+            (9, vec!["read".into(), "y".into()]),
+            (10, vec!["ready".into()]),
+        ] {
+            let (mut term, mut parser, mut history) = output_reader(8, 4);
+            parser.advance(&mut term, b"123456\r\nbravo");
+            let (seen, _) = history.read(term.output_snapshot(), None, None);
+            parser.advance(&mut term, b"\x1b[H\x1b[2Kabcdefghb\x1b[2;6H");
+            let (seen, _) = history.read(term.output_snapshot(), Some(seen), None);
+            term.resize(TermSize::new(width, 4));
+            let (seen, out) = history.read(term.output_snapshot(), Some(seen), None);
+            assert_eq!(out, NewOutput::Lines(vec![]));
+            parser.advance(&mut term, b" ready\r\n");
+            let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+            assert_eq!(out, NewOutput::Lines(want));
+        }
+    }
+
+    #[test]
     fn reflow_keeps_both_ends_of_a_tall_read_window() {
         let height = OUTPUT_READ_ROWS as usize + 5;
-        for (row, edit, widths, position, text) in [
-            (200, "\x1b[2Kabcdefghb", &[7, 16, 7][..], "201;4", "!"),
-            (201, "\x1b[2Kabcdefghb", &[16, 7], "202;4", "!"),
-            (202, " 9:34 OKb", &[16, 17], "200;11", "!"),
-            (200, "", &[6, 7, 16, 14], "199;9", "YY"),
+        for (wraps, row, edit, widths, position, text) in [
+            (1, 200, "\x1b[2Kabcdefghb", &[7, 16, 7][..], "201;4", "!"),
+            (1, 201, "\x1b[2Kabcdefghb", &[16, 7], "202;4", "!"),
+            (1, 202, " 9:34 OKb", &[16, 17], "200;11", "!"),
+            (1, 200, "", &[6, 7, 16, 14], "199;9", "YY"),
+            (6, 202, "", &[16, 17], "196;11", "!"),
         ] {
             let (mut term, mut parser, mut history) = output_reader(8, height);
-            let initial =
-                format!("\x1b[20H12345678lmnop\x1b[{row}H11111111zz\x1b[H123456\r\nbravo");
+            let middle = vec!["12345678lmnop"; wraps].join("\r\n");
+            let initial = format!("\x1b[20H{middle}\x1b[{row}H11111111zz\x1b[H123456\r\nbravo");
             parser.advance(&mut term, initial.as_bytes());
             let (seen, _) = history.read(term.output_snapshot(), None, None);
             parser.advance(&mut term, format!("\x1b[H{edit}\x1b[2;6H").as_bytes());
@@ -2337,8 +2380,9 @@ mod tests {
     }
 
     #[test]
-    fn a_wrapped_command_does_not_hide_a_matching_result() {
+    fn a_submitted_command_does_not_hide_a_matching_result() {
         for (typed, reply, want) in [
+            ("pwd", "\r\n\x1b[1;1;1;3;1;2;1;1$v\r\n", "pwd"),
             ("123456789", "\r\n\x1b[2T12345678\r\n", "12345678"),
             (
                 "\x1b[2;1Hready\x1b[Hecho abc",

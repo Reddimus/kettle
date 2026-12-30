@@ -2380,9 +2380,22 @@ impl<T> Term<T> {
         let bg = self.grid.cursor.template.bg;
         let Range { start, end } = self.whole_glyphs(line, start..end);
         self.damage.damage_line(line.0 as usize, start.0, end.0 - 1);
+        if !self.grid.tracks_output() {
+            for cell in &mut self.grid.row_mut_unobserved(line)[start..end] {
+                *cell = bg.into();
+            }
+            return (start..end, true);
+        }
+
         let (row, changed) = self.erase_or_shift_row(line, start..end);
         for cell in &mut row[start..end] {
-            *cell = bg.into();
+            let mut blank = Cell::from(bg);
+            if cell.flags.contains(Flags::COMPLETED_OUTPUT)
+                && (!changed || cell.matches_output(' ', &[], Flags::empty()))
+            {
+                blank.flags.insert(Flags::COMPLETED_OUTPUT);
+            }
+            *cell = blank;
         }
         (start..end, changed)
     }

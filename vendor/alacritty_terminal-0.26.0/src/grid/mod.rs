@@ -373,14 +373,19 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             && let Some(repaint) = &output.repaint
         {
             let column = self.cursor.point.column;
-            let wrapping = self.cursor.input_needs_wrap
-                && column == repaint.point.column
-                && repaint.cell.flags.contains(Flags::WRAPLINE);
-            let marks = repaint.cell.zerowidth().unwrap_or_default();
-            let combining = !marks.is_empty()
-                && (column != 0 || self.cursor.input_needs_wrap)
-                && repaint.point.column == self.combining_column();
-            if repaint.point.line != row || !wrapping && !combining {
+            let pending = if repaint.displaced {
+                !self.cursor.input_needs_wrap && column == repaint.point.column
+            } else {
+                let wrapping = self.cursor.input_needs_wrap
+                    && column == repaint.point.column
+                    && repaint.cell.flags.contains(Flags::WRAPLINE);
+                let marks = repaint.cell.zerowidth().unwrap_or_default();
+                let combining = !marks.is_empty()
+                    && (column != 0 || self.cursor.input_needs_wrap)
+                    && repaint.point.column == self.combining_column();
+                wrapping || combining
+            };
+            if repaint.point.line != row || !pending {
                 self.record_replacement();
             }
         }
