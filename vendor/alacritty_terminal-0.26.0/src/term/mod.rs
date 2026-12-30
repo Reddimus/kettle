@@ -1307,6 +1307,12 @@ impl<T> Term<T> {
         OutputSnapshot(&mut self.grid)
     }
 
+    /// Stop tracking edits for the reader on both screens.
+    pub fn clear_output_observer(&mut self) {
+        self.grid.clear_output_observer();
+        self.inactive_grid.clear_output_observer();
+    }
+
     /// Track soft wraps of the cursor line from now on, returning its document row.
     pub fn mark_cursor_line(&mut self) -> u64 {
         self.grid.mark_cursor_line()
@@ -1608,9 +1614,9 @@ impl<T> Term<T> {
             // A boundary-straddling wide glyph is cleared as a unit, including
             // its outside half, as xterm's scrollInMargins does.
             // Erase split wide glyphs at both boundaries before replacing this slice.
-            let mut row = source.map(|source| self.grid[origin + source][columns.clone()].to_vec());
             let (mut left, mut right) = (columns.start, columns.end);
-            if let Some(row) = &mut row {
+            let cleared = if let Some(source) = source {
+                let mut row = self.grid[origin + source][columns.clone()].to_vec();
                 if row[0].flags.contains(Flags::WIDE_CHAR_SPACER) {
                     row[0] = bg.into();
                     left += 1;
@@ -1624,7 +1630,7 @@ impl<T> Term<T> {
                     cell.flags
                         .remove(Flags::WRAPLINE | Flags::LEADING_WIDE_CHAR_SPACER);
                 }
-                if self.grid.tracks_output()
+                let (cleared, dest) = if self.grid.tracks_output()
                     && self.grid[line][columns.clone()]
                         .iter()
                         .zip(row.iter())
@@ -1634,18 +1640,21 @@ impl<T> Term<T> {
                                 new.zerowidth().unwrap_or_default(),
                                 new.flags,
                             )
-                        })
-                {
-                    self.grid.row_mut_unobserved(line)[columns.clone()].clone_from_slice(row);
+                        }) {
+                    (columns.clone(), self.grid.row_mut_unobserved(line))
+                } else {
+                    let (cleared, _) = self.clear_cells(line, columns.start, columns.end);
+                    (cleared, &mut self.grid[line])
+                };
+                dest[columns.clone()].clone_from_slice(&row);
+                cleared
+            } else {
+                let (cleared, changed) = self.clear_cells(line, columns.start, columns.end);
+                if !changed {
                     continue;
                 }
-            }
-            let (cleared, changed) = self.clear_cells(line, columns.start, columns.end);
-            if let Some(row) = row {
-                self.grid[line][columns.clone()].clone_from_slice(&row);
-            } else if !changed {
-                continue;
-            }
+                cleared
+            };
             self.grid.moved_columns(
                 line,
                 source.map(|src| origin + src),
@@ -2678,7 +2687,8 @@ impl<T: EventListener> Term<T> {
                     .zerowidth()
                     .is_none_or(|marks| marks.len() < cell::MAX_ZEROWIDTH_PER_CELL)
             {
-                self.grid[line][column].push_zerowidth(c);
+                self.grid
+                    .edit_marks(Point::new(line, column), |cell| cell.push_zerowidth(c));
             }
             return None;
         }
@@ -2755,10 +2765,11 @@ impl<T: EventListener> Term<T> {
         self.grid.cursor.template = template;
         self.grapheme_anchor = point.map(|point| {
             if text.len() > 1 {
-                let cell = &mut self.grid[point];
-                for &c in &text[1..] {
-                    cell.push_zerowidth(c);
-                }
+                self.grid.edit_marks(point, |cell| {
+                    for &c in &text[1..] {
+                        cell.push_zerowidth(c);
+                    }
+                });
             }
             GraphemeAnchor {
                 point,
@@ -2998,10 +3009,12 @@ impl<T: EventListener> Term<T> {
                                 marks.len() >= tail.len() && !marks.ends_with(tail)
                             })
                         {
-                            self.grid[anchor.point].replace_zerowidth_tail(tail);
+                            self.grid
+                                .edit_marks(anchor.point, |cell| cell.replace_zerowidth_tail(tail));
                         }
                     } else {
-                        self.grid[anchor.point].push_zerowidth(c);
+                        self.grid
+                            .edit_marks(anchor.point, |cell| cell.push_zerowidth(c));
                     }
                     self.damage.damage_point(Point::new(
                         anchor.point.line.0 as usize,

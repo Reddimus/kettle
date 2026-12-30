@@ -112,16 +112,20 @@ impl App {
         proxy: EventLoopProxy<UserEvent>,
         tr: &kettle_i18n::Translator,
     ) -> accesskit_winit::Adapter {
+        let actions = AccessibilityActions {
+            proxy: proxy.clone(),
+            window_seq,
+        };
         accesskit_winit::Adapter::with_direct_handlers(
             event_loop,
             window,
             AccessibilityActivation {
                 initial: Self::initial_accessibility_tree(tr),
-                proxy: proxy.clone(),
+                proxy,
                 window_seq,
             },
-            AccessibilityActions { proxy, window_seq },
-            AccessibilityDeactivation,
+            actions.clone(),
+            actions,
         )
     }
 
@@ -4205,6 +4209,7 @@ impl ActivationHandler for AccessibilityActivation {
     }
 }
 
+#[derive(Clone)]
 struct AccessibilityActions {
     proxy: EventLoopProxy<UserEvent>,
     window_seq: u64,
@@ -4219,10 +4224,25 @@ impl ActionHandler for AccessibilityActions {
     }
 }
 
-struct AccessibilityDeactivation;
+impl DeactivationHandler for AccessibilityActions {
+    fn deactivate_accessibility(&mut self) {
+        let _ = self.proxy.send_event(UserEvent::AccessibilityDeactivated {
+            window_seq: self.window_seq,
+        });
+    }
+}
 
-impl DeactivationHandler for AccessibilityDeactivation {
-    fn deactivate_accessibility(&mut self) {}
+impl WindowState {
+    pub(super) fn deactivate_accessibility(&mut self) {
+        self.accessibility_pending = false;
+        self.accessibility_output.get_mut().clear();
+        self.accessibility_text_rows.get_mut().clear();
+        for pane in self.mux.panes.values() {
+            if let Ok(mut term) = pane.term.term.lock() {
+                term.clear_output_observer();
+            }
+        }
+    }
 }
 
 pub(super) fn media_receipt_accessibility_label(

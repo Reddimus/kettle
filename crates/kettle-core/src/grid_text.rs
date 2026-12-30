@@ -1115,6 +1115,83 @@ mod tests {
     }
 
     #[test]
+    fn matching_margin_scrolls_move_the_read_prefix_with_the_text() {
+        for (initial, write, scroll, finish, want) in [
+            ("alpha\r\nbravo\x1b[H", "bravo", "T", "\x1b[3H", "bravo"),
+            (
+                "bravo\r\nalpha\x1b[H",
+                "\x1b[2Hbravo\x1b[H",
+                "S",
+                "\r\n",
+                "bravo",
+            ),
+            ("alpha\r\nbravo\x1b[H", "\x1b[2Kbravo", "S", "\r\n", ""),
+            (
+                "alpha\r\nXXXXX\r\nbravo",
+                "\x1b[HXXXXX",
+                "1;2r\x1b[T",
+                "\x1b[r\x1b[3;6H\x1b[T\r\n",
+                "XXXXX",
+            ),
+        ] {
+            let (mut term, mut parser, mut history) = output_reader(40, 4);
+            parser.advance(&mut term, initial.as_bytes());
+            let (seen, _) = history.read(term.output_snapshot(), None, None);
+            let text = format!("{write}\x1b[?69h\x1b[1;10s\x1b[{scroll}\x1b[?69l{finish}");
+            parser.advance(&mut term, text.as_bytes());
+            let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+            assert_eq!(
+                out,
+                NewOutput::Lines(want.lines().map(str::to_owned).collect()),
+                "{text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn scrolling_a_repaint_compares_the_whole_grapheme() {
+        let limit = alacritty_terminal::term::cell::MAX_ZEROWIDTH_PER_CELL;
+        let capped = format!("e{}\u{fe0f}", "\u{301}".repeat(limit));
+        for mode in ["", "\x1b[?2027h"] {
+            for (old, new, echo) in [
+                ("e\u{301}", "e\u{301}", false),
+                ("\u{2764}\u{fe0f}", "\u{2764}\u{fe0f}", false),
+                ("\u{231a}\u{fe0e}", "\u{231a}\u{fe0e}", false),
+                ("\u{231a}\u{fe0e}x", "\u{231a}\u{fe0e}y", false),
+                (&capped, &capped, false),
+                ("e\u{301}\u{300}", "e\u{301}", false),
+                ("e\u{301}", "e", false),
+                ("e", "e\u{301}", false),
+                ("e\u{301}", "e\u{300}", false),
+                ("e\u{301}", "e\u{301}", true),
+            ] {
+                let (mut term, mut parser, mut history) = output_reader(40, 4);
+                parser.advance(&mut term, b"alpha\r\nbravo");
+                let (seen, _) = history.read(term.output_snapshot(), None, None);
+                parser.advance(&mut term, format!("{mode}\x1b[H{old}xxxx").as_bytes());
+                let input = echo.then(|| term.mark_cursor_line());
+                parser.advance(&mut term, b"\x1b[2;6H");
+                let (seen, _) = history.read(term.output_snapshot(), Some(seen), input);
+                parser.advance(
+                    &mut term,
+                    format!("\x1b[H{new}xxxx\x1b[2;6H\x1b[T\r\n").as_bytes(),
+                );
+                let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+                let want = if old == new && !echo {
+                    vec![]
+                } else {
+                    vec![format!("{new}xxxx")]
+                };
+                assert_eq!(
+                    out,
+                    NewOutput::Lines(want),
+                    "{mode:?} {old:?} {new:?} {echo}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn scrolling_back_and_forth_does_not_replay_a_status_line() {
         for motion in [
             "\x1b[2H\x1b[M\x1b[L\x1b[4;9H",
@@ -1677,28 +1754,40 @@ mod tests {
 
     #[test]
     fn returning_to_an_edited_wrap_reads_the_replacement() {
-        for (initial, edit, join, want) in [
-            ("12345678bravo", "XXXX", false, "XXXX5678"),
-            ("12345678bravo", "\x1b[2KabcdefghX", false, "abcdefgh"),
-            ("12345678\r\nbravo", "\x1b[2KabcdefghX", false, "abcdefgh"),
-            ("123456\r\nbravo", "abcdefghX", false, "abcdefgh"),
-            ("123456\r\nbravo", "abcdefghX", true, "Xravo"),
-            ("123456\r\nbravo", "\x1b[2KabcdefghX", true, "abcdefghXravo"),
+        for (initial, edit, widths, want) in [
+            ("12345678bravo", "XXXX", &[][..], "XXXX5678"),
+            ("12345678bravo", "\x1b[2KabcdefghX", &[], "abcdefgh"),
+            ("12345678\r\nbravo", "\x1b[2KabcdefghX", &[], "abcdefgh"),
+            ("123456\r\nbravo", "abcdefghX", &[], "abcdefgh"),
+            ("123456\r\nbravo", "abcdefghX", &[7], "abcdefg"),
+            ("abcd\r\nbravo", "abcdefghX", &[12, 7], "efg"),
+            ("123456\r\nbravo", "abcdefghX", &[16], "Xravo"),
+            (
+                "123456\r\nbravo",
+                "\x1b[2KabcdefghX",
+                &[16],
+                "abcdefghXravo",
+            ),
         ] {
             let (mut term, mut parser, mut history) = output_reader(8, 4);
             parser.advance(&mut term, initial.as_bytes());
             let (seen, _) = history.read(term.output_snapshot(), None, None);
             parser.advance(&mut term, format!("\x1b[H{edit}\x1b[2;6H").as_bytes());
             let (seen, _) = history.read(term.output_snapshot(), Some(seen), None);
-            if join {
-                term.resize(TermSize::new(16, 4));
-            } else {
+            for &width in widths {
+                term.resize(TermSize::new(width, 4));
+            }
+            if term.grid().columns() <= 8 {
                 parser.advance(&mut term, b"\x1b[H");
             }
             let (seen, _) = history.read(term.output_snapshot(), Some(seen), None);
             parser.advance(&mut term, b"\r\n");
             let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
-            assert_eq!(out, NewOutput::Lines(vec![want.into()]));
+            assert_eq!(
+                out,
+                NewOutput::Lines(vec![want.into()]),
+                "{initial:?} {widths:?}"
+            );
         }
     }
 
@@ -1822,6 +1911,8 @@ mod tests {
     #[test]
     fn redrawing_a_submitted_command_keeps_only_the_result() {
         for (before, after, typed, redraw) in [
+            (40, 40, "status\r\n$ pw", "\x1b[A\r\n\x1b[5Gd"),
+            (8, 16, "status\r\nabcdefghij", "\x1b[A"),
             (8, 10, "echo abctail\r", "\r\n"),
             (8, 8, "echo abctail", "\x1b[A\r\n"),
             (8, 8, "echo abctail", "\x1b[A\r\n\x1b[4C "),

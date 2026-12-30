@@ -291,6 +291,9 @@ pub enum UserEvent {
     AccessibilityActivated {
         window_seq: u64,
     },
+    AccessibilityDeactivated {
+        window_seq: u64,
+    },
     /// An assistive-technology action addressed to a specific OS window.
     /// AccessKit can invoke this callback off the winit dispatch path, so it is
     /// re-serialized through the event-loop proxy before touching UI state.
@@ -1054,6 +1057,11 @@ impl ApplicationHandler<UserEvent> for App {
                     if let Some(window) = &ws.window {
                         window.request_redraw();
                     }
+                }
+            }
+            UserEvent::AccessibilityDeactivated { window_seq } => {
+                if let Some(ws) = self.windows.get_mut(&window_seq) {
+                    ws.deactivate_accessibility();
                 }
             }
             UserEvent::AccessibilityAction {

@@ -204,6 +204,15 @@ struct MarkedLine {
     redrawn: bool,
 }
 
+#[derive(Clone, Debug)]
+struct Repaint {
+    point: Point<u64>,
+    cell: Cell,
+    next: Option<Cell>,
+    edit: bool,
+    redraw: bool,
+}
+
 /// Maximum number of recent rows tracked for output announcements.
 pub const OUTPUT_READ_ROWS: usize = 200;
 
@@ -341,7 +350,9 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         self.document_row(self.cursor.point.line.max(Line(0)))
     }
 
+    #[inline]
     pub(crate) fn mark_output(&mut self) {
+        self.finish_repaint();
         let row = self.cursor_row();
         if row > self.marked_line.end {
             self.finish_command(row);
@@ -359,6 +370,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         let first = row - wraps as u64;
         // Discard old command text before a scroll can move unrelated rows here.
         if self.tracks_output() {
+            self.finish_repaint();
             let following = self
                 .row_ends(self.cursor.point.line..)
                 .take_while(|(_, end)| end.wraps)
@@ -406,7 +418,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         }
     }
 
-    #[inline]
+    #[inline(always)]
     pub(crate) fn record_move(&mut self, from: Line) {
         if self.cursor.point.line > from {
             let row = self.document_row(from);
@@ -419,10 +431,15 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
 
     fn complete_through(&mut self, row: u64) {
         self.after_break = self.after_break.max(row + 1);
-        if let Some(output) = &mut self.output
-            && row >= output.redraw.start
-        {
-            output.redraw = 0..0;
+        if let Some(output) = &mut self.output {
+            if let Some(repaint) = &mut output.repaint
+                && row >= repaint.point.line
+            {
+                repaint.redraw = false;
+            }
+            if row >= output.redraw.start {
+                output.redraw = 0..0;
+            }
         }
     }
 
@@ -437,8 +454,8 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
 
     fn finish_command(&mut self, row: u64) {
         let command = &mut self.marked_line;
-        // A redraw can return to the first command row from just above it.
-        if !command.open || row + 1 < command.start {
+        // Returning to an unmoved prompt can precede the last echoed keystroke.
+        if !command.open || row < command.start && (!command.redrawn || row + 1 < command.start) {
             return;
         }
         command.open = false;
@@ -446,6 +463,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         command.redrawn |= row < last;
         command.end = last.min(row.max(command.start));
         if self.tracks_output() {
+            self.finish_repaint();
             if row < last {
                 self.forget_command(self.marked_line.start..last + 1);
             }
@@ -834,7 +852,9 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         // Clearing moves even the unfinished prompt into history, without a line break.
         let top = self.document_row(Line(0));
         let unfinished = self.after_break.max(top)..top + positions as u64;
-        if let Some(output) = &mut self.output {
+        if self.tracks_output() {
+            self.finish_repaint();
+            let output = self.output.as_mut().unwrap();
             for range in [std::mem::take(&mut output.redraw), unfinished] {
                 if range.is_empty() {
                     continue;
@@ -888,14 +908,46 @@ impl<T> Grid<T> {
 
     #[cold]
     pub(crate) fn record_write(&mut self, index: Line) {
+        self.finish_repaint();
         let row = self.document_row(index);
         let output = self.output.as_mut().unwrap();
         output.remember(row, &self.raw[index]);
         output.touch(row..row + 1);
     }
 
-    pub(crate) fn tracks_output(&self) -> bool {
+    // A base printed over its own combining marks is an edit only if the
+    // marks have not been restored by the time we use the row.
+    #[inline]
+    fn finish_repaint(&mut self) {
+        if let Some(output) = &self.output
+            && output.repaint.is_some()
+        {
+            self.record_replacement();
+        }
+    }
+
+    #[cold]
+    fn record_replacement(&mut self) {
+        let output = self.output.as_mut().unwrap();
+        let repaint = output.repaint.take().unwrap();
+        let Point { line: row, column } = repaint.point;
+        output.touch(row..row + 1);
+        if repaint.redraw {
+            output.redraw = row..row + 1;
+        }
+        if repaint.edit {
+            self.record_row_edit(row, column.0..column.0 + 1, 0);
+        }
+    }
+
+    /// Whether a reader is following edits to this grid.
+    pub fn tracks_output(&self) -> bool {
         self.output.is_some()
+    }
+
+    pub(crate) fn clear_output_observer(&mut self) {
+        self.output = None;
+        self.marked_line = MarkedLine::default();
     }
 
     // Marking echoes and painting the background of blank cells are not text edits.
@@ -1085,36 +1137,128 @@ impl<T> Grid<T> {
 }
 
 impl Grid<Cell> {
+    #[inline]
+    pub(crate) fn edit_marks(&mut self, point: Point, edit: impl FnOnce(&mut Cell)) {
+        if self.tracks_output() {
+            self.edit_observed_marks(point, edit);
+        } else {
+            edit(&mut self.row_mut_unobserved(point.line)[point.column]);
+        }
+    }
+
+    #[cold]
+    fn edit_observed_marks(&mut self, point: Point, edit: impl FnOnce(&mut Cell)) {
+        let here = Point::new(self.document_row(point.line), point.column);
+        let output = self.output.as_mut().unwrap();
+        let Some(repaint) = output.repaint.as_mut().filter(|r| r.point == here) else {
+            edit(&mut self[point]);
+            return;
+        };
+        self.revision.bump();
+        let cell = &mut self.raw[point.line][point.column];
+        edit(cell);
+        if repaint
+            .cell
+            .matches_output(cell.c, cell.zerowidth().unwrap_or_default(), cell.flags)
+        {
+            if let Some(next) = repaint.next.take() {
+                repaint.point.column += 1;
+                repaint.cell = next;
+                repaint.edit = false;
+            } else {
+                output.repaint = None;
+            }
+        }
+    }
+
     // Spaces over text act like an erase even if a new word replaces them
     // before the reader refreshes. Padding over blanks isn't a redraw.
     #[cold]
-    pub(crate) fn record_print(&mut self, text: impl Iterator<Item = char>, flags: Flags) {
+    pub(crate) fn record_print(&mut self, text: impl ExactSizeIterator<Item = char>, flags: Flags) {
         // Compare both halves before the first write clears the old spacer.
         if flags.contains(Flags::WIDE_CHAR_SPACER) {
             return;
         }
-        let output = self.output.as_ref().unwrap();
         let point = self.cursor.point;
         let row = self.cursor_row();
+        // A variation selector can repaint the same cluster at a different width.
+        let mut prior = self
+            .output
+            .as_mut()
+            .unwrap()
+            .repaint
+            .take_if(|repaint| repaint.point == Point::new(row, point.column));
+        self.finish_repaint();
+        let output = self.output.as_ref().unwrap();
+        let past = point.column.0 + text.len();
         let mut redraw = row < self.after_break && !output.redraw.contains(&row);
         let end = self[point.line].occ;
+        // At column zero, even an append can change how a continuation joins.
+        if point.column.0 != 0
+            && point.column.0 >= end
+            && !redraw
+            && prior.is_none()
+            && output.can_skip_append(row)
+        {
+            return;
+        }
         let mut changed = false;
         for (i, c) in (point.column.0..).zip(text) {
             if i >= end && changed {
                 break;
             }
-            let old = &self.raw[point.line][Column(i)];
-            if old.matches_output(c, &[], flags)
-                && (!flags.contains(Flags::WIDE_CHAR)
+            let pending = prior.take();
+            let old = pending
+                .as_ref()
+                .map_or(&self.raw[point.line][Column(i)], |r| &r.cell);
+            // Only the last scalar in an ASCII run can still receive marks.
+            let marks = if i + 1 == past {
+                old.zerowidth().unwrap_or_default()
+            } else {
+                &[]
+            };
+            let mut expected = flags;
+            if !marks.is_empty() && flags.contains(Flags::GRAPHEME) && i + 1 < self.columns {
+                expected.set(Flags::WIDE_CHAR, old.flags.contains(Flags::WIDE_CHAR));
+            }
+            let same = old.matches_output(c, marks, expected)
+                && (!expected.contains(Flags::WIDE_CHAR)
+                    || pending.is_some()
                     || self.raw[point.line][Column(i + 1)].matches_output(
                         ' ',
                         &[],
                         Flags::WIDE_CHAR_SPACER,
-                    ))
-            {
+                    ));
+            if same && marks.is_empty() {
                 continue;
             }
             let spacer = old.flags.contains(Flags::WIDE_CHAR_SPACER);
+            // A change at the start of a continuation must survive a join.
+            let continuation =
+                i == 0 && row > self.history_origin && self.row_end(point.line - 1i32).wraps;
+            let edit = (c == ' ' || continuation || spacer)
+                && !flags.contains(Flags::LEADING_WIDE_CHAR_SPACER);
+            if same {
+                // VS15 can narrow a wide base after its spacer displaced the next cell.
+                let next =
+                    if flags.contains(Flags::WIDE_CHAR) && !expected.contains(Flags::WIDE_CHAR) {
+                        let next = &self.raw[point.line][Column(i + 1)];
+                        (!next.matches_output(' ', &[], Flags::empty())).then(|| next.clone())
+                    } else {
+                        pending.as_ref().and_then(|prior| prior.next.clone())
+                    };
+                let repaint = Repaint {
+                    point: Point::new(row, Column(i)),
+                    cell: old.clone(),
+                    next,
+                    edit,
+                    redraw,
+                };
+                let output = self.output.as_mut().unwrap();
+                output.remember(row, &self.raw[point.line]);
+                output.repaint = Some(Box::new(repaint));
+                continue;
+            }
             if !changed {
                 self.record_write(point.line);
                 changed = true;
@@ -1123,12 +1267,7 @@ impl Grid<Cell> {
                 self.output.as_mut().unwrap().redraw = row..row + 1;
                 redraw = false;
             }
-            // A change at the start of a continuation must survive a join.
-            let continuation =
-                i == 0 && row > self.history_origin && self.row_end(point.line - 1i32).wraps;
-            if (c == ' ' || continuation || spacer)
-                && !flags.contains(Flags::LEADING_WIDE_CHAR_SPACER)
-            {
+            if edit {
                 let start = i.saturating_sub(usize::from(spacer));
                 self.record_edit(point.line, Column(start)..Column(i + 1), 0);
             }

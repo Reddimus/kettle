@@ -258,6 +258,8 @@ pub struct ObservedOutput<T = Cell> {
     pub archived: VecDeque<Range<u64>>,
     pub(super) redraw: Range<u64>,
     changes: Vec<Range<u64>>,
+    replacements: Vec<(u64, Vec<u64>)>,
+    pub(super) repaint: Option<Box<super::Repaint>>,
     reflowed: bool,
     blank: u64,
     pending: Option<OutputChange>,
@@ -353,6 +355,13 @@ impl<T> ObservedOutput<T> {
             .reduce(|a, b| a.start.min(b.start)..a.end.max(b.end))
     }
 
+    pub(super) fn can_skip_append(&self, row: u64) -> bool {
+        self.changes
+            .last()
+            .is_some_and(|range| range.contains(&row))
+            && !self.distant_row(row)
+    }
+
     pub(super) fn touch(&mut self, rows: Range<u64>) {
         // Two edits can straddle an unchanged status line. Keep the gap until a scroll
         // carries it past the reader, subject to the same bound as the saved rows.
@@ -388,8 +397,9 @@ impl<T> ObservedOutput<T> {
         }
         self.apply();
         self.discard_before(origin);
-        // Keep the old text for a cursor return. Only a resize needs the
-        // visible prefix of a new wrap observed above the reader.
+        // Only the part of a new wrap joined to the reader's row counts as
+        // read. Keep the earlier text until the final width is known.
+        self.replacements.clear();
         let line = Line((self.reader as i64 - grid.document_row(Line(0)) as i64) as i32);
         for (i, old) in self.above.iter_mut().rev().enumerate() {
             let at = line - (i + 1);
@@ -401,7 +411,8 @@ impl<T> ObservedOutput<T> {
                 && old.boundary.is_none()
                 && !self.changes.iter().any(|range| range.contains(&row))
             {
-                *old = grid.with_row(at, self.capture.unwrap());
+                let prior = mem::replace(old, grid.with_row(at, self.capture.unwrap()));
+                self.replacements.push((row, prior.hashes));
             }
         }
         self.reader
@@ -489,12 +500,13 @@ impl<T> ObservedOutput<T> {
             ends.find(|end| !end.wraps);
         }
         let mut saved = Vec::new();
+        let mut replacements = mem::take(&mut self.replacements)
+            .into_iter()
+            .rev()
+            .peekable();
         while !old.is_empty() {
-            let rows = if previous < starts[reader] {
-                &mut self.above
-            } else {
-                &mut self.rows
-            };
+            let above = previous < starts[reader];
+            let mut original = Vec::new();
             let mut column = None;
             let mut joined = 0usize;
             let mut edited = false;
@@ -514,6 +526,11 @@ impl<T> ObservedOutput<T> {
                         edited |= (part.joined < part.hashes.len() || !part.wrapped)
                             && (part.edited || edits.iter().any(|range| range.contains(&previous)));
                     }
+                    if let Some((_, prior)) = replacements.next_if(|(row, _)| *row == previous) {
+                        original.extend_from_slice(&saved[original.len()..]);
+                        original.extend(prior);
+                        original.resize(saved.len() + part.hashes.len(), self.blank);
+                    }
                     saved.extend(part.hashes);
                     connected = part.wrapped;
                 }
@@ -527,18 +544,36 @@ impl<T> ObservedOutput<T> {
                 }
             }
             let mut hashes = saved.drain(..);
+            let mut original = original.into_iter();
             loop {
                 let Some(end) = ends.next() else {
                     return;
                 };
                 let width = columns - usize::from(end.leading_spacer);
-                rows.push_back(PreviousRow {
+                let mut part = PreviousRow {
                     wrapped: end.wraps && hashes.len() >= width,
                     hashes: hashes.by_ref().take(width).collect(),
                     boundary: column.filter(|at| *at < width),
                     joined: joined.min(width),
                     edited,
-                });
+                };
+                if above {
+                    self.above.push_back(part);
+                } else if original.len() > 0 && end.wraps && joined >= width {
+                    self.reader += 1;
+                    for (dest, hash) in part.hashes.iter_mut().zip(&mut original) {
+                        *dest = hash;
+                    }
+                    while part.hashes.last() == Some(&self.blank) {
+                        part.hashes.pop();
+                    }
+                    self.above.push_back(PreviousRow {
+                        hashes: part.hashes,
+                        ..PreviousRow::default()
+                    });
+                } else {
+                    self.rows.push_back(part);
+                }
                 if !end.wraps {
                     break;
                 }
@@ -657,12 +692,15 @@ impl<T> Grid<T> {
         if rows.is_empty() || delta == Some(0) {
             return;
         }
-        let command = &self.marked_line;
-        if self.tracks_output() && rows.start <= command.end && command.start < rows.end {
-            if command.open {
-                self.mark_echo(command.start, command.end);
+        if self.tracks_output() {
+            self.finish_repaint();
+            let command = &self.marked_line;
+            if rows.start <= command.end && command.start < rows.end {
+                if command.open {
+                    self.mark_echo(command.start, command.end);
+                }
+                self.marked_line.redrawn = true;
             }
-            self.marked_line.redrawn = true;
         }
         // Margin scrolls move cells in order in moved_columns.
         let Some(delta) = delta else {
@@ -787,10 +825,11 @@ impl<T> Grid<T> {
         let Some(output) = &self.output else { return };
         let dest = self.document_row(line);
         let mut old = VecDeque::from([output.previous(dest).cloned().unwrap_or_default()]);
+        let mut changed = false;
         if let Some(line) = source {
             let at = self.document_row(line);
-            let visible =
-                at < output.reader && !output.changes.iter().any(|dirty| dirty.contains(&at));
+            changed = output.changes.iter().any(|dirty| dirty.contains(&at));
+            let visible = at < output.reader && !changed;
             old.push_back(match output.previous(at) {
                 Some(old) if !visible => old.clone(),
                 None if !visible && !output.distant_row(at) => PreviousRow::default(),
@@ -803,6 +842,9 @@ impl<T> Grid<T> {
         }
         let moved = PreviousRow::remap(&origin, 0, &mut old, output.blank);
         let output = self.output.as_mut().unwrap();
+        if changed {
+            output.touch(dest..dest + 1);
+        }
         if let Some(i) = output.distant_index(dest) {
             output.distant.remove(i);
         }
@@ -820,8 +862,10 @@ impl<T> Grid<T> {
         if !self.tracks_output() || cols.is_empty() {
             return;
         }
-        let row = self.document_row(line);
-        let cols = cols.start.0..cols.end.0;
+        self.record_row_edit(self.document_row(line), cols.start.0..cols.end.0, shift);
+    }
+
+    pub(super) fn record_row_edit(&mut self, row: u64, cols: Range<usize>, shift: i32) {
         if let Some(output) = &mut self.output
             && let Some(i) = output.distant_index(row)
         {
@@ -854,7 +898,9 @@ impl<T> Grid<T> {
         if keep == 0 && rows.start < self.after_break && self.after_break <= rows.end {
             self.after_break = rows.start;
         }
-        if let Some(output) = &mut self.output {
+        if self.tracks_output() {
+            self.finish_repaint();
+            let output = self.output.as_mut().unwrap();
             if keep == 0 && rows.contains(&output.redraw.start) {
                 output.redraw = 0..0;
             }
@@ -889,7 +935,10 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             return;
         }
         let mut output = self.output.take().unwrap();
-        output.apply();
+        // Leave consecutive resizes coalesced until we need individual rows.
+        if !output.distant.is_empty() || !output.changes.is_empty() {
+            output.apply();
+        }
         let top = self.document_row(Line(0));
         let bottom = top + self.screen_lines() as u64;
         // Keep all parts of a line crossing the lower edge when a resize joins them.
@@ -901,6 +950,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         {
             let line = Line((edge as i64 - top as i64) as i32);
             if self.row_end(line - 1).wraps {
+                output.apply();
                 output.save_distant(edge, self.with_row(line, output.capture.unwrap()));
             }
         }
@@ -1005,11 +1055,13 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             Some((start + offset).min(remap(i + 1).unwrap_or(u64::MAX)))
         };
         let command = &mut self.marked_line;
+        let wrapped = command.end > command.start;
         if start <= mapped {
             command.start = start;
         }
         if command.open && command.end == cursor {
             command.end = mapped;
+            command.redrawn |= wrapped && command.start == mapped;
         } else if let Some(next) = command_boundary(command.end + 1) {
             command.end = next.saturating_sub(1);
         } else if !command.open && reply <= mapped {

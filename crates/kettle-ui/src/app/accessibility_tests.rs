@@ -1912,6 +1912,40 @@ fn observed_output(chunks: &[(&str, bool)]) -> Vec<String> {
 }
 
 #[test]
+fn accessibility_deactivation_releases_both_screens_and_restarts_output() {
+    let (mut fixture, _captures) = foreign_key_fixture();
+    let ws = &mut fixture.ws;
+    for &id in &fixture.ids {
+        observe_foreign_output(ws, id);
+        ws.mux.panes[&id].term.term.lock().unwrap().swap_alt();
+        observe_foreign_output(ws, id);
+        let term = ws.mux.panes[&id].term.term.lock().unwrap();
+        assert!(term.grid().tracks_output() && term.primary_grid().tracks_output());
+    }
+    ws.deactivate_accessibility();
+    for pane in ws.mux.panes.values() {
+        let mut term = pane.term.term.lock().unwrap();
+        assert!(!term.grid().tracks_output() && !term.primary_grid().tracks_output());
+        term.swap_alt();
+    }
+    assert!(ws.accessibility_output.borrow().is_empty());
+    let id = fixture.ids[0];
+    let mut parser: alacritty_terminal::vte::ansi::Processor = Default::default();
+    for (text, active, want) in [
+        ("old\r\n", false, ""),
+        ("re", true, ""),
+        ("sult\r\n", true, "result"),
+    ] {
+        let mut term = ws.mux.panes[&id].term.term.lock().unwrap();
+        parser.advance(&mut *term, text.as_bytes());
+        assert_eq!(term.grid().tracks_output(), active);
+        drop(term);
+        observe_foreign_output(ws, id);
+        assert_eq!(ws.accessibility_output.borrow()[&id].text, want);
+    }
+}
+
+#[test]
 fn accessibility_pane_lifetime_prunes_churn_and_moves_without_an_adapter() {
     use super::OutputAnnouncement;
     use winit::keyboard::Key;

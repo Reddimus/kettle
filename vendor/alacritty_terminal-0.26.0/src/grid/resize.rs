@@ -75,6 +75,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         // Count rows from the viewport, the reader and both ends of a command.
         let mut below = [from_top, 0, 0, 0];
         let before = (reflow && columns != self.columns && self.output.is_some()).then(|| {
+            self.finish_repaint();
             // Reflow can leave part of the echo on a row past the cursor.
             if self.marked_line.open {
                 self.mark_echo(self.marked_line.start, self.marked_line.end);
