@@ -297,8 +297,17 @@ impl OutputHistory {
         // A redraw can replace the saved prefix, even with ordinary spaces.
         if let Some(dirty) = saved.changed() {
             let blank = cell_hash(&Cell::default());
-            // A new wrap over unchanged text still counts as already read.
             if dirty.start < row && seen.is_some() {
+                // Empty or unchanged rows crossing the reader are still status text.
+                let touched = (row - dirty.start.max(grid.history_origin())) as usize;
+                for (i, previous) in saved.above.iter_mut().rev().take(touched).enumerate() {
+                    if previous.crossed {
+                        previous.crossed = grid.with_row(line - (i + 1), |cells| {
+                            unread_from(previous, cells) < cells.output_length().0
+                        });
+                    }
+                }
+                // A new wrap over unchanged text still counts as already read.
                 let depth = saved.above.len();
                 let _ = grid.visit_rows_rev(line - depth..line, |at, cells| {
                     if !wraps(cells) {
@@ -1191,6 +1200,20 @@ mod tests {
         }
     }
 
+    fn check_scrolled_repaint(old: &str, repaint: &str, want: Vec<String>) {
+        let (mut term, mut parser, mut history) = output_reader(5, 4);
+        parser.advance(&mut term, b"aaaa\r\nbrav");
+        let (seen, _) = history.read(term.output_snapshot(), None, None);
+        parser.advance(&mut term, format!("\x1b[H{old}\x1b[2;5H").as_bytes());
+        let (seen, _) = history.read(term.output_snapshot(), Some(seen), None);
+        parser.advance(
+            &mut term,
+            format!("\x1b[H{repaint}\x1b[2;5H\x1b[T\r\n").as_bytes(),
+        );
+        let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+        assert_eq!(out, NewOutput::Lines(want), "{repaint:?}");
+    }
+
     #[test]
     fn scrolling_a_repainted_wrap_only_reads_real_changes() {
         for (old, repaint, want) in [
@@ -1202,44 +1225,104 @@ mod tests {
             ("XXXX b", "XXXX \x1b[2H\x1b[1;5H b", vec!["XXXX".into()]),
             ("XXXX b", "XXXXyb", vec!["XXXXy".into()]),
         ] {
-            let (mut term, mut parser, mut history) = output_reader(5, 4);
-            parser.advance(&mut term, b"aaaa\r\nbrav");
-            let (seen, _) = history.read(term.output_snapshot(), None, None);
-            parser.advance(&mut term, format!("\x1b[H{old}\x1b[2;5H").as_bytes());
-            let (seen, _) = history.read(term.output_snapshot(), Some(seen), None);
-            parser.advance(
-                &mut term,
-                format!("\x1b[H{repaint}\x1b[2;5H\x1b[T\r\n").as_bytes(),
-            );
-            let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
-            assert_eq!(out, NewOutput::Lines(want), "{repaint:?}");
+            check_scrolled_repaint(old, repaint, want);
         }
     }
 
     #[test]
+    fn widening_at_the_edge_can_restore_a_wrapped_spacer() {
+        let old = "\x1b[?2027hXXXX*\u{fe0f}";
+        check_scrolled_repaint(old, "XXXX*\u{fe0f}", vec![]);
+        check_scrolled_repaint(old, "XXXX*", vec!["XXXX*".into()]);
+    }
+
+    #[test]
+    fn narrowing_at_the_edge_can_restore_the_displaced_cell() {
+        let old = "\x1b[?2027hXXX⌚\u{fe0e}bc";
+        check_scrolled_repaint(old, "XXX⌚\u{fe0e}bc", vec![]);
+        check_scrolled_repaint(old, "XXX⌚\u{fe0e}b", vec!["XXX⌚\u{fe0e}b".into()]);
+    }
+
+    #[test]
     fn scrolling_back_across_the_reader_keeps_pending_text() {
-        for (old, write, scroll, want) in [
+        for (height, old, write, up, down, want) in [
             (
-                "XXXXX",
+                4,
+                "top\r\nXXXXX\r\n",
                 "XXXXX\r",
-                "\x1b[?69h\x1b[1;10s\x1b[2;3r\x1b[S\x1b[T\x1b[r\x1b[?69l",
+                "\x1b[?69h\x1b[1;10s\x1b[2;3r\x1b[S",
+                "\x1b[T\x1b[r\x1b[?69l",
                 "XXXXX",
             ),
             (
-                "alpha",
-                "hello\r\nworld\x1b[3;1H",
-                "\x1b[2;4r\x1b[2S\x1b[T\x1b[r",
+                4,
+                "top\r\nalpha\r\n",
+                "hello\r\nworld\x1b[3H",
+                "\x1b[2;4r\x1b[2S",
+                "\x1b[T\x1b[r",
+                "world",
+            ),
+            (
+                4,
+                "top\r\nalpha\r\nalpha\r",
+                "",
+                "\x1b[Lworld\r\x1b[2;4r\x1b[S",
+                "\x1b[T\x1b[r",
+                "world",
+            ),
+            (
+                204,
+                "\x1b[203H",
+                "world\r",
+                "\x1b[2;204r\x1b[201S",
+                "\x1b[201T\x1b[r",
                 "world",
             ),
         ] {
+            let row = height - 1;
+            for refresh in [None, Some(true), Some(false)] {
+                let (mut term, mut parser, mut history) = output_reader(40, height);
+                parser.advance(&mut term, old.as_bytes());
+                let (seen, _) = history.read(term.output_snapshot(), None, None);
+                parser.advance(&mut term, write.as_bytes());
+                let (mut seen, _) = history.read(term.output_snapshot(), Some(seen), None);
+                parser.advance(&mut term, up.as_bytes());
+                if let Some(focused) = refresh {
+                    parser.advance(&mut term, format!("\x1b[{row}H").as_bytes());
+                    let (next, out) =
+                        history.read(term.output_snapshot(), focused.then_some(seen), None);
+                    assert_eq!(out, NewOutput::Lines(vec![]));
+                    seen = next;
+                }
+                parser.advance(&mut term, format!("{down}\x1b[{row};6H\r\n").as_bytes());
+                let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+                let expected = if refresh == Some(false) {
+                    vec![]
+                } else {
+                    vec![want.into()]
+                };
+                assert_eq!(out, NewOutput::Lines(expected), "{up:?} {refresh:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn scrolling_other_columns_keeps_an_unfinished_edit() {
+        for (old, erase) in [("ok", "\x1b[2K"), ("ok\x1b[11Gstatus", "\x1b[6X")] {
             let (mut term, mut parser, mut history) = output_reader(40, 4);
-            parser.advance(&mut term, format!("top\r\n{old}\r\n").as_bytes());
+            parser.advance(&mut term, format!("{old}\r\n").as_bytes());
             let (seen, _) = history.read(term.output_snapshot(), None, None);
-            parser.advance(&mut term, write.as_bytes());
+            parser.advance(&mut term, format!("\x1b[H{erase}result\x1b[2H").as_bytes());
             let (seen, _) = history.read(term.output_snapshot(), Some(seen), None);
-            parser.advance(&mut term, format!("{scroll}\x1b[3;6H\r\n").as_bytes());
+            parser.advance(&mut term, b"\x1b[?69h\x1b[11;20s\x1b[T\x1b[?69l\x1b[H");
+            let (seen, _) = history.read(term.output_snapshot(), Some(seen), None);
+            parser.advance(&mut term, b"\x1b[7G ready\r\n\r\n");
             let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
-            assert_eq!(out, NewOutput::Lines(vec![want.into()]), "{scroll:?}");
+            assert_eq!(
+                out,
+                NewOutput::Lines(vec!["result ready".into()]),
+                "{old:?}"
+            );
         }
     }
 
@@ -1819,6 +1902,24 @@ mod tests {
     }
 
     #[test]
+    fn narrowing_keeps_the_wrap_between_separate_edits_quiet() {
+        for second in ["222222", "b22222"] {
+            let (mut term, mut parser, mut history) = output_reader(8, 5);
+            parser.advance(&mut term, format!("111111\r\n{second}\r\nbravo").as_bytes());
+            let (seen, _) = history.read(term.output_snapshot(), None, None);
+            parser.advance(&mut term, b"\x1b[HaaaaaaaabbbbbbbbX\x1b[3;6H");
+            let (seen, _) = history.read(term.output_snapshot(), Some(seen), None);
+            term.resize(TermSize::new(7, 5));
+            parser.advance(
+                &mut term,
+                b"\x1b[HZ\x1b[3;7H!\x1b[2;5r\x1b[T\x1b[r\x1b[3;7H\r\n",
+            );
+            let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+            assert_eq!(out, NewOutput::Lines(vec![]), "{second}");
+        }
+    }
+
+    #[test]
     fn extending_a_combining_sequence_keeps_the_joined_prefix_silent() {
         let (mut term, mut parser, mut history) = output_reader(8, 4);
         parser.advance(&mut term, "123456\r\ne\u{301}ravo".as_bytes());
@@ -2022,6 +2123,34 @@ mod tests {
             let end = term.grid().marked_line_end(input);
             let (_, output) = history.read(term.output_snapshot(), Some(seen), Some(end));
             assert_eq!(output, NewOutput::Lines(vec!["ready".into()]), "{typed:?}");
+        }
+    }
+
+    #[test]
+    fn widening_after_moving_up_keeps_the_reply_to_a_shortened_command() {
+        for (height, typed, before, end, after) in [
+            (4, "status\r\nabcdefghij", "\x1b[A", 1, "\x1b[A"),
+            (5, "0123456789\r\nabcdefghij", "\x1b[3A", 1, ""),
+            (
+                5,
+                "01234567890123456\r\nabcdefghijklmnopqr",
+                "\x1b[4A",
+                4,
+                "\x1b[B",
+            ),
+        ] {
+            let (mut term, mut parser, mut history) = output_reader(8, height);
+            parser.advance(&mut term, typed.as_bytes());
+            let (seen, _) = history.read(term.output_snapshot(), None, None);
+            let input = term.mark_cursor_line();
+            parser.advance(&mut term, before.as_bytes());
+            term.resize(TermSize::new(16, height));
+            assert_eq!(term.grid().marked_line_end(input), end, "{typed:?}");
+            parser.advance(&mut term, after.as_bytes());
+            parser.advance(&mut term, b"\r\nready\r\n");
+            let end = term.grid().marked_line_end(input);
+            let (_, out) = history.read(term.output_snapshot(), Some(seen), Some(end));
+            assert_eq!(out, NewOutput::Lines(vec!["ready".into()]), "{typed:?}");
         }
     }
 

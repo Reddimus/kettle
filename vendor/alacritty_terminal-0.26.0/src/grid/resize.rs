@@ -59,10 +59,10 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             if lines > self.lines {
                 self.append_lines(lines);
             }
-            // A scroll can now move observed text past the saved rows.
+            // Cover newly visible rows even if a pending reflow advances the reader.
             let bottom = self.document_row(Line(self.lines as i32));
             if let Some(output) = &mut self.output
-                && bottom > output.saved_above().end + OUTPUT_READ_ROWS as u64
+                && bottom > output.saved_rows().end
             {
                 output.bottom = bottom;
             }

@@ -1554,22 +1554,8 @@ impl<T> Term<T> {
             } else {
                 Column(self.columns())
             };
-            let row = &self.grid[Line(line)];
-            let affected_left = if columns.start > 0
-                && row[columns.start].flags.contains(Flags::WIDE_CHAR_SPACER)
-            {
-                columns.start - 1
-            } else {
-                columns.start
-            };
-            let affected_right = if columns.end < self.columns()
-                && row[columns.end - 1].flags.contains(Flags::WIDE_CHAR)
-            {
-                columns.end + 1
-            } else {
-                columns.end
-            };
-            left < affected_right && right > affected_left
+            let affected = self.whole_glyphs(Line(line), columns.clone());
+            left < affected.end && right > affected.start
         })
     }
 
@@ -1614,7 +1600,6 @@ impl<T> Term<T> {
             };
             // A boundary-straddling wide glyph is cleared as a unit, including
             // its outside half, as xterm's scrollInMargins does.
-            // Erase split wide glyphs at both boundaries before replacing this slice.
             let (mut left, mut right) = (columns.start, columns.end);
             let cleared = if let Some(source) = source {
                 let mut row = self.grid[origin + source][columns.clone()].to_vec();
@@ -1631,23 +1616,11 @@ impl<T> Term<T> {
                     cell.flags
                         .remove(Flags::WRAPLINE | Flags::LEADING_WIDE_CHAR_SPACER);
                 }
-                let (cleared, dest) = if self.grid.tracks_output()
-                    && self.grid[line][columns.clone()]
-                        .iter()
-                        .zip(row.iter())
-                        .all(|(old, new)| {
-                            old.matches_output(
-                                new.c,
-                                new.zerowidth().unwrap_or_default(),
-                                new.flags,
-                            )
-                        }) {
-                    (columns.clone(), self.grid.row_mut_unobserved(line))
-                } else {
-                    let (cleared, _) = self.clear_cells(line, columns.start, columns.end);
-                    (cleared, &mut self.grid[line])
-                };
+                let cleared = self.whole_glyphs(line, columns.clone());
+                let dest = self.grid.row_mut_unobserved(line);
+                dest[cleared.start..columns.start].fill(bg.into());
                 dest[columns.clone()].clone_from_slice(&row);
+                dest[columns.end..cleared.end].fill(bg.into());
                 cleared
             } else {
                 let (cleared, changed) = self.clear_cells(line, columns.start, columns.end);
@@ -2388,26 +2361,24 @@ impl<T> Term<T> {
         }
     }
 
-    fn clear_cells(
-        &mut self,
-        line: Line,
-        mut start: Column,
-        mut end: Column,
-    ) -> (Range<Column>, bool) {
+    fn whole_glyphs(&self, line: Line, mut columns: Range<Column>) -> Range<Column> {
+        let row = &self.grid[line];
+        if columns.start > 0 && row[columns.start].flags.contains(Flags::WIDE_CHAR_SPACER) {
+            columns.start -= 1;
+        }
+        if columns.end < self.columns() && row[columns.end - 1].flags.contains(Flags::WIDE_CHAR) {
+            columns.end += 1;
+        }
+        columns
+    }
+
+    fn clear_cells(&mut self, line: Line, start: Column, end: Column) -> (Range<Column>, bool) {
         if start >= end {
             return (start..start, false);
         }
 
-        let columns = self.columns();
         let bg = self.grid.cursor.template.bg;
-        let row = &self.grid[line];
-        if start > 0 && row[start].flags.contains(Flags::WIDE_CHAR_SPACER) {
-            start -= 1;
-        }
-        if end < columns && row[end - 1].flags.contains(Flags::WIDE_CHAR) {
-            end += 1;
-        }
-
+        let Range { start, end } = self.whole_glyphs(line, start..end);
         self.damage.damage_line(line.0 as usize, start.0, end.0 - 1);
         let (row, changed) = self.erase_or_shift_row(line, start..end);
         for cell in &mut row[start..end] {
@@ -3051,7 +3022,9 @@ impl<T: EventListener> Term<T> {
         self.grid.cursor.point = anchor.point;
         self.grid.cursor.input_needs_wrap = false;
         let insert = self.mode.contains(TermMode::INSERT);
-        if fits && insert {
+        if !fits {
+            self.grid.displace_repaint();
+        } else if insert {
             // The initial narrow write already inserted one cell. Reserve
             // only its new spacer, then repaint the cluster without insertion.
             self.grid.cursor.point.column += 1;

@@ -209,6 +209,7 @@ struct Repaint {
     point: Point<u64>,
     cell: Cell,
     next: Option<Cell>,
+    displaced: bool,
     edit: bool,
     redraw: bool,
 }
@@ -1174,11 +1175,20 @@ impl Grid<Cell> {
         {
             if let Some(next) = repaint.next.take() {
                 repaint.point.column += 1;
+                repaint.displaced = !next.flags.contains(Flags::WIDE_CHAR_SPACER);
                 repaint.cell = next;
                 repaint.edit = false;
             } else {
                 output.repaint = None;
             }
+        }
+    }
+
+    pub(crate) fn displace_repaint(&mut self) {
+        if let Some(output) = &mut self.output
+            && let Some(repaint) = &mut output.repaint
+        {
+            repaint.displaced = true;
         }
     }
 
@@ -1196,7 +1206,7 @@ impl Grid<Cell> {
         // Printing at the right edge again means the pending wrap was canceled.
         let mut prior = self.output.as_mut().unwrap().repaint.take_if(|repaint| {
             repaint.point == Point::new(row, point.column)
-                && !repaint.cell.flags.contains(Flags::WRAPLINE)
+                && (repaint.displaced || !repaint.cell.flags.contains(Flags::WRAPLINE))
         });
         self.finish_repaint();
         let output = self.output.as_ref().unwrap();
@@ -1256,7 +1266,8 @@ impl Grid<Cell> {
                 i == 0 && row > self.history_origin && self.row_end(point.line - 1i32).wraps;
             let edit = (c == ' ' || continuation || spacer)
                 && !flags.contains(Flags::LEADING_WIDE_CHAR_SPACER);
-            if same {
+            // A narrow base at the edge can widen and restore a wrapped spacer.
+            if same || wrapped && i + 1 == self.columns && old.c == ' ' && !spacer {
                 // VS15 can narrow a wide base after its spacer displaced the next cell.
                 let mut next =
                     if flags.contains(Flags::WIDE_CHAR) && !expected.contains(Flags::WIDE_CHAR) {
@@ -1279,6 +1290,7 @@ impl Grid<Cell> {
                     point: Point::new(row, column),
                     cell,
                     next,
+                    displaced: false,
                     edit,
                     redraw,
                 };
