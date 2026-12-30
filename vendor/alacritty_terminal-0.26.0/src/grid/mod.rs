@@ -406,6 +406,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         }
     }
 
+    #[inline]
     pub(crate) fn record_move(&mut self, from: Line) {
         if self.cursor.point.line > from {
             let row = self.document_row(from);
@@ -425,10 +426,13 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         }
     }
 
+    #[inline]
     pub(crate) fn record_break(&mut self) {
         let row = self.cursor_row();
         self.complete_through(row);
-        self.finish_command(row);
+        if self.marked_line.open {
+            self.finish_command(row);
+        }
     }
 
     fn finish_command(&mut self, row: u64) {
@@ -463,7 +467,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         let first = rows.start.max(self.document_row(Line(self.raw.ring_top())));
         for n in first..rows.end.min(top + self.lines as u64) {
             let line = Line((n as i64 - top as i64) as i32);
-            let cells = &mut self[line];
+            let cells = self.row_mut_unobserved(line);
             for cell in &mut cells[..] {
                 if !cell.is_empty() {
                     cell.flags_mut().insert(Flags::COMMAND_ECHO);
@@ -882,8 +886,23 @@ impl<T> Grid<T> {
         top.saturating_add_signed(i64::from(line.0))
     }
 
+    #[cold]
+    fn record_write(&mut self, index: Line) {
+        let row = self.document_row(index);
+        let output = self.output.as_mut().unwrap();
+        output.remember(row, &self.raw[index]);
+        output.touch(row..row + 1);
+    }
+
     pub(crate) fn tracks_output(&self) -> bool {
         self.output.is_some()
+    }
+
+    // Marking echoes and painting the background of blank cells are not text edits.
+    #[inline]
+    pub(crate) fn row_mut_unobserved(&mut self, line: Line) -> &mut Row<T> {
+        self.revision.bump();
+        &mut self.raw[line]
     }
 
     /// Reset a visible region within the grid.
@@ -1068,10 +1087,9 @@ impl<T> Grid<T> {
 impl Grid<Cell> {
     // Spaces over text act like an erase even if a new word replaces them
     // before the reader refreshes. Padding over blanks isn't a redraw.
-    pub(crate) fn record_print(&mut self, text: impl Iterator<Item = char>) {
-        let Some(output) = &self.output else {
-            return;
-        };
+    #[cold]
+    pub(crate) fn record_print(&mut self, text: impl Iterator<Item = char>, flags: Flags) {
+        let output = self.output.as_ref().unwrap();
         let point = self.cursor.point;
         let row = self.cursor_row();
         let mut redraw = row < self.after_break && !output.redraw.contains(&row);
@@ -1096,11 +1114,7 @@ impl Grid<Cell> {
             let continuation =
                 i == 0 && row > self.history_origin && self.row_end(point.line - 1i32).wraps;
             if (c == ' ' || continuation || spacer)
-                && !self
-                    .cursor
-                    .template
-                    .flags
-                    .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+                && !flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
             {
                 self.output
                     .as_mut()
@@ -1135,14 +1149,10 @@ impl<T> Index<Line> for Grid<T> {
 impl<T> IndexMut<Line> for Grid<T> {
     #[inline]
     fn index_mut(&mut self, index: Line) -> &mut Row<T> {
-        self.revision.bump();
         if self.tracks_output() {
-            let row = self.document_row(index);
-            let output = self.output.as_mut().unwrap();
-            output.remember(row, &self.raw[index]);
-            output.touch(row..row + 1);
+            self.record_write(index);
         }
-        &mut self.raw[index]
+        self.row_mut_unobserved(index)
     }
 }
 

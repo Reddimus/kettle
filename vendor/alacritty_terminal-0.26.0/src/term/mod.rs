@@ -1609,7 +1609,7 @@ impl<T> Term<T> {
             // its outside half, as xterm's scrollInMargins does.
             // Erase split wide glyphs at both boundaries before replacing this slice.
             let row = source.map(|source| self.grid[origin + source][columns.clone()].to_vec());
-            let cleared = self.clear_cells(line, columns.start, columns.end);
+            let (cleared, _) = self.clear_cells(line, columns.start, columns.end);
             let (mut left, mut right) = (columns.start, columns.end);
             if let Some(mut row) = row {
                 if row[0].flags.contains(Flags::WIDE_CHAR_SPACER) {
@@ -2201,21 +2201,23 @@ impl<T> Term<T> {
         if end < columns && self.grid[line][end - 1].flags.contains(Flags::WIDE_CHAR) {
             end += 1;
         }
-        if !respect {
-            self.erase_cells(line, start, end);
+        let erase = |term: &mut Self, start, end| {
+            let cleared = term.erase_cells(line, start, end);
             if drawn {
-                for cell in &mut self.grid[line][start..end] {
+                for cell in &mut term.grid.row_mut_unobserved(line)[cleared] {
                     cell.flags.insert(Flags::DRAWN);
                 }
             }
+        };
+        if !respect {
+            erase(self, start, end);
             return true;
         }
-        let bg = self.grid.cursor.template.bg;
         self.damage.damage_line(line.0 as usize, start.0, end.0 - 1);
         let mut erased = false;
         let mut run = start;
         for col in start.0..end.0 {
-            let row = &mut self.grid[line];
+            let row = &self.grid[line];
             let flags = row[Column(col)].flags;
             let protected = flags.contains(Flags::PROTECTED)
                 || (flags.contains(Flags::WIDE_CHAR)
@@ -2226,17 +2228,15 @@ impl<T> Term<T> {
                     && row[Column(col - 1)].flags.contains(Flags::PROTECTED));
             if protected {
                 if run < col {
-                    self.grid.record_edit(line, run..Column(col), 0);
+                    erase(self, run, Column(col));
+                    erased = true;
                 }
                 run = Column(col + 1);
-            } else {
-                row[Column(col)] = bg.into();
-                row[Column(col)].flags.set(Flags::DRAWN, drawn);
-                erased = true;
             }
         }
         if run < end {
-            self.record_cell_edit(line, run..end, 0);
+            erase(self, run, end);
+            erased = true;
         }
         erased
     }
@@ -2333,14 +2333,19 @@ impl<T> Term<T> {
         self.record_cell_edit(line, Column(start)..Column(columns), -(count as i32));
     }
 
-    fn clear_cells(&mut self, line: Line, mut start: Column, mut end: Column) -> Range<Column> {
+    fn clear_cells(
+        &mut self,
+        line: Line,
+        mut start: Column,
+        mut end: Column,
+    ) -> (Range<Column>, bool) {
         if start >= end {
-            return start..start;
+            return (start..start, false);
         }
 
         let columns = self.columns();
         let bg = self.grid.cursor.template.bg;
-        let row = &mut self.grid[line];
+        let row = &self.grid[line];
         if start > 0 && row[start].flags.contains(Flags::WIDE_CHAR_SPACER) {
             start -= 1;
         }
@@ -2349,17 +2354,33 @@ impl<T> Term<T> {
         }
 
         self.damage.damage_line(line.0 as usize, start.0, end.0 - 1);
+        let changed = !self.grid.tracks_output()
+            || row[start..end].iter().any(|cell| {
+                cell.c != ' '
+                    || !cell.zerowidth().unwrap_or_default().is_empty()
+                    || cell.flags.intersects(
+                        Flags::WRAPLINE | Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER,
+                    )
+            });
+        let row = if changed {
+            &mut self.grid[line]
+        } else {
+            self.grid.row_mut_unobserved(line)
+        };
         for cell in &mut row[start..end] {
             *cell = bg.into();
         }
-        start..end
+        (start..end, changed)
     }
 
     fn erase_cells(&mut self, line: Line, start: Column, end: Column) -> Range<Column> {
-        let cleared = self.clear_cells(line, start, end);
+        let (cleared, changed) = self.clear_cells(line, start, end);
+        if !changed {
+            return cleared;
+        }
         if cleared.start == 0 && cleared.end == self.columns() {
             self.grid.record_erase(line..line + 1, 0);
-        } else if !cleared.is_empty() {
+        } else {
             self.record_cell_edit(line, cleared.clone(), 0);
         }
         cleared
@@ -2367,12 +2388,14 @@ impl<T> Term<T> {
 
     /// Write `c` to the cell at the cursor position.
     #[inline(always)]
-    fn write_at_cursor(&mut self, c: char) {
+    fn write_at_cursor(&mut self, c: char, attributes: Flags) {
         let c = self.grid.cursor.charsets[self.active_charset].map(c);
-        self.grid.record_print(std::iter::once(c));
+        if self.grid.tracks_output() {
+            self.grid.record_print(std::iter::once(c), attributes);
+        }
         let fg = self.grid.cursor.template.fg;
         let bg = self.grid.cursor.template.bg;
-        let flags = self.grid.cursor.template.flags | Flags::DRAWN;
+        let flags = self.grid.cursor.template.flags | Flags::DRAWN | attributes;
         let extra = self.grid.cursor.template.extra.clone();
 
         let mut cursor_cell = self.grid.cursor_cell();
@@ -2630,7 +2653,7 @@ impl<T: EventListener> Term<T> {
             if self.mode.contains(TermMode::INSERT) {
                 self.insert_blank(1);
             }
-            self.write_at_cursor(' ');
+            self.write_at_cursor(' ', Flags::empty());
             self.grid.cursor.input_needs_wrap = true;
             return None;
         }
@@ -2640,19 +2663,12 @@ impl<T: EventListener> Term<T> {
             if self.mode.contains(TermMode::LINE_WRAP) {
                 // Insert placeholder before wide char if glyph does not fit in this row.
                 let margins = self.horizontal_region();
-                if margins.start == 0 && margins.end == self.columns() {
-                    self.grid
-                        .cursor
-                        .template
-                        .flags
-                        .insert(Flags::LEADING_WIDE_CHAR_SPACER);
-                }
-                self.write_at_cursor(' ');
-                self.grid
-                    .cursor
-                    .template
-                    .flags
-                    .remove(Flags::LEADING_WIDE_CHAR_SPACER);
+                let mut flags = Flags::empty();
+                flags.set(
+                    Flags::LEADING_WIDE_CHAR_SPACER,
+                    margins.start == 0 && margins.end == self.columns(),
+                );
+                self.write_at_cursor(' ', flags);
                 self.wrapline();
             } else {
                 // Prevent out of bounds crash when linewrapping is disabled.
@@ -2666,27 +2682,13 @@ impl<T: EventListener> Term<T> {
         }
         let columns = self.input_right_edge().0;
         let point = self.grid.cursor.point;
-        if width == 1 {
-            self.write_at_cursor(c);
-        } else {
-            // Write full width glyph to current cursor cell.
-            self.grid.cursor.template.flags.insert(Flags::WIDE_CHAR);
-            self.write_at_cursor(c);
-            self.grid.cursor.template.flags.remove(Flags::WIDE_CHAR);
-
-            // Write spacer to cell following the wide glyph.
+        let mut flags = Flags::empty();
+        flags.set(Flags::GRAPHEME, self.grapheme_clustering);
+        flags.set(Flags::WIDE_CHAR, width > 1);
+        self.write_at_cursor(c, flags);
+        if width > 1 {
             self.grid.cursor.point.column += 1;
-            self.grid
-                .cursor
-                .template
-                .flags
-                .insert(Flags::WIDE_CHAR_SPACER);
-            self.write_at_cursor(' ');
-            self.grid
-                .cursor
-                .template
-                .flags
-                .remove(Flags::WIDE_CHAR_SPACER);
+            self.write_at_cursor(' ', Flags::WIDE_CHAR_SPACER);
         }
 
         if self.grid.cursor.point.column + 1 < columns {
@@ -2708,10 +2710,11 @@ impl<T: EventListener> Term<T> {
         let point = self.input_char(text[0], width);
         self.grid.cursor.template = template;
         self.grapheme_anchor = point.map(|point| {
-            let cell = &mut self.grid[point];
-            cell.flags.insert(Flags::GRAPHEME);
-            for &c in &text[1..] {
-                cell.push_zerowidth(c);
+            if text.len() > 1 {
+                let cell = &mut self.grid[point];
+                for &c in &text[1..] {
+                    cell.push_zerowidth(c);
+                }
             }
             GraphemeAnchor {
                 point,
@@ -2737,15 +2740,12 @@ impl<T: EventListener> Term<T> {
         self.grapheme_state = grapheme::GraphemeState::after_ascii();
         self.grapheme_width = grapheme::GraphemeWidth::after_ascii(c);
         self.grapheme_base_seen = true;
-        self.grapheme_anchor = point.map(|point| {
-            self.grid[point].flags.insert(Flags::GRAPHEME);
-            GraphemeAnchor {
-                point,
-                after: self.grid.cursor.point,
-                pending_wrap: self.grid.cursor.input_needs_wrap,
-                width: 1,
-                has_cell: true,
-            }
+        self.grapheme_anchor = point.map(|point| GraphemeAnchor {
+            point,
+            after: self.grid.cursor.point,
+            pending_wrap: self.grid.cursor.input_needs_wrap,
+            width: 1,
+            has_cell: true,
         });
     }
 
@@ -2773,19 +2773,6 @@ impl<T: EventListener> Term<T> {
             return 0;
         }
         let taken = run.len().min(right - start.column.0);
-        let (fg, bg, flags, extra) = {
-            let template = &self.grid.cursor.template;
-            let mut flags = template.flags | Flags::DRAWN;
-            if self.grapheme_clustering {
-                flags |= Flags::GRAPHEME;
-            }
-            (
-                template.fg,
-                template.bg,
-                flags,
-                template.extra.as_ref().map(Arc::clone),
-            )
-        };
         let row = &self.grid[start.line];
         // Sample `row.occ` and the untouched tail sentinel before `IndexMut` raises `row.occ`.
         let tail_clean = start.column.0 >= row.occ
@@ -2804,8 +2791,23 @@ impl<T: EventListener> Term<T> {
         {
             return 0;
         }
-        self.grid
-            .record_print(run[..taken].iter().map(|&b| b as char));
+        if self.grid.tracks_output() {
+            self.grid
+                .record_print(run[..taken].iter().map(|&b| b as char), Flags::empty());
+        }
+        let (fg, bg, flags, extra) = {
+            let template = &self.grid.cursor.template;
+            let mut flags = template.flags | Flags::DRAWN;
+            if self.grapheme_clustering {
+                flags |= Flags::GRAPHEME;
+            }
+            (
+                template.fg,
+                template.bg,
+                flags,
+                template.extra.as_ref().map(Arc::clone),
+            )
+        };
         let cells = &mut self.grid[start.line][range];
         match extra {
             Some(extra) => {
