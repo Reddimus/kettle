@@ -27,21 +27,41 @@ impl OutputSnapshot<'_> {
         let grid = self.0;
         let mut output = grid.output.take().unwrap_or_default();
         output.apply();
+        let reader = grid.cursor_row();
+        let end = grid.document_row(Line(grid.screen_lines() as i32));
+        let edge = reader + OUTPUT_READ_ROWS as u64;
+        // A cursor jump can leave an unfinished edit on either side of the next window.
+        if reader != output.reader && output.capture.is_some() {
+            let saved = output.saved_rows();
+            let top = reader.saturating_sub(OUTPUT_READ_ROWS as u64);
+            let above = saved.start.max(grid.history_origin)..top.min(output.reader);
+            let below = edge.max(saved.start)..end.min(saved.end);
+            for row in above.chain(below) {
+                if output.distant.len() == OUTPUT_READ_ROWS {
+                    break;
+                }
+                let line = Line((row as i64 - grid.document_row(Line(0)) as i64) as i32);
+                grid.with_row(line, |cells| output.keep_edit(row, cells));
+            }
+        }
         output.blank = blank;
         output.capture = Some(capture);
+        // A reflow needs a full comparison even without new writes.
+        if output.reflowed {
+            output.changed = Some(0..u64::MAX);
+            output.reflowed = false;
+        }
         let result = read(grid, &mut output);
-        output.reader = grid.cursor_row();
-        let end = grid.document_row(Line(grid.screen_lines() as i32));
-        output.bottom = if end > output.reader + OUTPUT_READ_ROWS as u64 {
+        output.reader = reader;
+        output.bottom = if end > edge {
             end
-        } else if output.rows.len() > 1 {
+        } else if !output.rows.is_empty() {
             output.reader + output.rows.len() as u64
         } else {
             0
         };
         output.changed = None;
         output.archived.clear();
-        output.distant.clear();
         grid.output = Some(output);
         result
     }
@@ -226,6 +246,7 @@ pub struct ObservedOutput<T = Cell> {
     pub archived: VecDeque<Range<u64>>,
     pub(super) redraw: Range<u64>,
     pub changed: Option<Range<u64>>,
+    reflowed: bool,
     blank: u64,
     pending: Option<OutputChange>,
 }
@@ -283,6 +304,25 @@ impl<T> ObservedOutput<T> {
             return;
         }
         self.save_distant(row, self.capture.unwrap()(cells));
+    }
+
+    fn keep_edit(&mut self, row: u64, cells: &Row<T>)
+    where
+        T: GridCell,
+    {
+        if self.distant_index(row).is_some() {
+            return;
+        }
+        let blank = PreviousRow::default();
+        let old = self.previous(row).unwrap_or(&blank);
+        // An echoed command can fill the window without adding any output.
+        if self.capture.unwrap()(cells).hashes != old.hashes
+            && cells
+                .into_iter()
+                .any(|c| !c.is_empty() && !c.flags().contains(Flags::COMMAND_ECHO))
+        {
+            self.save_distant(row, old.clone());
+        }
     }
 
     fn save_distant(&mut self, row: u64, old: PreviousRow) {
@@ -484,7 +524,43 @@ impl<T> Grid<T> {
     }
 
     pub(super) fn forget_command(&mut self, rows: Range<u64>) {
+        if let Some(output) = &mut self.output
+            && rows.start < output.bottom
+            && output.bottom <= rows.end
+        {
+            output.bottom = if rows.start > output.reader {
+                rows.start
+            } else {
+                0
+            };
+        }
         self.output_rows_mut(rows).fill(OutputRow::default());
+    }
+
+    // A cursor return can finish an earlier edit. Scrolling a status
+    // line under the cursor only moves already visible text.
+    fn scroll_past_reader(&mut self, rows: Range<u64>, count: u64) {
+        let top = self.document_row(Line(0));
+        let Some(output) = &mut self.output else {
+            return;
+        };
+        if rows.start >= output.reader || output.reader >= rows.end {
+            return;
+        }
+        output.apply();
+        let start = rows.start.max(output.reader.saturating_sub(count));
+        let end = output.reader.min(rows.end.saturating_sub(count));
+        let changed = output.changed.clone().unwrap_or_default();
+        let first = output.reader.saturating_sub(output.above.len() as u64);
+        for at in start.max(first).max(top)..end {
+            if !changed.contains(&at) {
+                output.above[(at - first) as usize] =
+                    output.capture.unwrap()(&self.raw[Line((at - top) as i32)]);
+            }
+        }
+        output
+            .distant
+            .retain(|(at, _)| !(start..end).contains(at) || changed.contains(at));
     }
 
     pub(crate) fn record_scroll(&mut self, lines: &Range<Line>, delta: Option<i32>)
@@ -541,6 +617,9 @@ impl<T> Grid<T> {
                 .saturating_add_signed(i64::from(delta))
                 .clamp(rows.start, rows.end);
         }
+        if delta > 0 {
+            self.scroll_past_reader(rows.clone(), delta as u64);
+        }
         let mut incoming = 0..0;
         if let Some(output) = &mut self.output {
             if delta > 0 && rows.start < output.bottom && output.bottom < rows.end {
@@ -571,16 +650,7 @@ impl<T> Grid<T> {
                     (lower, upper)
                 };
                 for row in outgoing {
-                    if output.distant_index(row).is_some() {
-                        continue;
-                    }
-                    let old = output.previous(row).cloned().unwrap_or_default();
-                    let current = output.capture.unwrap()(
-                        &self.raw[lines.start + (row - rows.start) as usize],
-                    );
-                    if old.hashes != current.hashes {
-                        output.save_distant(row, old);
-                    }
+                    output.keep_edit(row, &self.raw[lines.start + (row - rows.start) as usize]);
                 }
             }
             if rows.contains(&output.redraw.start) && !output.redraw.is_empty() {
@@ -616,8 +686,8 @@ impl<T> Grid<T> {
         if !incoming.is_empty() {
             let output = self.output.as_mut().unwrap();
             output.apply();
-            let first = output.reader.saturating_sub(output.above.len() as u64);
-            for at in incoming.start.max(first)..incoming.end {
+            let saved = output.saved_rows();
+            for at in incoming.start.max(saved.start)..incoming.end.min(saved.end) {
                 let source = lines.start + (at - rows.start) as usize - delta;
                 let old = output
                     .distant_index(at)
@@ -639,13 +709,17 @@ impl<T> Grid<T> {
         let mut old = VecDeque::from([output.previous(dest).cloned().unwrap_or_default()]);
         if let Some(line) = source {
             let at = self.document_row(line);
-            old.push_back(output.previous(at).cloned().unwrap_or_else(|| {
-                if output.distant_row(at) {
-                    output.capture.unwrap()(&self.raw[line])
-                } else {
-                    PreviousRow::default()
-                }
-            }));
+            let crossed = at < output.reader
+                && dest >= output.reader
+                && output
+                    .changed
+                    .as_ref()
+                    .is_none_or(|dirty| !dirty.contains(&at));
+            old.push_back(match output.previous(at) {
+                Some(old) if !crossed => old.clone(),
+                None if !crossed && !output.distant_row(at) => PreviousRow::default(),
+                _ => output.capture.unwrap()(&self.raw[line]),
+            });
         }
         let mut origin = OutputRow::unchanged(0);
         for (col, slot) in cols.clone().zip(origin.edit(cols)) {
@@ -655,6 +729,9 @@ impl<T> Grid<T> {
         let output = self.output.as_mut().unwrap();
         if let Some(i) = output.distant_index(dest) {
             output.distant.remove(i);
+        }
+        if source.is_some() && !moved.hashes.is_empty() {
+            output.bottom = output.bottom.max(dest + 1);
         }
         if output.saved_rows().contains(&dest) {
             output.set_previous(dest, moved);
@@ -767,15 +844,8 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                 if output.distant.len() == OUTPUT_READ_ROWS {
                     break;
                 }
-                if output.distant_index(row).is_some() {
-                    continue;
-                }
                 let line = Line((row as i64 - top as i64) as i32);
-                let blank = PreviousRow::default();
-                let old = output.previous(row).unwrap_or(&blank);
-                if self.with_row(line, output.capture.unwrap()).hashes != old.hashes {
-                    output.save_distant(row, old.clone());
-                }
+                self.with_row(line, |cells| output.keep_edit(row, cells));
             }
         }
         let mut i = 0;
@@ -882,8 +952,10 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                 _ => 0..0,
             };
         }
-        // A moved row may have been cleared with ordinary spaces.
-        output.changed = Some(0..u64::MAX);
+        output.reflowed = true;
+        if output.changed.is_some() {
+            output.changed = Some(0..u64::MAX);
+        }
         let anchor = containing(mark)
             .and_then(|i| Some((i, remap(i)?)))
             .filter(|&(i, start)| {
@@ -905,7 +977,15 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             .filter(|_| previous_end < output.bottom)
             .and_then(remap);
         if output.bottom > 0 {
-            output.bottom = boundary(output.bottom).unwrap_or(output.bottom);
+            // Narrowing can consume blank lines at the bottom of the old screen.
+            if let Some(new) = boundary(output.bottom).or_else(|| {
+                after
+                    .last()
+                    .copied()
+                    .filter(|_| before.last() == Some(&output.bottom))
+            }) {
+                output.bottom = new;
+            }
         }
         if let Some((i, row)) = anchor {
             let top = self.history_origin + self.history_size() as u64;

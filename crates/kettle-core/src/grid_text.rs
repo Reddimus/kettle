@@ -195,22 +195,43 @@ impl OutputHistory {
         } else {
             (limit, NewOutput::Lines(Vec::new()))
         };
-        let previous = self.last.map(|(_, last, _)| last).filter(|last| {
+        // A reply moved into a redrawn command can start above the old reader.
+        let first = input
+            .map_or(saved.reader, |end| grid.first_output_row(end))
+            .min(saved.reader);
+        let previous = if seen.is_some() {
+            let spoken = saved.reader.min(row).saturating_sub(first) as usize;
             saved
-                .changed
-                .as_ref()
-                .is_none_or(|dirty| dirty.start >= *last)
-                && self.width == grid.columns()
-        });
+                .above
+                .truncate(saved.above.len().saturating_sub(spoken));
+            Some(first)
+        } else {
+            self.last
+                .filter(|(_, last, active)| !active && *last <= row)
+                .map(|(_, last, _)| last)
+                .filter(|last| {
+                    saved
+                        .changed
+                        .as_ref()
+                        .is_none_or(|dirty| dirty.start >= *last)
+                        && self.width == grid.columns()
+                })
+        };
         if previous != Some(row) {
             // A taller viewport can pull history into a scroll before the next read.
             let depth = (row - grid.history_origin()).min(OUTPUT_READ_ROWS) as usize;
-            let advance = previous
-                .and_then(|last| row.checked_sub(last))
-                .map_or(depth, |rows| depth.min(rows as usize));
+            let advance =
+                previous.map_or(depth, |last| depth.min(row.saturating_sub(last) as usize));
             saved
                 .above
                 .drain(..saved.above.len().saturating_sub(depth - advance));
+            let missing = depth - advance - saved.above.len();
+            if missing > 0 {
+                let _ = grid.visit_rows_rev(line - depth..line - depth + missing, |_, cells| {
+                    saved.above.push_front(previous_row(cells));
+                    ControlFlow::<()>::Continue(())
+                });
+            }
             let _ = grid.visit_rows(line - advance..line, |_, cells| {
                 saved.above.push_back(previous_row(cells));
                 ControlFlow::<()>::Continue(())
@@ -249,16 +270,47 @@ impl OutputHistory {
                 ControlFlow::<()>::Continue(())
             });
         }
-        for (at, old) in saved.distant.drain(..) {
-            if seen.is_some()
-                && let Some(i) = at.checked_sub(row)
-                && let Some(prior) = saved.rows.get_mut(i as usize)
+        // On a focused refresh, keep pending edits outside the new window.
+        saved.distant.retain_mut(|(at, old)| {
+            if seen.is_none()
+                || *at < grid.history_origin()
+                || *at >= row + (grid.screen_lines() - line.0 as usize) as u64
             {
-                *prior = old;
+                return false;
             }
-        }
+            if *at < row {
+                if *at >= first {
+                    return false;
+                }
+                let Some(i) = saved.above.len().checked_sub((row - *at) as usize) else {
+                    return true;
+                };
+                saved.above[i] = std::mem::take(old);
+                return false;
+            }
+            let i = (*at - row) as usize;
+            if i >= limit {
+                return true;
+            }
+            if saved.rows.len() <= i {
+                saved.rows.resize_with(i + 1, PreviousRow::default);
+            }
+            saved.rows[i] = std::mem::take(old);
+            false
+        });
         // A redraw can replace the saved prefix, even with ordinary spaces.
         if let Some(dirty) = &saved.changed {
+            // A new wrap above the cursor can later join the current line.
+            if dirty.start < row && seen.is_some() {
+                let depth = saved.above.len();
+                let _ = grid.visit_rows_rev(line - depth..line, |at, cells| {
+                    if !wraps(cells) {
+                        return ControlFlow::Break(());
+                    }
+                    saved.above[depth - (line - at).0 as usize] = previous_row(cells);
+                    ControlFlow::Continue(())
+                });
+            }
             let from = dirty.start.saturating_sub(row) as usize;
             let end = saved.rows.len().min(dirty.end.saturating_sub(row) as usize);
             if from < end {
@@ -1057,6 +1109,32 @@ mod tests {
     }
 
     #[test]
+    fn cursor_jumps_keep_unfinished_edits_outside_the_saved_rows() {
+        for (initial, edits) in [
+            ("", &["\x1b[201Hresult\r\x1b[H", "\x1b[201H"][..]),
+            ("old\x1b[202H", &["\x1b[H\x1b[2Kresult\x1b[202H", "\x1b[H"]),
+            ("", &["\x1b[201Hresult\r", "\x1b[H", "\x1b[201H"]),
+            (
+                "\x1b[203Hold\x1b[3H",
+                &["\x1b[203H\x1b[2Kresult\x1b[2;205r\x1b[S\x1b[r\x1b[2K\x1b[202H"],
+            ),
+        ] {
+            let (mut term, mut parser, mut history) = output_reader(40, 205);
+            parser.advance(&mut term, initial.as_bytes());
+            let (mut seen, _) = history.read(term.output_snapshot(), None, None);
+            for edit in edits {
+                parser.advance(&mut term, edit.as_bytes());
+                let (now, out) = history.read(term.output_snapshot(), Some(seen), None);
+                assert_eq!(out, NewOutput::Lines(vec![]));
+                seen = now;
+            }
+            parser.advance(&mut term, b"\n");
+            let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+            assert_eq!(out, NewOutput::Lines(vec!["result".into()]), "{edits:?}");
+        }
+    }
+
+    #[test]
     fn a_background_refresh_replaces_distant_edits() {
         let (mut term, mut parser, mut history) = output_reader(40, OUTPUT_READ_ROWS as usize + 2);
         parser.advance(&mut term, b"\x1b[999B");
@@ -1245,6 +1323,7 @@ mod tests {
     fn a_prompt_redrawn_above_a_line_break_stays_silent_on_clear() {
         for (initial, edit, want) in [
             ("\r\n", "\x1b[H$ ", vec![]),
+            ("", "one\tA\r\n\x1b[H\x1b[4G ", vec!["one     A".into()]),
             ("", "one\r\ntwo\r\n\x1b[H$  ", vec!["two".into()]),
             (
                 "",
@@ -1354,6 +1433,16 @@ mod tests {
         let twice = "12345678901234567890\r\n".repeat(66) + "\x1b[H";
         for (width, height, text, edit, widths, jump, finish, want) in [
             (
+                24,
+                205,
+                "123456789012345\r\n123456789012345\x1b[204Hbravo\x1b[4H",
+                "",
+                &[12][..],
+                "\x1b[205;6H",
+                " ready\r\n",
+                "ready",
+            ),
+            (
                 10,
                 205,
                 below.as_str(),
@@ -1421,6 +1510,13 @@ mod tests {
                 "\x1b[?69h\x1b[1;10s\x1b[199T\x1b[?69l\x1b[201;6H",
             ),
             (200, 200, 200, "\x1b[1;199r\x1b[S\x1b[r\x1b[200;6H"),
+            (200, 1, 200, "\x1b[199T\x1b[1;199r\x1b[S\x1b[r\x1b[200;6H"),
+            (
+                200,
+                2,
+                200,
+                "\x1b[?69h\x1b[1;10s\x1b[198T\x1b[?69l\x1b[1;199r\x1b[S\x1b[r\x1b[200;6H",
+            ),
             (200, 200, 205, "\x1b[T\x1b[201;6H"),
         ] {
             let (mut term, mut parser, mut history) = output_reader(40, height);
@@ -1627,6 +1723,25 @@ mod tests {
             let (_, output) = history.read(term.output_snapshot(), Some(seen), Some(end));
             assert_eq!(output, NewOutput::Lines(vec!["b".into(); count]));
         }
+    }
+
+    #[test]
+    fn scrolling_a_long_command_down_keeps_its_first_row_silent() {
+        let rows = OUTPUT_READ_ROWS as usize;
+        let (mut term, mut parser, mut history) = output_reader(8, rows + 4);
+        parser.advance(
+            &mut term,
+            format!("abcdefgh{}", "x".repeat(8 * rows + 1)).as_bytes(),
+        );
+        let (seen, _) = history.read(term.output_snapshot(), None, None);
+        let input = term.mark_cursor_line();
+        parser.advance(
+            &mut term,
+            format!("\r\n\x1b[T\x1b[2HY\x1b[{}H\x1b[2Kb\r\n", rows + 3).as_bytes(),
+        );
+        let end = term.grid().marked_line_end(input);
+        let (_, out) = history.read(term.output_snapshot(), Some(seen), Some(end));
+        assert_eq!(out, NewOutput::Lines(vec!["Y".into(), "b".into()]));
     }
 
     #[test]

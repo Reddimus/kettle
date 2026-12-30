@@ -353,24 +353,26 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         let wraps = self
             .row_ends(..self.cursor.point.line)
             .rev()
-            .take(OUTPUT_READ_ROWS)
+            .take(OUTPUT_READ_ROWS.max(self.cursor.point.line.0 as usize))
             .take_while(|(_, end)| end.wraps)
             .count();
+        let first = row - wraps as u64;
+        let start = first.max(row.saturating_sub(OUTPUT_READ_ROWS as u64));
         // Discard old command text before a scroll can move unrelated rows here.
         if self.tracks_output() {
             let following = self
                 .row_ends(self.cursor.point.line..)
-                .take(OUTPUT_READ_ROWS)
                 .take_while(|(_, end)| end.wraps)
                 .count();
             let last = row + following as u64;
-            self.forget_command(row - wraps as u64..last + 1);
-            // Enter can leave the cursor in the middle of a wrapped command.
-            self.mark_echo(row + 1, last);
+            self.forget_command(first..last + 1);
+            // A scroll can move either end of a long command into the reader's window.
+            self.mark_cells(first..start);
+            self.mark_cells(row + 1..last + 1);
         }
         self.marked_line = MarkedLine {
             submitted: row,
-            start: row - wraps as u64,
+            start,
             end: row,
             open: true,
             redrawn: false,
@@ -398,7 +400,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             // Finish marking a row before it falls outside the echo window.
             if self.tracks_output() && next > self.marked_line.start + OUTPUT_READ_ROWS as u64 {
                 let leaving = next - OUTPUT_READ_ROWS as u64 - 1;
-                self.mark_echo(leaving, leaving);
+                self.mark_cells(leaving..leaving + 1);
             }
             self.marked_line.end = next;
             self.forget_command(next..next + 1);
@@ -454,9 +456,13 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         // Echoes move with their cells. A later overwrite, even of the same
         // character, replaces the cell and makes the new output readable.
         let start = start.max(last.saturating_sub(OUTPUT_READ_ROWS as u64));
+        self.mark_cells(start..last + 1);
+    }
+
+    fn mark_cells(&mut self, rows: Range<u64>) {
         let top = self.document_row(Line(0));
-        let first = start.max(self.document_row(Line(self.raw.ring_top())));
-        for n in first..=last.min(top + self.lines as u64 - 1) {
+        let first = rows.start.max(self.document_row(Line(self.raw.ring_top())));
+        for n in first..rows.end.min(top + self.lines as u64) {
             let line = Line((n as i64 - top as i64) as i32);
             let cells = &mut self[line];
             for cell in &mut cells[..] {
@@ -1077,7 +1083,10 @@ impl Grid<Cell> {
             }
             let old = &self.raw[point.line][Column(i)];
             let spacer = old.flags.contains(Flags::WIDE_CHAR_SPACER);
-            if !spacer && old.c == c && old.zerowidth().unwrap_or_default().is_empty() {
+            if !spacer
+                && (old.c == c || old.c == '\t' && c == ' ')
+                && old.zerowidth().unwrap_or_default().is_empty()
+            {
                 continue;
             }
             if redraw {
