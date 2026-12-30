@@ -9,7 +9,7 @@ deferred, and what closes it.
   unmaintained notices RUSTSEC-2026-0370/0371/0372 for `zvariant`,
   `zvariant_derive` and `zbus_names`, which zbus 5 pulls in.
   `scripts/check-dbus-scope.py` guards their exact reverse graph, registry
-  sources and the [patched zbus 5](../vendor/README.md#zbus-5191) used by
+  sources and the [patched zbus 5](../vendor/README.md#zbus-5192) used by
   Kettle, `accesskit_unix` and `atspi`. The vendor-validation and fuzz graphs
   have no waiver. Moving Kettle alone would leave all three crates. Close
   when an `accesskit_unix` release builds on zbus 6: move it and Kettle's zbus
@@ -70,17 +70,12 @@ deferred, and what closes it.
   Close with native macOS timeout, cancellation and concurrent-command
   isolation tests, including a fixture that double-forks and calls `setsid()`
   at once.
-- **D-Bus messages sized before they are read, on the accessibility
-  connections.** `zbus` resizes its receive buffer to a message's declared
-  length (up to 128 MiB) before reading the body, and any peer on a bus can
-  address a message to a connection's unique name. The connections Kettle opens
-  itself read through `crates/kettle-ui/src/dbus_bound.rs`, which drops a
-  message longer than 64 KiB after reading its header. The session-bus and
-  accessibility-bus connections that `accesskit_unix` opens for the
-  screen-reader tree use zbus's own transport, so Kettle cannot bound them
-  without vendoring `accesskit_unix` or zbus. Close when zbus reads against a
-  configurable limit and `accesskit_unix` uses it, or when `accesskit_unix`
-  accepts a caller's connection.
+- **D-Bus message limit on accessibility connections.** The session and
+  accessibility buses that `accesskit_unix` opens use zbus's default message
+  limit of 128 MiB. zbus grows its buffer as data arrives. Kettle's own
+  connections discard messages over 64 KiB through
+  `crates/kettle-ui/src/dbus_bound.rs`. Close when `accesskit_unix` can use
+  a lower limit or accept a caller's connection.
 - **Paths and commands in log lines.** Many log calls outside tests print a
   path with `.display()`, and the trusted-directory and private-file errors
   from `kettle-state` name the directory they refused; a path under the home
