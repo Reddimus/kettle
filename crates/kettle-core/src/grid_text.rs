@@ -333,6 +333,7 @@ impl OutputHistory {
             let from = dirty.start.saturating_sub(row) as usize;
             let end = saved.rows.len().min(dirty.end.saturating_sub(row) as usize);
             if from < end {
+                let repaint = saved.repaint_columns();
                 let _ = grid.visit_rows(line + from..line + end, |at, cells| {
                     let previous = &mut saved.rows[(at - line).0 as usize];
                     // After reflow the cursor may land just past a joined prefix.
@@ -345,7 +346,7 @@ impl OutputHistory {
                     {
                         if *old == PreviousRow::UNTRACKED {
                             *old = cell_hash(cell);
-                        } else if *old != cell_hash(cell) {
+                        } else if (at != line || !repaint.contains(&i)) && *old != cell_hash(cell) {
                             *old = blank;
                             previous.edited = true;
                             if !is_spacer(cell.flags) && comparable_cell(cell) == (' ', &[]) {
@@ -1126,6 +1127,13 @@ mod tests {
     #[test]
     fn matching_margin_scrolls_move_the_read_prefix_with_the_text() {
         for (initial, write, scroll, finish, want) in [
+            (
+                "\x1b[2;11Hfoo bar baz\x1b[2;15H",
+                "\x1b[3XNEW",
+                "T",
+                "\x1b[2;18H\r\n",
+                "NEW baz",
+            ),
             ("alpha\r\nbravo\x1b[H", "bravo", "T", "\x1b[3H", "bravo"),
             (
                 "bravo\r\nalpha\x1b[H",
@@ -1154,6 +1162,26 @@ mod tests {
                 NewOutput::Lines(want.lines().map(str::to_owned).collect()),
                 "{text:?}"
             );
+        }
+    }
+
+    #[test]
+    fn a_refresh_between_a_repaint_and_its_accent_keeps_the_original_prefix() {
+        for (write, finish, want) in [
+            ("\rCafe", "\u{301} ready", "ready"),
+            (" ready\rCafe", "\u{301}", "ready"),
+            ("\rCafe", "\u{300} ready", "Cafe\u{300} ready"),
+            ("\rCafe", " ready", "Cafe ready"),
+            ("\rCafe\r", "Cafe\u{301} ready", "Cafe\u{301} ready"),
+        ] {
+            let (mut term, mut parser, mut history) = output_reader(40, 4);
+            parser.advance(&mut term, "Cafe\u{301}".as_bytes());
+            let (seen, _) = history.read(term.output_snapshot(), None, None);
+            parser.advance(&mut term, write.as_bytes());
+            let (seen, _) = history.read(term.output_snapshot(), Some(seen), None);
+            parser.advance(&mut term, format!("{finish}\r\n").as_bytes());
+            let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+            assert_eq!(out, NewOutput::Lines(vec![want.into()]));
         }
     }
 
@@ -1428,6 +1456,11 @@ mod tests {
     fn cursor_jumps_keep_unfinished_edits_outside_the_saved_rows() {
         for (initial, edits) in [
             ("", &["\x1b[201Hresult\r\x1b[H", "\x1b[201H"][..]),
+            ("", &["\x1b[205H\r\nresult\r\x1b[5H", "\x1b[205H"]),
+            (
+                "\x1b[5H",
+                &["\x1b[205H\r\nresult\r\x1b[4H", "\x1b[5H", "\x1b[205H"],
+            ),
             ("old\x1b[202H", &["\x1b[H\x1b[2Kresult\x1b[202H", "\x1b[H"]),
             ("", &["\x1b[201Hresult\r", "\x1b[H", "\x1b[201H"]),
             (
@@ -1743,6 +1776,20 @@ mod tests {
     #[test]
     fn clearing_after_a_margin_scroll_keeps_completed_output() {
         for (text, scroll, want) in [
+            ("done\r\n", "\x1b[T\x1b[2Hd", vec!["done".into()]),
+            ("coat\r\n", "\x1b[T\x1b[2HcXat", vec!["cat".into()]),
+            ("été\r\n", "\x1b[T\x1b[2Hé", vec!["été".into()]),
+            (
+                "e\u{301}x\r\n",
+                "\x1b[T\x1b[2He\u{301}",
+                vec!["e\u{301}x".into()],
+            ),
+            ("ex\r\n", "\x1b[T\x1b[2He\u{301}", vec!["x".into()]),
+            (
+                "\x1b[?2027h⌚\u{fe0e}now\r\n",
+                "\x1b[T\x1b[2H⌚\u{fe0e}n",
+                vec!["⌚\u{fe0e}now".into()],
+            ),
             ("done now\r\n", "\x1b[T", vec!["done now".into()]),
             ("done\r\n$ ", "\x1b[T", vec!["done".into()]),
             ("done\r\n\x1b[15G$ ", "\x1b[T", vec!["done".into()]),
@@ -1889,16 +1936,22 @@ mod tests {
     }
 
     #[test]
-    fn scrolling_after_narrowing_does_not_repeat_a_rewrapped_status_line() {
-        let (mut term, mut parser, mut history) = output_reader(8, 4);
-        parser.advance(&mut term, b"123456\r\nbravo");
-        let (seen, _) = history.read(term.output_snapshot(), None, None);
-        parser.advance(&mut term, b"\x1b[HabcdefghX\x1b[2;6H");
-        let (seen, _) = history.read(term.output_snapshot(), Some(seen), None);
-        term.resize(TermSize::new(7, 4));
-        parser.advance(&mut term, b"\x1b[T\r\n");
-        let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
-        assert_eq!(out, NewOutput::Lines(vec![]));
+    fn narrowing_does_not_repeat_a_rewrapped_status_line() {
+        for (status, finish) in [
+            ("abcdefghX", "\x1b[T\r\n"),
+            ("12:34 OKX", "\x1b[T\r\n"),
+            ("12:34 OKb", "\r\n"),
+        ] {
+            let (mut term, mut parser, mut history) = output_reader(8, 4);
+            parser.advance(&mut term, b"123456\r\nbravo");
+            let (seen, _) = history.read(term.output_snapshot(), None, None);
+            parser.advance(&mut term, format!("\x1b[H{status}\x1b[2;6H").as_bytes());
+            let (seen, _) = history.read(term.output_snapshot(), Some(seen), None);
+            term.resize(TermSize::new(7, 4));
+            parser.advance(&mut term, finish.as_bytes());
+            let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+            assert_eq!(out, NewOutput::Lines(vec![]), "{status}");
+        }
     }
 
     #[test]

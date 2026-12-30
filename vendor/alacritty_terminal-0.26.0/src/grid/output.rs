@@ -31,12 +31,14 @@ impl OutputSnapshot<'_> {
         let end = grid.document_row(Line(grid.screen_lines() as i32));
         let edge = reader + OUTPUT_READ_ROWS as u64;
         // A cursor jump can leave an unfinished edit on either side of the next window.
-        if reader != output.reader && output.capture.is_some() {
+        if output.capture.is_some() && (reader != output.reader || end > edge) {
             let saved = output.saved_rows();
             let top = reader.saturating_sub(OUTPUT_READ_ROWS as u64);
             let above = saved.start.max(grid.history_origin)..top.min(output.reader);
             let below = edge.max(saved.start)..end.min(saved.end);
-            for row in above.chain(below) {
+            // A full scroll can expose new rows even if the cursor returns to the reader.
+            let added = edge.max(saved.end).max(output.bottom)..end;
+            for row in above.chain(below).chain(added) {
                 if output.distant.len() == OUTPUT_READ_ROWS {
                     break;
                 }
@@ -363,6 +365,15 @@ impl<T> ObservedOutput<T> {
         self.distant.push_back((row, old));
     }
 
+    /// The unfinished grapheme and any cell it has temporarily displaced.
+    pub fn repaint_columns(&self) -> Range<usize> {
+        let Some(repaint) = &self.repaint else {
+            return 0..0;
+        };
+        let start = repaint.point.column.0;
+        start..start + 1 + usize::from(repaint.next.is_some())
+    }
+
     /// The span that needs comparing on the next read.
     pub fn changed(&self) -> Option<Range<u64>> {
         self.changes
@@ -434,7 +445,7 @@ impl<T> ObservedOutput<T> {
                 && grid.row_end(at - 1i32).wraps;
             if !old.wrapped
                 && !old.crossed
-                && (old.boundary.is_none() || continuation)
+                && (old.boundary.is_none() || !old.hashes.is_empty() || continuation)
                 && !self.changes.iter().any(|range| range.contains(&row))
             {
                 let prior = mem::replace(old, grid.with_row(at, self.capture.unwrap()));
@@ -833,7 +844,9 @@ impl<T> Grid<T> {
             }
         }
     }
+}
 
+impl Grid<Cell> {
     // A margin scroll can transfer just part of a distant row across the saved window.
     // Rows move in order so the source still contains its original cells.
     pub(crate) fn moved_columns(&mut self, line: Line, source: Option<Line>, cols: Range<usize>) {
@@ -859,6 +872,15 @@ impl<T> Grid<T> {
                 None if !visible && !output.distant_row(at) => PreviousRow::default(),
                 _ => output.capture.unwrap()(&self.raw[line]),
             });
+            // Moving blanks must not move an edit boundary outside the margins.
+            if cols.clone().all(|col| {
+                self.raw[line][Column(col)].matches_output(' ', &[], Flags::empty())
+                    && old
+                        .iter()
+                        .all(|row| row.hashes.get(col).is_none_or(|hash| *hash == output.blank))
+            }) {
+                return;
+            }
         }
         let mut origin = OutputRow::unchanged(0);
         for (col, slot) in cols.clone().zip(origin.edit(cols.clone())) {
@@ -891,7 +913,9 @@ impl<T> Grid<T> {
             output.save_distant(dest, moved);
         }
     }
+}
 
+impl<T> Grid<T> {
     pub(crate) fn record_edit(&mut self, line: Line, cols: Range<Column>, shift: i32) {
         if !self.tracks_output() || cols.is_empty() {
             return;

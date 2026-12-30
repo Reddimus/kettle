@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use serde::{Deserialize, Serialize};
 
 use crate::index::{Column, Line, Point};
-use crate::term::cell::{Cell, Flags, ResetDiscriminant};
+use crate::term::cell::{Cell, Flags, MAX_ZEROWIDTH_PER_CELL, ResetDiscriminant};
 use crate::vte::ansi::{CharsetIndex, StandardCharset};
 
 pub mod cold;
@@ -352,9 +352,31 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
     }
 
     #[inline]
+    pub(crate) fn combining_column(&self) -> Column {
+        let mut column = self.cursor.point.column;
+        if !self.cursor.input_needs_wrap {
+            column.0 = column.saturating_sub(1);
+        }
+        if self[self.cursor.point.line][column]
+            .flags()
+            .contains(Flags::WIDE_CHAR_SPACER)
+        {
+            column.0 = column.saturating_sub(1);
+        }
+        column
+    }
+
+    #[inline]
     pub(crate) fn mark_output(&mut self) {
-        self.finish_repaint();
         let row = self.cursor_row();
+        if let Some(output) = &self.output
+            && let Some(repaint) = &output.repaint
+            && (repaint.point.line != row
+                || repaint.point.column != self.combining_column()
+                || repaint.cell.zerowidth().is_none_or(<[char]>::is_empty))
+        {
+            self.record_replacement();
+        }
         if row > self.marked_line.end {
             self.finish_command(row);
         }
@@ -1153,7 +1175,9 @@ impl Grid<Cell> {
         let here = Point::new(self.document_row(point.line), point.column);
         let output = self.output.as_mut().unwrap();
         let Some(repaint) = output.repaint.as_mut().filter(|r| r.point == here) else {
-            edit(&mut self[point]);
+            let cell = &mut self[point];
+            cell.flags.remove(Flags::COMPLETED_OUTPUT);
+            edit(cell);
             let output = self.output.as_mut().unwrap();
             if here.line < self.after_break && !output.redraw.contains(&here.line) {
                 output.redraw = here.line..here.line + 1;
@@ -1173,6 +1197,7 @@ impl Grid<Cell> {
             .cell
             .matches_output(cell.c, cell.zerowidth().unwrap_or_default(), cell.flags)
         {
+            cell.flags |= repaint.cell.flags & Flags::COMPLETED_OUTPUT;
             if let Some(next) = repaint.next.take() {
                 repaint.point.column += 1;
                 repaint.displaced = !next.flags.contains(Flags::WIDE_CHAR_SPACER);
@@ -1181,6 +1206,13 @@ impl Grid<Cell> {
             } else {
                 output.repaint = None;
             }
+        } else if let Some(marks) = repaint.cell.zerowidth()
+            && !marks.is_empty()
+            // A presentation selector can still replace the tail at the cap.
+            && marks.len() < MAX_ZEROWIDTH_PER_CELL
+            && !marks.starts_with(cell.zerowidth().unwrap_or_default())
+        {
+            self.record_replacement();
         }
     }
 
@@ -1192,13 +1224,29 @@ impl Grid<Cell> {
         }
     }
 
+    #[cold]
+    pub(crate) fn can_batch_ascii(&self, count: usize) -> bool {
+        // A width change can temporarily displace a completed cell.
+        let point = self.cursor.point;
+        let row = &self.raw[point.line];
+        self.output.as_ref().unwrap().repaint.is_none()
+            && (point.column.0 >= row.occ
+                || !row[point.column..point.column + count]
+                    .iter()
+                    .any(|cell| cell.flags.contains(Flags::COMPLETED_OUTPUT)))
+    }
+
     // Spaces over text act like an erase even if a new word replaces them
     // before the reader refreshes. Padding over blanks isn't a redraw.
     #[cold]
-    pub(crate) fn record_print(&mut self, text: impl ExactSizeIterator<Item = char>, flags: Flags) {
+    pub(crate) fn record_print(
+        &mut self,
+        text: impl ExactSizeIterator<Item = char>,
+        flags: Flags,
+    ) -> Flags {
         // Compare both halves before the first write clears the old spacer.
         if flags.contains(Flags::WIDE_CHAR_SPACER) {
-            return;
+            return flags;
         }
         let point = self.cursor.point;
         let row = self.cursor_row();
@@ -1220,8 +1268,9 @@ impl Grid<Cell> {
             && prior.is_none()
             && output.can_skip_append(row)
         {
-            return;
+            return flags;
         }
+        let mut completed = Flags::empty();
         let mut changed = false;
         for (i, c) in (point.column.0..).zip(text) {
             if i >= end && changed {
@@ -1258,6 +1307,7 @@ impl Grid<Cell> {
                     )
                 });
             if same && marks.is_empty() && !wrapped {
+                completed |= old.flags & Flags::COMPLETED_OUTPUT;
                 continue;
             }
             let spacer = old.flags.contains(Flags::WIDE_CHAR_SPACER);
@@ -1312,6 +1362,7 @@ impl Grid<Cell> {
                 self.record_edit(point.line, Column(start)..Column(i + 1), 0);
             }
         }
+        flags | completed
     }
 }
 

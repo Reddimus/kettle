@@ -2402,10 +2402,10 @@ impl<T> Term<T> {
 
     /// Write `c` to the cell at the cursor position.
     #[inline(always)]
-    fn write_at_cursor(&mut self, c: char, attributes: Flags) {
+    fn write_at_cursor(&mut self, c: char, mut attributes: Flags) {
         let c = self.grid.cursor.charsets[self.active_charset].map(c);
         if self.grid.tracks_output() {
-            self.grid.record_print(std::iter::once(c), attributes);
+            attributes = self.grid.record_print(std::iter::once(c), attributes);
         }
         let fg = self.grid.cursor.template.fg;
         let bg = self.grid.cursor.template.bg;
@@ -2643,21 +2643,8 @@ impl<T: EventListener> Term<T> {
     fn input_char(&mut self, c: char, width: usize) -> Option<Point> {
         // Handle zero-width characters.
         if width == 0 {
-            // Get previous column.
-            let mut column = self.grid.cursor.point.column;
-            if !self.grid.cursor.input_needs_wrap {
-                column.0 = column.saturating_sub(1);
-            }
-
-            // Put zerowidth characters over first fullwidth character cell.
             let line = self.grid.cursor.point.line;
-            if self.grid[line][column]
-                .flags
-                .contains(Flags::WIDE_CHAR_SPACER)
-            {
-                column.0 = column.saturating_sub(1);
-            }
-
+            let column = self.grid.combining_column();
             if !self.grid.tracks_output()
                 || self.grid[line][column]
                     .zerowidth()
@@ -2823,6 +2810,9 @@ impl<T: EventListener> Term<T> {
             return 0;
         }
         if self.grid.tracks_output() {
+            if !self.grid.can_batch_ascii(taken) {
+                return 0;
+            }
             self.grid
                 .record_print(run[..taken].iter().map(|&b| b as char), Flags::empty());
         }
