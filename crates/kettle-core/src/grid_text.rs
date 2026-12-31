@@ -2353,27 +2353,137 @@ mod tests {
 
     #[test]
     fn consecutive_resizes_bound_the_saved_fragments_of_a_replacement() {
-        for (width, height, prefix, suffix) in [
-            (400, 21, "a".repeat(8000), "b".to_owned()),
-            (800, 3, "a界b".repeat(400), "z".repeat(799)),
+        let long = format!("\x1b[H{}b", "a".repeat(8000));
+        let completed = format!("{long}\x1bD\x1b[A");
+        let short = format!("\x1b[H{}b\x1b[B\x1b[A", "a".repeat(404));
+        let suffix = "z".repeat(799);
+        let wide = format!("\x1b[H{}{suffix}", "a界b".repeat(400));
+        let wide_start = format!("\x1b[3H{suffix}");
+        for (width, height, initial, replacement, batches, expected) in [
+            (400, 21, "\x1b[21Hb", &long, &[&[402, 2][..]][..], "!"),
+            (800, 3, &wide_start, &wide, &[&[802, 2]], "!"),
+            (404, 3, "\x1b[2Hb", &short, &[&[406, 2, 404]], "!"),
+            (404, 3, "\x1b[2Hb", &short, &[&[406], &[2, 404]], "!"),
+            (404, 3, "\x1b[2Hc", &short, &[&[406], &[2, 404]], "b!"),
+            (400, 21, "\x1b[21Hb", &long, &[&[402, 2, 400]], "!"),
+            (400, 21, "\x1b[21Hb", &long, &[&[402, 2, 3]], "!"),
+            (400, 21, "\x1b[21Hb", &completed, &[&[402, 2, 400]], "!"),
+            (400, 21, "\x1b[21Hb", &completed, &[&[402, 2, 3]], "!"),
         ] {
             let (mut term, mut parser, mut history) = output_reader(width, height);
-            parser.advance(&mut term, format!("\x1b[{height}H{suffix}").as_bytes());
+            parser.advance(&mut term, initial.as_bytes());
             let (seen, _) = history.read(term.output_snapshot(), None, None);
-            parser.advance(&mut term, format!("\x1b[H{prefix}{suffix}").as_bytes());
-            let (seen, _) = history.read(term.output_snapshot(), Some(seen), None);
-            term.resize(TermSize::new(width + 2, height));
-            term.resize(TermSize::new(2, height));
-            let (seen, output) = history.read(term.output_snapshot(), Some(seen), None);
-            assert_eq!(output, NewOutput::Lines(vec![]));
+            parser.advance(&mut term, replacement.as_bytes());
+            let (mut seen, _) = history.read(term.output_snapshot(), Some(seen), None);
+            for &widths in batches {
+                for &columns in widths {
+                    term.resize(TermSize::new(columns, height));
+                }
+                let (now, output) = history.read(term.output_snapshot(), Some(seen), None);
+                assert_eq!(output, NewOutput::Lines(vec![]));
+                seen = now;
+            }
             parser.advance(&mut term, b"!\r\n");
             let (_, output) = history.read(term.output_snapshot(), Some(seen), None);
-            assert_eq!(output, NewOutput::Lines(vec!["!".into()]));
+            assert_eq!(output, NewOutput::Lines(vec![expected.into()]));
             let blank = cell_hash(&Cell::default());
             term.output_snapshot()
                 .read(true, blank, previous_row, |_, saved| {
                     assert!(saved.above.capacity() <= 2 * OUTPUT_READ_ROWS as usize);
                 });
+        }
+    }
+
+    #[test]
+    fn narrowing_a_join_still_reports_changes_inside_the_prefix() {
+        for (width, edit, changed, tail) in [
+            (804, "\x1b[Dc", vec![], "c!"),
+            (404, "\rNEW\x1b[406G", vec!["NE".into(), "Wa".into()], "!"),
+        ] {
+            let (mut term, mut parser, mut history) = output_reader(width, 3);
+            parser.advance(&mut term, ("a".repeat(width) + "b").as_bytes());
+            let (seen, _) = history.read(term.output_snapshot(), None, None);
+            term.resize(TermSize::new(width + 2, 3));
+            let (seen, _) = history.read(term.output_snapshot(), Some(seen), None);
+            parser.advance(&mut term, edit.as_bytes());
+            let (seen, _) = history.read(term.output_snapshot(), Some(seen), None);
+            term.resize(TermSize::new(2, 3));
+            let (seen, out) = history.read(term.output_snapshot(), Some(seen), None);
+            assert_eq!(out, NewOutput::Lines(changed));
+            term.resize(TermSize::new(width, 3));
+            parser.advance(&mut term, b"!\r\n");
+            let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+            assert_eq!(out, NewOutput::Lines(vec![tail.into()]));
+        }
+    }
+
+    #[test]
+    fn consecutive_resizes_keep_a_replacement_when_earlier_rows_fall_out() {
+        for (prior, row, limit, widths) in [
+            ("x".repeat(402) + "\r\n", 4, 1000, &[198, 2][..]),
+            ("x".repeat(202) + "\r\n", 3, 1000, &[198, 2, 200]),
+            ("\r\n".repeat(70), 1, 50, &[198, 2]),
+        ] {
+            let (mut term, mut parser, mut history) = output_reader(200, 21);
+            term.grid_mut().update_history(limit);
+            parser.advance(&mut term, format!("{prior}\x1b[{}Hb", row + 1).as_bytes());
+            let (seen, _) = history.read(term.output_snapshot(), None, None);
+            let replacement = format!("\x1b[{row}H{}b", "a".repeat(200));
+            parser.advance(&mut term, replacement.as_bytes());
+            let (seen, _) = history.read(term.output_snapshot(), Some(seen), None);
+            for &width in widths {
+                term.resize(TermSize::new(width, 21));
+            }
+            let (seen, out) = history.read(term.output_snapshot(), Some(seen), None);
+            assert_eq!(out, NewOutput::Lines(vec![]));
+            parser.advance(&mut term, b"!\r\n");
+            let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+            assert_eq!(out, NewOutput::Lines(vec!["!".into()]));
+        }
+    }
+
+    #[test]
+    fn widening_keeps_every_clipped_edit_without_repeating_unchanged_rows() {
+        let two = format!("\x1b[2H{}old\r\n{}\x1b[H", "a".repeat(401), "b".repeat(556));
+        let wrapped = format!("xxxxxxxx\r\n{}\x1b[2H", "b".repeat(832));
+        let edits = "\x1b[102;2HNEW\x1b[200HX\x1b[H";
+        let edit = "\x1b[200HX\x1b[2H";
+        let both = NewOutput::Lines(vec!["aNEW".into(), "b".repeat(88) + "Xbbbbbbbbbbb"]);
+        let one = NewOutput::Lines(vec!["Xbbbbbbbbbbb".into()]);
+        for (text, edit, widths, jump, want) in [
+            (&two, edits, &[100][..], "\x1b[13H", &both),
+            (&wrapped, edit, &[100], "\x1b[11H", &one),
+            (&wrapped, edit, &[3, 100], "\x1b[11H", &one),
+        ] {
+            let (mut term, mut parser, mut history) = output_reader(4, 300);
+            parser.advance(&mut term, text.as_bytes());
+            let (seen, _) = history.read(term.output_snapshot(), None, None);
+            parser.advance(&mut term, edit.as_bytes());
+            for &width in widths {
+                term.resize(TermSize::new(width, 300));
+            }
+            parser.advance(&mut term, jump.as_bytes());
+            let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+            assert_eq!(&out, want);
+        }
+    }
+
+    #[test]
+    fn restoring_a_clipped_edit_does_not_commit_an_intermediate_replacement() {
+        for (length, narrow) in [(1600, 5), (1592, 3)] {
+            let (mut term, mut parser, mut history) = output_reader(8, 620);
+            let text = format!("\x1b[2Hb\r\n{}\x1b[2;2H", "c".repeat(length));
+            parser.advance(&mut term, text.as_bytes());
+            let (seen, _) = history.read(term.output_snapshot(), None, None);
+            parser.advance(&mut term, b"\x1b[Haaaaaaaab");
+            let (seen, _) = history.read(term.output_snapshot(), Some(seen), None);
+            parser.advance(&mut term, b"\x1b[200HX\x1b[2;2H");
+            for width in [12, narrow, 8] {
+                term.resize(TermSize::new(width, 620));
+            }
+            parser.advance(&mut term, b"!\r\n\x1b[203H");
+            let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+            assert_eq!(out, NewOutput::Lines(vec!["!".into(), "Xccccccc".into()]));
         }
     }
 

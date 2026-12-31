@@ -697,19 +697,38 @@ impl<T> ObservedOutput<T> {
                 self.replacements.push((row, PreviousRow::default()));
             }
         }
+        // A joined prefix can outgrow the saved rows on the next resize.
+        // Keep it as a replacement only while it still matches the screen.
+        let mut joined = 0;
+        if first == line
+            && line == grid.cursor.point.line
+            && let Some(old) = self.rows.front()
+            && old.joined > OUTPUT_READ_ROWS
+            && old.joined < grid.columns()
+            && let Some(prefix) = old.hashes.get(..old.joined)
+            && grid.with_row(line, |cells| {
+                self.capture.unwrap()(cells).hashes.starts_with(prefix)
+            })
+        {
+            joined = old.joined;
+            self.replacements.push((self.reader, old.clone()));
+        }
         // A wide character at the margin can move the reader onto the next
         // row. Keep the prefix shape until the final width is known.
         if !self.replacements.is_empty() {
             let shape = &mut self.replacement_shape;
             shape.clear(grid.columns() as u32);
             let mut replacements = self.replacements.iter_mut().rev().peekable();
-            let _ = grid.visit_rows(first..line, |at, cells| {
-                if let Some((_, current)) =
-                    replacements.next_if(|(row, _)| *row == grid.document_row(at))
+            let end = line + usize::from(joined > 0);
+            let _ = grid.visit_rows(first..end, |at, cells| {
+                if at != line
+                    && let Some((_, current)) =
+                        replacements.next_if(|(row, _)| *row == grid.document_row(at))
                 {
                     *current = self.capture.unwrap()(cells);
                 }
-                for cell in cells {
+                let width = if at == line { joined } else { grid.columns() };
+                for cell in cells.into_iter().take(width) {
                     let flags = cell.flags();
                     if flags.contains(Flags::WIDE_CHAR) {
                         shape.push_units(K_WIDE, 1);
@@ -723,7 +742,7 @@ impl<T> ObservedOutput<T> {
             });
             if line <= grid.bottommost_line()
                 && grid.with_row(line, |cells| {
-                    cells[Column(0)].flags().contains(Flags::WIDE_CHAR)
+                    cells[Column(joined)].flags().contains(Flags::WIDE_CHAR)
                 })
             {
                 shape.mark_wide_end();
@@ -1681,9 +1700,21 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             let skipped_cells = shape.boundary(0, from - row, width) as usize;
             // A later scroll may carry a row above the reader past it.
             // Include complete logical lines that fit the window in both layouts.
+            let current = match &output.pending {
+                Some(OutputChange::Reflow {
+                    revision: last,
+                    row: previous,
+                    starts,
+                    ..
+                }) if *last == revision && *previous == mark => {
+                    Some(starts.partition_point(|&start| start <= output.reader))
+                }
+                _ => None,
+            };
             let mut first = i;
             while first > 0
                 && !was_clipped
+                && current.is_none_or(|count| i + 1 - first < count)
                 && let Some(start) = remap(first - 1)
                 && start >= earliest
                 && mark - before[first - 1] <= limit
@@ -1703,25 +1734,18 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                 .collect();
             let revision_after = self.revision();
             let output = self.output.as_mut().unwrap();
-            if let Some(OutputChange::Reflow {
-                revision: last,
-                row: previous,
-                origin,
-                starts,
-                has_more: earlier_more,
-                edits: earlier,
-                ..
-            }) = &mut output.pending
-                && *last == revision
-                && *origin == self.history_origin
-                && *previous == mark
-                // The saved starts and reader are both in the original layout.
-                && (clipped || starts.partition_point(|start| *start <= output.reader) == i + 1 - first)
+            let keep = if clipped { 1 } else { i + 1 - first };
+            if let Some(current) = current
+                && current >= keep
+                && let Some(OutputChange::Reflow {
+                    starts,
+                    has_more: earlier_more,
+                    edits: earlier,
+                    ..
+                }) = &mut output.pending
             {
                 before = mem::take(starts);
-                if clipped {
-                    before.drain(..before.partition_point(|&start| start <= output.reader) - 1);
-                }
+                before.drain(..current - keep);
                 edits = mem::take(earlier);
                 has_more |= *earlier_more;
             } else {
@@ -1793,21 +1817,53 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
     fn reflow_distant(&mut self, boundary: impl Fn(u64) -> Option<u64>) {
         let mut output = self.output.take().unwrap();
         let mark = output.saved_above().end;
-        let reader = boundary(mark);
+        // The reader may be inside a soft wrap. Only its retained prefix can
+        // overlap a distant line, and a replacement can still move the reader.
+        let above = if output.replacements.is_empty() {
+            output.above.len()
+        } else {
+            0
+        };
+        let reader = (mark.saturating_sub(above as u64)..=mark)
+            .rev()
+            .find_map(&boundary);
         let mut saved: std::collections::BTreeMap<_, _> = output.distant.drain(..).collect();
-        // A previous split may have left the start of this line in the reader's window.
-        if reader.is_some()
-            && let Some((&first, _)) = saved
-                .range(mark + 1..=output.saved_rows().end)
-                .find(|&(&at, _)| boundary(at).is_none() && !saved.contains_key(&(at - 1)))
-        {
-            output.apply();
-            let count = first.saturating_sub(output.reader) as usize;
-            for (i, old) in output.rows.iter().take(count).enumerate().rev() {
-                let at = output.reader + i as u64;
-                saved.entry(at).or_insert_with(|| old.clone());
-                if boundary(at).is_some() {
-                    break;
+        // Restore each clipped start from the reader's window. A prefix alone
+        // cannot recover an evicted tail and would mask the longer saved line.
+        let clipped: Vec<_> = saved
+            .range(mark + 1..=output.saved_rows().end)
+            .map(|(&at, _)| at)
+            .filter(|&at| {
+                !saved.contains_key(&(at - 1))
+                    && boundary(at).is_none()
+                    && !output.evicted.contains(at)
+            })
+            .collect();
+        if !clipped.is_empty() {
+            // Applying an intermediate width can truncate a joined prefix.
+            // Project only the saved rows needed to restore the clipped starts.
+            let mut projected = output.pending.as_ref().map(|pending| ObservedOutput::<T> {
+                reader: output.reader,
+                above: output.above.clone(),
+                rows: output.rows.clone(),
+                replacements: output.replacements.clone(),
+                pending: Some(pending.clone()),
+                blank: output.blank,
+                ..Default::default()
+            });
+            let window = projected.as_mut().unwrap_or(&mut output);
+            window.apply();
+            for first in clipped {
+                let count = (first.saturating_sub(window.reader) as usize).min(window.rows.len());
+                if let Some(start) = (0..count)
+                    .rev()
+                    .find(|&i| boundary(window.reader + i as u64).is_some())
+                {
+                    for i in start..count {
+                        saved
+                            .entry(window.reader + i as u64)
+                            .or_insert_with(|| window.rows[i].clone());
+                    }
                 }
             }
         }
@@ -2000,12 +2056,12 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             // Before reflow, cover the burst scan and its first line. After
             // reflow only the number of hard breaks still identifies those lines.
             let mut unfinished = output.archived.iter().chain(&output.redraws);
-            let mark = old.map_or_else(|| output.saved_above().end, |(_, reader)| reader);
-            let pending = (!output.distant.is_empty()
-                || matches!(output.pending, Some(OutputChange::Reflow { .. })))
-                && mark < top;
+            let pending = match output.pending {
+                Some(OutputChange::Reflow { row, .. }) => row < top,
+                _ => !output.distant.is_empty() && output.reader < top,
+            };
             let extra = match old {
-                Some((old, _)) if pending || unfinished.next().is_some() => {
+                Some((old, reader)) if reader < top || unfinished.next().is_some() => {
                     old.saturating_sub(starts.len() - below)
                 }
                 None if pending
