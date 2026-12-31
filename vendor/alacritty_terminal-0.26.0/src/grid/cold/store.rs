@@ -3000,6 +3000,47 @@ impl ColdStore {
         })
     }
 
+    // The last soft wrap can span many blocks. Resolve each encoded part
+    // once, even when the retained prefix starts partway through it.
+    pub(in crate::grid) fn wrapped_cells_from(&self, mut id: u64) -> usize {
+        let width = self.width as u32;
+        let mut cells = 0;
+        while id < self.end {
+            let Some((at, parsed)) = self.locate_encoded(id) else {
+                // A materialized irregular line stays raw through its end.
+                let _ = self.visit(id..self.end, false, |_, row| {
+                    let last = row[Column(self.width - 1)].flags;
+                    cells += (self.width
+                        - usize::from(last.contains(Flags::LEADING_WIDE_CHAR_SPACER)))
+                        as u64;
+                    ControlFlow::<()>::Continue(())
+                });
+                break;
+            };
+            let Some(line) = self.resolve_line(at.block, at.rec) else {
+                break;
+            };
+            let count = parsed.rows(at.rec) - at.row;
+            if line.irregular && !line.split_open && line.st.written && width == line.shape.w0 {
+                // Stray wide flags do not move a written row boundary.
+                let first = line.st.h + at.row * self.width as u64;
+                cells += count * self.width as u64;
+                for run in line.shape.lead_runs() {
+                    let before = first.saturating_sub(run.written).div_ceil(run.step);
+                    cells -= run.count.saturating_sub(before);
+                }
+            } else {
+                let mut rows = line.shape.rows(line.st.h, width);
+                rows.skip_rows(at.row);
+                let first = rows.start;
+                rows.skip_rows(count);
+                cells += rows.start - first;
+            }
+            id += count;
+        }
+        cells as usize
+    }
+
     /// How cold row `id` ends, from its layout record; only irregular lines
     /// are decoded.
     pub fn row_end(&self, id: u64) -> RowEnd {

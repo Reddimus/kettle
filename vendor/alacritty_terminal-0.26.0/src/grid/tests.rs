@@ -2,8 +2,9 @@
 
 use super::*;
 
-use crate::term::cell::Cell;
-use crate::vte::ansi::{Color, NamedColor};
+use crate::event::VoidListener;
+use crate::term::{Term, cell::Cell, test::TermSize};
+use crate::vte::ansi::{Color, NamedColor, Processor};
 
 impl GridCell for usize {
     fn is_empty(&self) -> bool {
@@ -34,12 +35,6 @@ fn submitting_without_a_reader_skips_row_flags_and_command_tracking() {
 
 #[test]
 fn a_long_redraw_bounds_the_work_to_find_hard_breaks() {
-    use crate::{
-        event::VoidListener,
-        term::{Term, test::TermSize},
-        vte::ansi::Processor,
-    };
-
     let mut term = Term::new(Default::default(), &TermSize::new(80, 4), VoidListener);
     let mut parser: Processor = Processor::new();
     term.output_snapshot()
@@ -53,6 +48,45 @@ fn a_long_redraw_bounds_the_work_to_find_hard_breaks() {
         cold::alloc_count::allocations(|| grid.output_rows(0, &[], Some((1, 0))));
     assert_eq!((starts, above), (vec![0, 800_000_u64.div_ceil(81)], 1));
     assert!(count < OUTPUT_READ_ROWS as u64, "{count} allocations");
+}
+
+#[test]
+fn cutting_a_long_wrap_does_not_walk_cold_rows() {
+    for saved in [0, 200] {
+        let mut term = Term::new(Default::default(), &TermSize::new(80, 200), VoidListener);
+        let mut parser: Processor = Processor::new();
+        parser.advance(&mut term, &[b'x'; 16_000]);
+        parser.advance(&mut term, b"\x1b[H");
+        let capture = |cells: &Row<Cell>| PreviousRow {
+            hashes: vec![1; cells.occupied().0],
+            wrapped: cells.last().unwrap().flags.contains(Flags::WRAPLINE),
+            ..PreviousRow::default()
+        };
+        term.output_snapshot()
+            .read(false, 0, capture, |grid, output| {
+                output
+                    .rows
+                    .extend((0..saved).map(|i| capture(&grid[Line(i)])));
+            });
+        term.resize(TermSize::new(4, 200));
+        term.resize(TermSize::new(2, 200));
+        assert!(term.grid().cold_store().unwrap().rows() >= 7000);
+        let before = term.grid().cold_stats().promote.rows;
+        cold::shape::counter::take();
+        let (_, count) = cold::alloc_count::allocations(|| term.resize(TermSize::new(2, 199)));
+        let steps = cold::shape::counter::take();
+        assert_eq!(term.grid().cold_stats().promote.rows, before);
+        assert!(
+            steps <= saved as u64 && count < 200,
+            "{steps} steps, {count} allocations"
+        );
+        if saved != 0 {
+            term.resize(TermSize::new(80, 200));
+            term.output_snapshot().read(true, 0, capture, |_, output| {
+                assert_eq!(output.rows.back().unwrap().hashes.len(), 78);
+            });
+        }
+    }
 }
 
 // Clearing an empty screen keeps nothing, with or without history, while a

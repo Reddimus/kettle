@@ -266,6 +266,14 @@ impl PreviousRow {
             .map(|at| at.min(keep))
     }
 
+    fn truncate(&mut self, cells: usize) {
+        self.hashes.truncate(cells);
+        let len = self.hashes.len();
+        self.joined = self.joined.min(len);
+        self.continuation = self.continuation.min(len as u32);
+        self.boundary = self.boundary.map(|at| at.min(len));
+    }
+
     /// Keep the earliest change after trimming an erased suffix.
     pub fn edited_from(&mut self, from: usize, blank: u64) {
         if !self.wrapped {
@@ -392,6 +400,7 @@ pub struct ObservedOutput<T = Cell> {
     changes: Vec<Range<u64>>,
     replacements: Vec<(u64, PreviousRow)>,
     replacement_shape: Shape,
+    replacement_glyphs: u32,
     pub(super) repaint: Option<Box<super::Repaint>>,
     pub(super) displaced_blank: bool,
     pub(super) rewrite: Option<(u64, usize)>,
@@ -774,6 +783,7 @@ impl<T> ObservedOutput<T> {
         if !self.replacements.is_empty() {
             let shape = &mut self.replacement_shape;
             shape.clear(grid.columns() as u32);
+            self.replacement_glyphs = 0;
             let mut replacements = self.replacements.iter_mut().rev().peekable();
             let end = line + usize::from(joined > 0);
             let _ = grid.visit_rows(first..end, |at, cells| {
@@ -786,13 +796,17 @@ impl<T> ObservedOutput<T> {
                 let width = if at == line { joined } else { grid.columns() };
                 for cell in cells.into_iter().take(width) {
                     let flags = cell.flags();
-                    if flags.contains(Flags::WIDE_CHAR) {
-                        shape.push_units(K_WIDE, 1);
-                    } else if !flags
+                    let kind = if flags.contains(Flags::WIDE_CHAR) {
+                        K_WIDE
+                    } else if flags
                         .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
                     {
-                        shape.push_units(K_NARROW, 1);
-                    }
+                        continue;
+                    } else {
+                        K_NARROW
+                    };
+                    shape.push_units(kind, 1);
+                    self.replacement_glyphs = self.replacement_glyphs.saturating_add(1);
                 }
                 ControlFlow::<()>::Continue(())
             });
@@ -977,7 +991,11 @@ impl<T> ObservedOutput<T> {
                 continuation = 0;
             }
             // The stored ends may start partway through the joined prefix.
-            let skip = mem::take(&mut skipped_cells).min(joined);
+            let skip = if above {
+                0
+            } else {
+                mem::take(&mut skipped_cells).min(joined)
+            };
             joined -= skip;
             column = column.and_then(|at| at.checked_sub(skip));
             let mut hashes = saved.drain(..).skip(skip);
@@ -1524,6 +1542,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                 row,
                 starts,
                 ends,
+                skipped_cells,
                 below,
                 ..
             }) = &mut output.pending
@@ -1533,6 +1552,8 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             let retained = (bottom - *from) as usize;
             let padding = (lines.start.0..lines.end.0).all(|i| self.raw[Line(i)].occupied() == 0);
             if padding || retained >= ends.len() {
+                ends.truncate(retained);
+                below.retain(|(row, _)| *row < bottom);
                 if !padding {
                     // Match the last surviving logical line to its original rows.
                     let first = starts.partition_point(|&start| start <= output.reader);
@@ -1542,38 +1563,25 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                         .hard_breaks(line(*row)..lines.start - 1i32)
                         .take(starts.len() + 1 - first)
                         .peekable();
-                    let cut_line = line(breaks.peek().copied().unwrap_or(*row));
+                    let (scan_start, base_cells) = match breaks.peek() {
+                        Some(&cut) => (line(cut), 0),
+                        None => (line((*from).max(*row)), *skipped_cells),
+                    };
                     let past = first + breaks.count();
                     if let Some(&cut) = starts.get(past) {
                         output.rows.truncate((cut - output.reader) as usize);
                     }
                     if self.row_end(lines.start - 1i32).wraps
-                        && let Some(&start) = starts.get(past - 1)
+                        && let Some(&start) = past.checked_sub(1).and_then(|i| starts.get(i))
                     {
-                        let mut cells: usize = self
-                            .row_ends(cut_line..lines.start)
-                            .map(|(_, end)| self.columns - usize::from(end.leading_spacer))
-                            .sum();
-                        for old in output
-                            .above
-                            .iter()
-                            .rev()
-                            .take(output.reader.saturating_sub(start) as usize)
-                        {
-                            cells = cells.saturating_sub(old.hashes.len());
-                        }
-                        for old in output
-                            .rows
-                            .iter_mut()
-                            .skip(start.saturating_sub(output.reader) as usize)
-                        {
-                            old.hashes.truncate(cells);
-                            cells -= old.hashes.len();
-                        }
+                        self.trim_wrapped_output(
+                            output,
+                            start,
+                            scan_start..lines.start,
+                            base_cells,
+                        );
                     }
                 }
-                ends.truncate(retained);
-                below.retain(|(row, _)| *row < bottom);
                 output.distant.retain(|(row, _)| *row < bottom);
                 output.redraws.retain_mut(|range| {
                     range.end = range.end.min(bottom);
@@ -1587,6 +1595,53 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         self.output = observed;
         if self.tracks_output() || bottom < self.after_break {
             self.record_erase(lines, 0);
+        }
+    }
+
+    fn trim_wrapped_output(
+        &self,
+        output: &mut ObservedOutput<T>,
+        start: u64,
+        lines: Range<Line>,
+        base_cells: usize,
+    ) {
+        let mut replacements = output.replacements.iter_mut().peekable();
+        let mut above = 0;
+        for (row, old) in (start..output.reader).rev().zip(output.above.iter().rev()) {
+            let current = replacements.next_if(|(at, _)| *at == row);
+            above += current.map_or(old, |(_, new)| new).hashes.len();
+        }
+        let offset = start.saturating_sub(output.reader) as usize;
+        let needed = above
+            + output
+                .rows
+                .iter()
+                .skip(offset)
+                .map(|old| old.hashes.len())
+                .sum::<usize>();
+        // A wide glyph can leave at most one spacer at a wrapped margin.
+        let rows = (lines.end.0 - lines.start.0) as usize;
+        let minimum = rows.saturating_mul(self.columns.saturating_sub(1).max(1));
+        if base_cells.saturating_add(minimum) >= needed {
+            return;
+        }
+        let hot = self.ring_top_line();
+        let mut cells = base_cells;
+        if lines.start < hot
+            && let Some(store) = self.raw.cold()
+        {
+            cells += store.wrapped_cells_from(self.raw.cold_id(lines.start));
+        }
+        for (_, end) in self.row_ends(lines.start.max(hot)..lines.end) {
+            cells += self.columns - usize::from(end.leading_spacer);
+        }
+        cells = cells.saturating_sub(above);
+        for (row, old) in (output.reader..).zip(&mut output.rows).skip(offset) {
+            if let Some((_, current)) = replacements.next_if(|(at, _)| *at == row) {
+                current.truncate(cells);
+            }
+            old.truncate(cells);
+            cells -= old.hashes.len();
         }
     }
 
@@ -1903,16 +1958,22 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             let width = self.columns as u32;
             let replacement = !output.replacements.is_empty();
             let was_clipped = output.saved_above().end > mark;
-            let reader = if replacement {
-                row + shape.row_of(0, shape.d, width).0
+            // One-column reflow drops each wide spacer. A second resize
+            // can map the original reader to the start of the entire wrap.
+            let (advance, dropped) = if !replacement {
+                (0, 0)
+            } else if width == 1 {
+                let glyphs = u64::from(output.replacement_glyphs);
+                (glyphs, shape.d - glyphs)
             } else {
-                row
+                (shape.row_of(0, shape.d, width).0, 0)
             };
+            let reader = (row + advance).min(edge.unwrap_or(top + self.lines as u64));
             let window_end = (reader + limit).min(top + self.lines as u64);
             let earliest = if replacement { window_end } else { row }.saturating_sub(limit);
             let mut from = row.max(earliest);
             let clipped = from > row;
-            let skipped_cells = shape.boundary(0, from - row, width) as usize;
+            let skipped_cells = (shape.boundary(0, from - row, width) + dropped) as usize;
             // A later scroll may carry a row above the reader past it.
             // Include complete logical lines that fit the window in both layouts.
             let current = match &output.pending {

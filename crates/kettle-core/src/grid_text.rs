@@ -517,10 +517,22 @@ fn read_output(
         return (now, NewOutput::Many(count));
     }
     let (mut text, mut lines) = (String::new(), Vec::new());
+    let mut finish = |text: &mut String| {
+        let piece = text.trim();
+        if !piece.is_empty() {
+            lines.push(piece.to_string());
+        }
+        text.clear();
+    };
+    // A one-column pane would otherwise announce each letter separately.
+    let join_wraps = prior.is_some() && grid.columns() == 1;
+    let mut continuation = None;
     let mut collect = |line: Line, cells: &Row<Cell>| {
         let row = (origin + history).saturating_add_signed(i64::from(line.0));
         let archived = archived(row);
-        text.clear();
+        if continuation != Some(row) {
+            finish(&mut text);
+        }
         let from = if let Some(old) = previous(row) {
             unread_from(old, cells, archived)
         } else if untouched(row) {
@@ -532,7 +544,8 @@ fn read_output(
         } else {
             0
         };
-        for cell in cells.into_iter().skip(from.max(echo(row))) {
+        let from = from.max(echo(row));
+        for cell in cells.into_iter().skip(from) {
             if is_spacer(cell.flags) || discarded(cell, archived) {
                 continue;
             }
@@ -540,13 +553,11 @@ fn read_output(
             text.push(ch);
             text.extend(marks);
         }
-        let piece = text.trim();
-        if !piece.is_empty() {
-            lines.push(piece.to_string());
-        }
+        continuation = (join_wraps && from == 0 && wraps(cells)).then_some(row + 1);
         ControlFlow::<()>::Continue(())
     };
     let _ = ranges(first, now.row).try_for_each(|rows| grid.visit_rows(rows, &mut collect));
+    finish(&mut text);
     (now, NewOutput::Lines(lines))
 }
 
@@ -2565,6 +2576,96 @@ mod tests {
             let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
             assert_eq!(out, NewOutput::Lines(vec![expected.into()]), "{rows}");
         }
+    }
+
+    #[test]
+    fn cutting_a_joined_replacement_forgets_its_discarded_suffix() {
+        for letter in ["z", "a"] {
+            let (mut term, mut parser, mut history) = output_reader(4, 503);
+            let line = "b".repeat(212) + &"a".repeat(788) + "\x1b[54H";
+            parser.advance(&mut term, line.as_bytes());
+            let (seen, _) = history.read(term.output_snapshot(), None, None);
+            term.resize(TermSize::new(1001, 503));
+            let (seen, _) = history.read(term.output_snapshot(), Some(seen), None);
+            for (columns, rows) in [(2, 503), (2, 400), (1001, 400)] {
+                term.resize(TermSize::new(columns, rows));
+            }
+            parser.advance(&mut term, format!("\x1b[1;801H{letter}\r\n").as_bytes());
+            let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+            assert_eq!(out, NewOutput::Lines(vec![letter.into()]));
+        }
+    }
+
+    #[test]
+    fn cutting_a_wrap_counts_the_replacement_above_the_reader() {
+        let (mut term, mut parser, mut history) = output_reader(390, 600);
+        parser.advance(
+            &mut term,
+            format!("old\r\n{}\x1b[2H", "a".repeat(590)).as_bytes(),
+        );
+        let (seen, _) = history.read(term.output_snapshot(), None, None);
+        parser.advance(
+            &mut term,
+            format!("\x1b[H{}a\r", "x".repeat(390)).as_bytes(),
+        );
+        let (seen, _) = history.read(term.output_snapshot(), Some(seen), None);
+        for (columns, rows) in [(2, 600), (2, 410), (390, 410)] {
+            term.resize(TermSize::new(columns, rows));
+        }
+        parser.advance(&mut term, b"\x1b[3;41Ha\r\n");
+        let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+        assert_eq!(out, NewOutput::Lines(vec!["a".into()]));
+    }
+
+    #[test]
+    fn cutting_an_evicted_replacement_keeps_the_visible_prefix_silent() {
+        let (mut term, mut parser, mut history) = output_reader(390, 400);
+        term.grid_mut().update_history(0);
+        let text = format!("{}\r\n{}\x1b[2H", "b".repeat(390), "a".repeat(590));
+        parser.advance(&mut term, text.as_bytes());
+        let (seen, _) = history.read(term.output_snapshot(), None, None);
+        parser.advance(
+            &mut term,
+            format!("\x1b[H{}a\r", "x".repeat(390)).as_bytes(),
+        );
+        let (seen, _) = history.read(term.output_snapshot(), Some(seen), None);
+        term.resize(TermSize::new(2, 400));
+        term.resize(TermSize::new(2, 305));
+        parser.advance(&mut term, b"\x1b[305H");
+        let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+        assert_eq!(out, NewOutput::Lines(vec![]));
+    }
+
+    #[test]
+    fn narrowing_a_wide_replacement_to_one_column_keeps_the_reply() {
+        for (count, widths) in [(150, &[1][..]), (196, &[2, 1])] {
+            let (mut term, mut parser, mut history) = output_reader(count * 2, 600);
+            parser.advance(&mut term, b"old\r\nhello\r");
+            let (seen, _) = history.read(term.output_snapshot(), None, None);
+            parser.advance(
+                &mut term,
+                format!("\x1b[H{}h\r", "界".repeat(count)).as_bytes(),
+            );
+            let (seen, _) = history.read(term.output_snapshot(), Some(seen), None);
+            for &width in widths {
+                term.resize(TermSize::new(width, 600));
+            }
+            parser.advance(&mut term, format!("\x1b[{}HNEW\r\n", count + 6).as_bytes());
+            let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+            assert_eq!(out, NewOutput::Lines(vec!["NEW".into()]));
+        }
+    }
+
+    #[test]
+    fn one_column_replies_keep_spaces_and_hard_breaks() {
+        let (mut term, mut parser, mut history) = output_reader(1, 20);
+        let (seen, _) = history.read(term.output_snapshot(), None, None);
+        parser.advance(&mut term, b"one two\r\nthree\r\n");
+        let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+        assert_eq!(
+            out,
+            NewOutput::Lines(vec!["one two".into(), "three".into()])
+        );
     }
 
     #[test]
