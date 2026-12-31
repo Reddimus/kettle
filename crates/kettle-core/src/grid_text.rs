@@ -104,6 +104,10 @@ fn previous_row(cells: &Row<Cell>) -> PreviousRow {
     }
 }
 
+fn discarded(cell: &Cell, archived: bool) -> bool {
+    archived && !cell.flags.contains(Flags::COMPLETED_OUTPUT)
+}
+
 fn unread_from(old: &PreviousRow, cells: &Row<Cell>, archived: bool) -> usize {
     let n = old.hashes.len().min(cells.output_length().0);
     // Spaces can clear part of a row in the same update that completes it.
@@ -114,7 +118,7 @@ fn unread_from(old: &PreviousRow, cells: &Row<Cell>, archived: bool) -> usize {
         .zip(&old.hashes)
         .take_while(|(cell, old)| {
             // A discarded redraw must not restart speech at an already read suffix.
-            if archived && !cell.flags.contains(Flags::COMPLETED_OUTPUT) {
+            if discarded(cell, archived) {
                 return true;
             }
             let new = cell_hash(cell);
@@ -134,31 +138,18 @@ fn unread_from(old: &PreviousRow, cells: &Row<Cell>, archived: bool) -> usize {
     }
 }
 
-fn already_read(
-    old: Option<&PreviousRow>,
-    cells: &Row<Cell>,
-    command: bool,
-    archived: bool,
-) -> bool {
+fn already_read(old: Option<&PreviousRow>, cells: &Row<Cell>, archived: bool) -> bool {
     let len = cells.output_length().0;
-    if len == 0 && command {
-        return true;
-    }
-    if let Some(old) = old
-        && (old.wrapped || len > 0 && !wraps(cells))
-        && unread_from(old, cells, archived) == len
-    {
-        return true;
-    }
-    let mut echo = false;
-    for cell in cells.into_iter().take(len) {
-        if cell.flags.contains(Flags::COMMAND_ECHO) {
-            echo = true;
-        } else if !is_spacer(cell.flags) && comparable_cell(cell) != (' ', &[]) {
-            return false;
+    let from = old
+        .filter(|old| old.wrapped || !wraps(cells))
+        .map_or(0, |old| unread_from(old, cells, archived));
+    cells.into_iter().take(len).skip(from).all(|cell| {
+        if is_spacer(cell.flags) || discarded(cell, archived) {
+            return true;
         }
-    }
-    echo
+        let (ch, marks) = spoken_cell(cell);
+        ch.is_whitespace() && marks.iter().all(|c| c.is_whitespace())
+    })
 }
 
 impl OutputHistory {
@@ -192,15 +183,6 @@ impl OutputHistory {
             .screen_lines()
             .saturating_sub(line.0 as usize)
             .min(OUTPUT_READ_ROWS as usize);
-        // A background refresh can catch a repaint before its accent or width selector.
-        let repaint = saved.repaint_columns();
-        let mut pending = Vec::new();
-        if seen.is_none()
-            && !repaint.is_empty()
-            && let Some(old) = saved.previous(row)
-        {
-            pending.extend(repaint.clone().map_while(|i| old.hashes.get(i).copied()));
-        }
         let (back, output) = if seen.is_some() {
             let (_, output) = read_output(grid, seen, input, Some(saved));
             let left = row.saturating_sub(saved.reader) as usize;
@@ -277,13 +259,34 @@ impl OutputHistory {
             saved.rows.push_front(old);
             ControlFlow::<()>::Continue(())
         });
-        if !pending.is_empty() {
-            let hashes = &mut saved.rows[0].hashes;
-            let end = repaint.start + pending.len();
-            if hashes.len() < end {
-                hashes.resize(end, cell_hash(&Cell::default()));
+        // A background refresh can catch a repaint before its accent or width selector.
+        let mut repaint = 0..0;
+        if let Some((start, first, next)) = saved.repaint_cells() {
+            let wide = |cell: &Cell| cell.flags.contains(Flags::WIDE_CHAR);
+            let live = grid.with_row(line, |cells| wide(&cells[Column(start)]));
+            let width = next.map_or(1 + usize::from(wide(first) || live), |cell| {
+                2 + usize::from(wide(cell))
+            });
+            repaint = start..start + width;
+            if seen.is_none() {
+                let blank = cell_hash(&Cell::default());
+                let spacer = cell_hash(&Cell {
+                    flags: Flags::WIDE_CHAR_SPACER,
+                    ..Cell::default()
+                });
+                let second = next.map_or(if wide(first) { spacer } else { blank }, cell_hash);
+                let original = [cell_hash(first), second, spacer];
+                let old = &mut saved.rows[0];
+                if old.hashes.len() < repaint.end {
+                    old.hashes.resize(repaint.end, blank);
+                }
+                old.hashes[repaint.clone()].copy_from_slice(&original[..width]);
+                if !old.wrapped {
+                    while old.hashes.last() == Some(&blank) {
+                        old.hashes.pop();
+                    }
+                }
             }
-            hashes[repaint.start..end].copy_from_slice(&pending);
         }
         // A downward jump can bring untouched rows from beyond the original window.
         let below = row.max(saved.reader + OUTPUT_READ_ROWS);
@@ -439,15 +442,11 @@ fn read_output(
     let mut count = now.row - first;
     if count > OUTPUT_READ_ROWS && prior.is_some() {
         let end = input.unwrap_or(first).max(first);
-        let stop = now.row.min(end.saturating_add(OUTPUT_READ_ROWS + 1));
+        // A window of discarded rows can be interleaved with a window of replies.
+        let stop = now.row.min(end.saturating_add(2 * OUTPUT_READ_ROWS));
         let _ = grid.visit_rows(line_of(first)..line_of(stop), |line, cells| {
             let row = (origin + history).saturating_add_signed(i64::from(line.0));
-            if already_read(
-                previous(row),
-                cells,
-                input.is_some_and(|end| row <= end),
-                archived(row),
-            ) {
+            if already_read(previous(row), cells, archived(row)) {
                 count -= 1;
                 if first == row {
                     first += 1;
@@ -455,8 +454,6 @@ fn read_output(
                 if count <= OUTPUT_READ_ROWS {
                     return ControlFlow::Break(());
                 }
-            } else if row >= end && (input.is_none() || !wraps(cells)) {
-                return ControlFlow::Break(());
             }
             ControlFlow::Continue(())
         });
@@ -481,7 +478,7 @@ fn read_output(
             0
         };
         for cell in cells.into_iter().skip(from) {
-            if is_spacer(cell.flags) || archived && !cell.flags.contains(Flags::COMPLETED_OUTPUT) {
+            if is_spacer(cell.flags) || discarded(cell, archived) {
                 continue;
             }
             let (ch, marks) = spoken_cell(cell);
@@ -996,6 +993,25 @@ mod tests {
     }
 
     #[test]
+    fn unfinished_and_blank_rows_do_not_count_toward_the_output_limit() {
+        let limit = OUTPUT_READ_ROWS as usize;
+        for (initial, write, remaining) in [
+            ("", "prompt$ \x1b[2J", limit),
+            ("OK secret", "\x1b[HXX tail extra\x1b[2J", limit),
+            ("", "a\r\nwip\x1b[H\x1b[2J", limit - 1),
+            ("", "\r\n", limit),
+        ] {
+            let (mut term, mut parser, mut history) = output_reader(40, 4);
+            parser.advance(&mut term, initial.as_bytes());
+            let (seen, _) = history.read(term.output_snapshot(), None, None);
+            parser.advance(&mut term, write.as_bytes());
+            parser.advance(&mut term, &b"a\r\n".repeat(remaining));
+            let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+            assert_eq!(out, NewOutput::Lines(vec!["a".into(); limit]), "{write:?}");
+        }
+    }
+
+    #[test]
     fn resizing_after_a_burst_does_not_count_older_lines() {
         let count = OUTPUT_READ_ROWS + 1;
         let long = "x".repeat(OUTPUT_READ_ROWS as usize * 8 + 1);
@@ -1244,19 +1260,23 @@ mod tests {
     #[test]
     fn a_background_refresh_keeps_only_the_pending_grapheme() {
         for (initial, paint, finish) in [
-            ("Cafe\u{301}", "\rCafe", "\u{301}"),
-            ("Olde\u{301}", "\rCafe", "\u{301}"),
-            ("\x1b[?2027h❤\u{fe0f}", "\r❤", "\u{fe0f}"),
-            ("\x1b[?2027h⌚\u{fe0e}界", "\r⌚", "\u{fe0e}界"),
+            ("Cafe\u{301}", "\rCafe", "\u{301} "),
+            ("Olde\u{301}", "\rCafe", "\u{301} "),
+            ("", "Cafe\u{301}\rCafe", "\u{301} "),
+            ("Ca", "fe\u{301}\rCafe", "\u{301} "),
+            ("\x1b[?2027h❤\u{fe0f}", "\r❤", "\u{fe0f} "),
+            ("\x1b[?2027h⌚\u{fe0e}界", "\r⌚", "\u{fe0e}界 "),
+            ("\x1b[?2027h⌚\u{fe0e}", "\r⌚", "\u{fe0e}"),
+            ("", "\x1b[?2027h⌚\u{fe0e}\r⌚", "\u{fe0e}"),
         ] {
             let (mut term, mut parser, mut history) = output_reader(40, 4);
             parser.advance(&mut term, initial.as_bytes());
             history.read(term.output_snapshot(), None, None);
             parser.advance(&mut term, paint.as_bytes());
             let (seen, _) = history.read(term.output_snapshot(), None, None);
-            parser.advance(&mut term, format!("{finish} ready\r\n").as_bytes());
+            parser.advance(&mut term, format!("{finish}ready\r\n").as_bytes());
             let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
-            assert_eq!(out, NewOutput::Lines(vec!["ready".into()]), "{initial}");
+            assert_eq!(out, NewOutput::Lines(vec!["ready".into()]), "{paint:?}");
         }
     }
 
@@ -1900,6 +1920,20 @@ mod tests {
     }
 
     #[test]
+    fn widening_past_an_archived_prompt_keeps_completed_lines() {
+        let (mut term, mut parser, mut history) = output_reader(4, 4);
+        let (seen, _) = history.read(term.output_snapshot(), None, None);
+        let long = "a".repeat(4 * (OUTPUT_READ_ROWS as usize + 5));
+        let text = format!("wip\x1b[2J\x1b[HL0\r\nL1\r\nL2\r\n{long}\r\n");
+        parser.advance(&mut term, text.as_bytes());
+        term.resize(TermSize::new(80, 4));
+        let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+        let mut lines = vec!["L0".into(), "L1".into(), "L2".into()];
+        lines.extend(long.as_bytes().chunks(80).map(|row| "a".repeat(row.len())));
+        assert_eq!(out, NewOutput::Lines(lines));
+    }
+
+    #[test]
     fn narrowing_over_blank_rows_preserves_the_last_break_and_redraws() {
         let completed = "123456\r\n\r\n\r\n\x1b[H";
         let redraw = "abcdef\r\nfoo\r\nbar\r\n\x1b[3H   \x1b[2H   \x1b[H123456";
@@ -2120,6 +2154,11 @@ mod tests {
             ),
             ("foo  bar\r\n", "\x1b[4;5s\x1b[S", vec!["foo  bar".into()]),
             ("foo  \r\n     bar\r\n", move_bar, vec!["foo  bar".into()]),
+            (
+                "foo\t\r\n    bar\r\n",
+                "\x1b[5;7s\x1b[S",
+                vec!["foo\tbar".into()],
+            ),
             ("foo\r\n     bar\r\n", move_bar, vec!["foobar".into()]),
             ("fooxxbar\r\n", "\x1b[4;5s\x1b[S", vec!["foobar".into()]),
             (

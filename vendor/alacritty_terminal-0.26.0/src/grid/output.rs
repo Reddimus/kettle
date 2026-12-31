@@ -369,17 +369,10 @@ impl<T> ObservedOutput<T> {
         self.distant.push_back((row, old));
     }
 
-    /// The unfinished grapheme and any cell it has temporarily displaced.
-    pub fn repaint_columns(&self) -> Range<usize> {
-        let Some(repaint) = &self.repaint else {
-            return 0..0;
-        };
-        let start = repaint.point.column.0;
-        let wide = usize::from(repaint.cell.flags.contains(Flags::WIDE_CHAR));
-        let next = repaint.next.as_ref().map_or(0, |cell| {
-            1 + usize::from(cell.flags.contains(Flags::WIDE_CHAR))
-        });
-        start..start + 1 + wide.max(next)
+    /// The original grapheme and any neighbor temporarily displaced by its repaint.
+    pub fn repaint_cells(&self) -> Option<(usize, &Cell, Option<&Cell>)> {
+        let repaint = self.repaint.as_ref()?;
+        Some((repaint.point.column.0, &repaint.cell, repaint.next.as_ref()))
     }
 
     /// The span that needs comparing on the next read.
@@ -1107,7 +1100,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             for cell in cells
                 .iter_mut()
                 .rev()
-                .skip_while(|cell| cell.is_empty() && !cell.flags().contains(Flags::DRAWN))
+                .skip_while(|cell| cell.is_output_padding())
             {
                 cell.flags_mut().insert(Flags::COMPLETED_OUTPUT);
             }
@@ -1313,7 +1306,9 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         }
         let output = self.output.as_mut().unwrap();
         let remap_range = |range: &mut Range<u64>| {
-            let start = containing(range.start).map_or_else(|| after.first().copied(), remap);
+            // Clip at the first line shared by both windows.
+            let index = containing(range.start).unwrap_or(0);
+            let start = after.get((index + new).saturating_sub(old)).copied();
             let end = remap_end(range.end);
             let (Some(start), Some(end)) = (start, end) else {
                 return false;
@@ -1616,8 +1611,27 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             limit
         };
         let origin = self.history_origin - evicted.len() as u64;
-        if cursor.saturating_sub(origin) <= depth as u64 {
+        let top = cursor.saturating_sub(depth as u64);
+        if top <= origin {
             starts.push(origin);
+        } else if top > self.history_origin
+            && let Some(output) = &self.output
+            && output
+                .archived
+                .iter()
+                .chain(&output.redraws)
+                .any(|r| r.start <= top && r.end > self.history_origin)
+        {
+            // Widening a long wrap can bring earlier unfinished lines back into reach.
+            starts.extend(
+                self.row_ends(..line - depth)
+                    .rev()
+                    .filter(|(_, end)| !end.wraps)
+                    .map(|(at, _)| self.document_row(at) + 1)
+                    .chain([self.history_origin])
+                    .take(OUTPUT_READ_ROWS),
+            );
+            starts.reverse();
         }
         for (i, end) in evicted.iter().enumerate() {
             let next = origin + i as u64 + 1;

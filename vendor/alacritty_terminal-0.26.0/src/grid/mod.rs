@@ -74,6 +74,11 @@ pub trait GridCell: Sized {
     /// Check if the cell contains any content.
     fn is_empty(&self) -> bool;
 
+    /// Whether the output reader can discard this cell at the end of a row.
+    fn is_output_padding(&self) -> bool {
+        self.is_empty() && !self.flags().contains(Flags::DRAWN)
+    }
+
     /// Perform an opinionated cell reset based on a template cell.
     fn reset(&mut self, template: &Self);
 
@@ -1253,11 +1258,21 @@ impl Grid<Cell> {
     }
 
     #[cold]
-    pub(crate) fn restore_displaced_blank(&mut self, point: Point) {
-        if self.output.as_ref().unwrap().displaced_blank {
+    pub(crate) fn prepare_grapheme(&mut self, point: Point, narrowed: bool, marks: &[char]) {
+        let output = self.output.as_ref().unwrap();
+        if narrowed && output.displaced_blank {
             self.raw[point.line][point.column + 1]
                 .flags
                 .insert(Flags::COMPLETED_OUTPUT);
+        }
+        // Reprinting a cluster at its final width can save its own transient shape.
+        let cell = &self.raw[point.line][point.column];
+        if let Some(repaint) = &output.repaint
+            && repaint.point.column == point.column
+            && repaint.cell.zerowidth() == Some(marks)
+            && (repaint.cell.flags ^ cell.flags).contains(Flags::WIDE_CHAR)
+        {
+            self.record_replacement();
         }
     }
 

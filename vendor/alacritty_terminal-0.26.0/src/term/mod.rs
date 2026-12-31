@@ -2119,20 +2119,13 @@ impl<T> Term<T> {
         let bg = self.grid.cursor.template.bg;
         let columns = self.columns();
         for col in 0..columns {
-            self.grid.row_mut_unobserved(line)[Column(col)]
-                .flags
-                .remove(Flags::PARTIAL_WRAPLINE);
-            let cell = &self.grid[line][Column(col)];
+            let row = self.grid.row_mut_unobserved(line);
+            let cell = &mut row[Column(col)];
+            cell.flags.remove(Flags::PARTIAL_WRAPLINE);
             let invalid = if cell.flags.contains(Flags::WIDE_CHAR) {
-                col + 1 == columns
-                    || !self.grid[line][Column(col + 1)]
-                        .flags
-                        .contains(Flags::WIDE_CHAR_SPACER)
+                col + 1 == columns || !row[Column(col + 1)].flags.contains(Flags::WIDE_CHAR_SPACER)
             } else if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
-                col == 0
-                    || !self.grid[line][Column(col - 1)]
-                        .flags
-                        .contains(Flags::WIDE_CHAR)
+                col == 0 || !row[Column(col - 1)].flags.contains(Flags::WIDE_CHAR)
             } else {
                 false
             };
@@ -2773,9 +2766,11 @@ impl<T: EventListener> Term<T> {
         self.grapheme_anchor = point.map(|point| {
             if text.len() > 1 {
                 if self.grid.tracks_output()
-                    && self.grapheme_anchor.is_some_and(|old| old.width > width)
+                    && self
+                        .grapheme_anchor
+                        .is_some_and(|old| old.has_cell && old.width != width)
                 {
-                    self.grid.restore_displaced_blank(point);
+                    self.grid.prepare_grapheme(point, width == 1, &text[1..]);
                 }
                 self.grid.edit_marks(point, |cell| {
                     for &c in &text[1..] {

@@ -572,6 +572,10 @@ impl GridCell for Cell {
             && self.extra.as_ref().map(|extra| extra.zerowidth.is_empty()) != Some(false)
     }
 
+    fn is_output_padding(&self) -> bool {
+        self.c == ' ' && !self.flags.contains(Flags::DRAWN) && self.is_empty()
+    }
+
     #[inline]
     fn flags(&self) -> &Flags {
         &self.flags
