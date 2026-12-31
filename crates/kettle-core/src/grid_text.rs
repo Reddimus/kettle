@@ -2395,6 +2395,64 @@ mod tests {
     }
 
     #[test]
+    fn resizes_before_a_refresh_keep_the_whole_restored_word() {
+        for (options, sizes) in [
+            (true, &[(2, 4), (8, 4)][..]),
+            (false, &[(2, 4), (8, 3)]),
+            (false, &[(2, 4), (2, 3), (8, 3)]),
+            (false, &[(2, 201), (8, 200)]),
+        ] {
+            let (mut term, mut parser, mut history) = output_reader(8, sizes[0].1);
+            parser.advance(&mut term, b"foo\r");
+            let (seen, _) = history.read(term.output_snapshot(), None, None);
+            for &(columns, rows) in sizes {
+                if options {
+                    term.set_options_preserving_history(Config::default());
+                }
+                term.resize_pulling_history(TermSize::new(columns, rows), 0);
+            }
+            parser.advance(&mut term, b"foz\rfoo\r\n");
+            let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+            assert_eq!(out, NewOutput::Lines(vec!["foo".into()]), "{sizes:?}");
+        }
+    }
+
+    #[test]
+    fn narrowing_a_long_join_reads_only_the_new_suffix() {
+        for (width, length) in [(2, 804), (2, 2000), (804, 804), (1204, 1204)] {
+            let (mut term, mut parser, mut history) = output_reader(width, 3);
+            parser.advance(&mut term, ("a".repeat(length) + "b").as_bytes());
+            let (seen, _) = history.read(term.output_snapshot(), None, None);
+            term.resize(TermSize::new(length + 2, 3));
+            if width == 2 {
+                term.resize(TermSize::new(2, 3));
+            }
+            let (seen, out) = history.read(term.output_snapshot(), Some(seen), None);
+            assert_eq!(out, NewOutput::Lines(vec![]));
+            parser.advance(&mut term, b"!\r\n");
+            if width != 2 {
+                term.resize(TermSize::new(2, 3));
+            }
+            let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+            assert_eq!(out, NewOutput::Lines(vec!["!".into()]));
+        }
+    }
+
+    #[test]
+    fn rewrapping_an_unchanged_prefix_preserves_a_distant_edit() {
+        let (mut term, mut parser, mut history) = output_reader(2, 404);
+        let initial = "a".repeat(404) + "b\x1b[403Hx\x1b[203;2H";
+        parser.advance(&mut term, initial.as_bytes());
+        let (seen, _) = history.read(term.output_snapshot(), None, None);
+        parser.advance(&mut term, b"\x1b[403;2H!\x1b[203;2H");
+        term.resize(TermSize::new(406, 404));
+        term.resize(TermSize::new(2, 404));
+        parser.advance(&mut term, b"\x1b[404H");
+        let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+        assert_eq!(out, NewOutput::Lines(vec!["!".into()]));
+    }
+
+    #[test]
     fn narrowing_a_join_still_reports_changes_inside_the_prefix() {
         for (width, edit, changed, tail) in [
             (804, "\x1b[Dc", vec![], "c!"),
@@ -2466,6 +2524,28 @@ mod tests {
             let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
             assert_eq!(&out, want);
         }
+    }
+
+    #[test]
+    fn widening_a_clipped_command_keeps_unrelated_edits() {
+        let (mut term, mut parser, mut history) = output_reader(8, 600);
+        parser.advance(&mut term, &b"abcdefgh".repeat(195));
+        parser.advance(&mut term, b"\x1b[301H");
+        parser.advance(&mut term, &b"old\r\n".repeat(199));
+        parser.advance(&mut term, b"\x1b[H");
+        let (seen, _) = history.read(term.output_snapshot(), None, None);
+        parser.advance(&mut term, b"\x1b[301H");
+        parser.advance(&mut term, &b"\x1b[3C!\r\n".repeat(199));
+        parser.advance(&mut term, b"\x1b[200Habcdefgh");
+        let input = term.mark_cursor_line();
+        parser.advance(&mut term, b"ij\r\n\x1b[201HXX\x1b[H");
+        let (seen, _) = history.read(term.output_snapshot(), Some(seen), Some(input));
+        term.resize(TermSize::new(16, 600));
+        parser.advance(&mut term, b"\x1b[402H");
+        let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+        let mut expected = vec!["!".to_owned(); 200];
+        expected[0] = "XX".into();
+        assert_eq!(out, NewOutput::Lines(expected));
     }
 
     #[test]

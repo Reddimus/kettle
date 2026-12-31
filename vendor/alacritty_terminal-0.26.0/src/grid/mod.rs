@@ -613,7 +613,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
 
     /// Preserve history through resize, then apply the limit on new output.
     pub fn update_history_on_growth(&mut self, history_size: usize) {
-        self.revision.bump();
+        self.mark_resize();
         self.max_scroll_limit = max(self.max_scroll_limit, history_size);
         self.history_limit_on_growth = Some(history_size);
     }

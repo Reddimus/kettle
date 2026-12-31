@@ -185,6 +185,15 @@ impl PreviousRow {
     /// Already observed, but outside the rows retained for comparison.
     pub const UNTRACKED: u64 = 0;
 
+    fn matches_prefix(&self, prefix: &[u64]) -> bool {
+        self.hashes.len() >= prefix.len()
+            && self
+                .hashes
+                .iter()
+                .zip(prefix)
+                .all(|(&new, &old)| old == Self::UNTRACKED || new == old)
+    }
+
     fn remap(origin: &OutputRow, first: u64, saved: &mut VecDeque<Self>, blank: u64) -> Self {
         let index = |row: u64| usize::try_from(row.checked_sub(first)?).ok();
         if origin.edited == usize::MAX {
@@ -526,8 +535,9 @@ impl<T> ObservedOutput<T> {
         }
         let blank = PreviousRow::default();
         let old = self.previous(row).unwrap_or(&blank);
+        let current = self.capture.unwrap()(cells);
         // An echoed command can fill the window without adding any output.
-        if self.capture.unwrap()(cells).hashes != old.hashes
+        if (current.hashes.len() != old.hashes.len() || !current.matches_prefix(&old.hashes))
             && cells
                 .into_iter()
                 .any(|c| !c.is_empty() && !c.flags().contains(Flags::COMMAND_ECHO))
@@ -701,13 +711,13 @@ impl<T> ObservedOutput<T> {
         // Keep it as a replacement only while it still matches the screen.
         let mut joined = 0;
         if first == line
-            && line == grid.cursor.point.line
+            && line <= grid.bottommost_line()
             && let Some(old) = self.rows.front()
             && old.joined > OUTPUT_READ_ROWS
             && old.joined < grid.columns()
             && let Some(prefix) = old.hashes.get(..old.joined)
             && grid.with_row(line, |cells| {
-                self.capture.unwrap()(cells).hashes.starts_with(prefix)
+                self.capture.unwrap()(cells).matches_prefix(prefix)
             })
         {
             joined = old.joined;
@@ -1379,6 +1389,49 @@ impl Grid<Cell> {
 }
 
 impl<T: GridCell + Default + PartialEq> Grid<T> {
+    // A resize and its history budget invalidate cached selections, but
+    // consecutive resizes can still share a reflow until the next write.
+    pub(super) fn mark_resize(&mut self) -> u64 {
+        let before = self.revision();
+        self.mark_changed();
+        let after = self.revision();
+        if let Some(output) = &mut self.output
+            && let Some(OutputChange::Reflow { revision, .. }) = &mut output.pending
+            && *revision == before
+        {
+            *revision = after;
+        }
+        after
+    }
+
+    #[cold]
+    pub(super) fn discard_tail(&mut self, lines: Range<Line>) {
+        let bottom = self.document_row(lines.start);
+        let current = self.revision();
+        // Tall panes count blank padding toward the observed bottom. Trim
+        // the pending layout without splitting a word at this width.
+        if let Some(output) = &mut self.output
+            && bottom > output.saved_above().end
+            && let Some(OutputChange::Reflow {
+                revision,
+                from,
+                ends,
+                below,
+                ..
+            }) = &mut output.pending
+            && *revision == current
+            && (lines.start.0..lines.end.0).all(|i| self.raw[Line(i)].occupied() == 0)
+        {
+            ends.truncate((bottom - *from) as usize);
+            below.retain(|(row, _)| *row < bottom);
+            output.distant.retain(|(row, _)| *row < bottom);
+            output.redraws.retain(|range| range.start < bottom);
+            self.after_break = self.after_break.min(bottom);
+        } else if self.tracks_output() || bottom < self.after_break {
+            self.record_erase(lines, 0);
+        }
+    }
+
     // A partial scroll or reflow can mix finished and unfinished text on one row.
     pub(super) fn mark_completed(&mut self, mut rows: Range<u64>) -> Option<Range<u64>> {
         let output = self.output.as_ref().unwrap();
@@ -1854,7 +1907,9 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             let window = projected.as_mut().unwrap_or(&mut output);
             window.apply();
             for first in clipped {
-                let count = (first.saturating_sub(window.reader) as usize).min(window.rows.len());
+                // Trailing blank rows have no saved hashes, but still separate logical lines.
+                let count = first.saturating_sub(window.reader) as usize;
+                debug_assert!(count <= OUTPUT_READ_ROWS);
                 if let Some(start) = (0..count)
                     .rev()
                     .find(|&i| boundary(window.reader + i as u64).is_some())
@@ -1862,7 +1917,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                     for i in start..count {
                         saved
                             .entry(window.reader + i as u64)
-                            .or_insert_with(|| window.rows[i].clone());
+                            .or_insert_with(|| window.rows.get(i).cloned().unwrap_or_default());
                     }
                 }
             }

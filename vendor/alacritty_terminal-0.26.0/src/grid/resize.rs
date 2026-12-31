@@ -32,8 +32,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         T: ResetDiscriminant<D>,
         D: PartialEq,
     {
-        let revision = self.revision();
-        self.mark_changed();
+        let revision = self.mark_resize();
         // Resize can scroll internally; only output may enforce this budget.
         let history_limit_on_growth = self.history_limit_on_growth.take();
         // Use empty template cell for resetting cells due to resize.
@@ -71,7 +70,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             }
         }
 
-        if !reflow && columns < self.columns {
+        if !reflow && columns < self.columns && self.tracks_output() {
             self.record_erase(Line(0)..Line(self.lines as i32), columns);
         }
         let from_top = above_view.map_or(0, |above| self.total_lines() - above);
@@ -372,7 +371,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
 
         let retained = self.lines - required_scrolling;
         if target < retained {
-            self.record_erase(Line(target as i32)..Line(retained as i32), 0);
+            self.discard_tail(Line(target as i32)..Line(retained as i32));
         }
         self.raw.rotate((self.lines - target) as isize);
         self.raw.shrink_visible_lines(target);
