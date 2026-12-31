@@ -104,14 +104,22 @@ fn previous_row(cells: &Row<Cell>) -> PreviousRow {
     }
 }
 
-fn unread_from(old: &PreviousRow, cells: &Row<Cell>) -> usize {
-    let current = prefixes(cells);
-    let n = old.hashes.len().min(current.len());
+fn unread_from(old: &PreviousRow, cells: &Row<Cell>, archived: bool) -> usize {
+    let n = old.hashes.len().min(cells.output_length().0);
     // Spaces can clear part of a row in the same update that completes it.
     let blank = cell_hash(&Cell::default());
-    let matching = current
+    let matching = cells
+        .into_iter()
+        .take(n)
         .zip(&old.hashes)
-        .take_while(|(new, old)| new == *old || *new == blank || **old == PreviousRow::UNTRACKED)
+        .take_while(|(cell, old)| {
+            // A discarded redraw must not restart speech at an already read suffix.
+            if archived && !cell.flags.contains(Flags::COMPLETED_OUTPUT) {
+                return true;
+            }
+            let new = cell_hash(cell);
+            new == **old || new == blank || **old == PreviousRow::UNTRACKED
+        })
         .count();
     if matching == n {
         n
@@ -126,14 +134,19 @@ fn unread_from(old: &PreviousRow, cells: &Row<Cell>) -> usize {
     }
 }
 
-fn already_read(old: Option<&PreviousRow>, cells: &Row<Cell>, command: bool) -> bool {
+fn already_read(
+    old: Option<&PreviousRow>,
+    cells: &Row<Cell>,
+    command: bool,
+    archived: bool,
+) -> bool {
     let len = cells.output_length().0;
     if len == 0 && command {
         return true;
     }
     if let Some(old) = old
         && (old.wrapped || len > 0 && !wraps(cells))
-        && unread_from(old, cells) == len
+        && unread_from(old, cells, archived) == len
     {
         return true;
     }
@@ -179,6 +192,15 @@ impl OutputHistory {
             .screen_lines()
             .saturating_sub(line.0 as usize)
             .min(OUTPUT_READ_ROWS as usize);
+        // A background refresh can catch a repaint before its accent or width selector.
+        let repaint = saved.repaint_columns();
+        let mut pending = Vec::new();
+        if seen.is_none()
+            && !repaint.is_empty()
+            && let Some(old) = saved.previous(row)
+        {
+            pending.extend(repaint.clone().map_while(|i| old.hashes.get(i).copied()));
+        }
         let (back, output) = if seen.is_some() {
             let (_, output) = read_output(grid, seen, input, Some(saved));
             let left = row.saturating_sub(saved.reader) as usize;
@@ -255,6 +277,14 @@ impl OutputHistory {
             saved.rows.push_front(old);
             ControlFlow::<()>::Continue(())
         });
+        if !pending.is_empty() {
+            let hashes = &mut saved.rows[0].hashes;
+            let end = repaint.start + pending.len();
+            if hashes.len() < end {
+                hashes.resize(end, cell_hash(&Cell::default()));
+            }
+            hashes[repaint.start..end].copy_from_slice(&pending);
+        }
         // A downward jump can bring untouched rows from beyond the original window.
         let below = row.max(saved.reader + OUTPUT_READ_ROWS);
         let end = saved.bottom.min(row + limit as u64);
@@ -303,7 +333,7 @@ impl OutputHistory {
                 for (i, previous) in saved.above.iter_mut().rev().take(touched).enumerate() {
                     if previous.crossed {
                         previous.crossed = grid.with_row(line - (i + 1), |cells| {
-                            unread_from(previous, cells) < cells.output_length().0
+                            unread_from(previous, cells, false) < cells.output_length().0
                         });
                     }
                 }
@@ -333,7 +363,6 @@ impl OutputHistory {
             let from = dirty.start.saturating_sub(row) as usize;
             let end = saved.rows.len().min(dirty.end.saturating_sub(row) as usize);
             if from < end {
-                let repaint = saved.repaint_columns();
                 let _ = grid.visit_rows(line + from..line + end, |at, cells| {
                     let previous = &mut saved.rows[(at - line).0 as usize];
                     // After reflow the cursor may land just past a joined prefix.
@@ -403,6 +432,8 @@ fn read_output(
     }
     let line_of = |row: u64| Line(((row - origin) as i64 - history as i64) as i32);
     let previous = |row| prior?.previous(row);
+    let archived =
+        |row| prior.is_some_and(|saved| saved.archived.iter().any(|lines| lines.contains(&row)));
     // A resize can leave the first reply inside the command and carry its
     // old suffix onto another row. Count just the rows with new output.
     let mut count = now.row - first;
@@ -411,7 +442,12 @@ fn read_output(
         let stop = now.row.min(end.saturating_add(OUTPUT_READ_ROWS + 1));
         let _ = grid.visit_rows(line_of(first)..line_of(stop), |line, cells| {
             let row = (origin + history).saturating_add_signed(i64::from(line.0));
-            if already_read(previous(row), cells, input.is_some_and(|end| row <= end)) {
+            if already_read(
+                previous(row),
+                cells,
+                input.is_some_and(|end| row <= end),
+                archived(row),
+            ) {
                 count -= 1;
                 if first == row {
                     first += 1;
@@ -431,11 +467,10 @@ fn read_output(
     let (mut text, mut lines) = (String::new(), Vec::new());
     let _ = grid.visit_rows(line_of(first)..line_of(now.row), |line, cells| {
         let row = (origin + history).saturating_add_signed(i64::from(line.0));
-        let archived =
-            prior.is_some_and(|saved| saved.archived.iter().any(|lines| lines.contains(&row)));
+        let archived = archived(row);
         text.clear();
         let from = if let Some(old) = previous(row) {
-            unread_from(old, cells)
+            unread_from(old, cells, archived)
         } else if prior.is_some_and(|p| row >= p.reader + OUTPUT_READ_ROWS && row < p.bottom) {
             // A longer jump can leave a short unread tail beyond the saved
             // rows. Only edits in that part of the old viewport are new.
@@ -1207,6 +1242,25 @@ mod tests {
     }
 
     #[test]
+    fn a_background_refresh_keeps_only_the_pending_grapheme() {
+        for (initial, paint, finish) in [
+            ("Cafe\u{301}", "\rCafe", "\u{301}"),
+            ("Olde\u{301}", "\rCafe", "\u{301}"),
+            ("\x1b[?2027h❤\u{fe0f}", "\r❤", "\u{fe0f}"),
+            ("\x1b[?2027h⌚\u{fe0e}界", "\r⌚", "\u{fe0e}界"),
+        ] {
+            let (mut term, mut parser, mut history) = output_reader(40, 4);
+            parser.advance(&mut term, initial.as_bytes());
+            history.read(term.output_snapshot(), None, None);
+            parser.advance(&mut term, paint.as_bytes());
+            let (seen, _) = history.read(term.output_snapshot(), None, None);
+            parser.advance(&mut term, format!("{finish} ready\r\n").as_bytes());
+            let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+            assert_eq!(out, NewOutput::Lines(vec!["ready".into()]), "{initial}");
+        }
+    }
+
+    #[test]
     fn returning_to_column_zero_ends_a_combining_repaint() {
         let result = "E\u{301}clair ready";
         check_repaint("E\u{301}clair", &["\rE"], "\u{301}clair ready", "ready");
@@ -1816,6 +1870,9 @@ mod tests {
         let split = "ok\r\n12345678\x1b[2H\r\n\x1b[H";
         let pushed = "123456789abcd\x1b[H\r\n\x1b[H";
         let redraw = "\x1b[2H\r\n\x1b[H12345678\x1b[H\r\n";
+        let clipped = "ok\r\n12345678\r\n\x1b[2H\x1b[2L\x1b[H";
+        let scrolled = "12345678\r\n\x1b[3T";
+        let long = "a".repeat(4 * (OUTPUT_READ_ROWS as usize + 2));
         for (initial, write, columns, tail, want) in [
             ("ABCDE\r\n\x1b[2H", "X", 8, clear, &[][..]),
             ("", split, 5, "\x1b[2J", &["ok", "1234"]),
@@ -1823,6 +1880,10 @@ mod tests {
             ("", redraw, 6, clear, &["1234"]),
             ("", edit, 3, clear, &["56", "78"]),
             ("", &format!("{edit}{clear}"), 5, "", &["5", "678"]),
+            ("", clipped, 5, "\x1b[2J", &["ok", "1234"]),
+            ("", scrolled, 2, clear, &["12", "34"]),
+            (scrolled, "\x1b[4HX23", 2, clear, &[]),
+            (&long, "bbbbcccc", 5, clear, &[]),
         ] {
             let (mut term, mut parser, mut history) = output_reader(4, 4);
             parser.advance(&mut term, initial.as_bytes());
@@ -1836,6 +1897,43 @@ mod tests {
             };
             assert_eq!(out, want, "{write:?}");
         }
+    }
+
+    #[test]
+    fn narrowing_over_blank_rows_preserves_the_last_break_and_redraws() {
+        let completed = "123456\r\n\r\n\r\n\x1b[H";
+        let redraw = "abcdef\r\nfoo\r\nbar\r\n\x1b[3H   \x1b[2H   \x1b[H123456";
+        let lines = vec!["12".into(), "34".into(), "56".into()];
+        for (write, want) in [(completed, lines), (redraw, vec![])] {
+            let (mut term, mut parser, mut history) = output_reader(6, 4);
+            let (seen, _) = history.read(term.output_snapshot(), None, None);
+            parser.advance(&mut term, write.as_bytes());
+            term.resize(TermSize::new(2, 4));
+            parser.advance(&mut term, b"\x1b[H\x1b[2J");
+            let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+            assert_eq!(out, NewOutput::Lines(want));
+        }
+    }
+
+    #[test]
+    fn reflow_keeps_completed_text_across_the_hot_ring_boundary() {
+        use alacritty_terminal::grid::{ColdConfig, cold::codec::Caps, with_cold_config};
+
+        let cold = ColdConfig {
+            hot: Some(1),
+            caps: Caps::PRODUCT,
+        };
+        let (mut term, mut parser, mut history) =
+            with_cold_config(Some(cold), || output_reader(2, 4));
+        let (seen, _) = history.read(term.output_snapshot(), None, None);
+        parser.advance(&mut term, b"abcdefghijkl\r\n\x1b[HX");
+        term.resize(TermSize::new(4, 4));
+        parser.advance(&mut term, b"\x1b[H\x1b[2J");
+        let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+        assert_eq!(
+            out,
+            NewOutput::Lines(vec!["abcd".into(), "ef".into(), "ijkl".into()])
+        );
     }
 
     #[test]
@@ -1937,6 +2035,20 @@ mod tests {
     }
 
     #[test]
+    fn an_unfinished_overwrite_does_not_replay_a_completed_suffix() {
+        let clear = b"\x1b[?69h\x1b[12;13s\x1b[S\x1b[?69l\x1b[HXX\x1b[2J";
+        for (append, want) in [("", vec![]), ("\x1b[1;16Hready\r\n", vec!["ready".into()])] {
+            let (mut term, mut parser, mut history) = output_reader(40, 4);
+            parser.advance(&mut term, b"OK secret\r\n\x1b[1;10H");
+            let (seen, _) = history.read(term.output_snapshot(), None, None);
+            parser.advance(&mut term, append.as_bytes());
+            parser.advance(&mut term, clear);
+            let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+            assert_eq!(out, NewOutput::Lines(want));
+        }
+    }
+
+    #[test]
     fn clipping_both_wide_glyphs_preserves_completed_spaces() {
         let out = cleared_margin_output("foo  bar\r\n\x1b[3G界界", "\x1b[4;5s\x1b[S");
         assert_eq!(out, NewOutput::Lines(vec!["foo  bar".into()]));
@@ -1965,6 +2077,7 @@ mod tests {
 
     #[test]
     fn clearing_after_a_margin_scroll_keeps_completed_output() {
+        let move_bar = "\x1b[6;8s\x1b[S";
         for (text, scroll, want) in [
             ("done\r\n", "\x1b[T\x1b[2Hd", vec!["done".into()]),
             ("done\r\n", "\x1b[T\x1b[100;2;1;2;1$x", vec!["done".into()]),
@@ -2006,6 +2119,8 @@ mod tests {
                 vec!["a b".into()],
             ),
             ("foo  bar\r\n", "\x1b[4;5s\x1b[S", vec!["foo  bar".into()]),
+            ("foo  \r\n     bar\r\n", move_bar, vec!["foo  bar".into()]),
+            ("foo\r\n     bar\r\n", move_bar, vec!["foobar".into()]),
             ("fooxxbar\r\n", "\x1b[4;5s\x1b[S", vec!["foobar".into()]),
             (
                 "foo  bar\r\n\x1b[4Gxx",

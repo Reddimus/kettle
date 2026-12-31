@@ -1090,14 +1090,25 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         {
             return false;
         }
+        // A wrap can straddle a small hot ring. Its cold prefix needs the
+        // same completion flags before reflow joins it to a redraw.
         let top = self.document_row(Line(0));
-        for row in rows.start..rows.end.min(self.after_break) {
+        let line_of = |row: u64| Line((row as i64 - top as i64) as i32);
+        let start = line_of(rows.start);
+        if self.raw.is_cold_line(start) {
+            self.raw.promote_to(start);
+        }
+        let first = rows.start.max(self.document_row(self.ring_top_line()));
+        for row in first..rows.end.min(self.after_break) {
             if unfinished().any(|range| range.contains(&row)) {
                 continue;
             }
-            let line = Line((row as i64 - top as i64) as i32);
-            let cells = &mut self.raw[line][..];
-            for cell in cells.iter_mut().rev().skip_while(|cell| cell.is_empty()) {
+            let cells = &mut self.raw[line_of(row)][..];
+            for cell in cells
+                .iter_mut()
+                .rev()
+                .skip_while(|cell| cell.is_empty() && !cell.flags().contains(Flags::DRAWN))
+            {
                 cell.flags_mut().insert(Flags::COMPLETED_OUTPUT);
             }
         }
@@ -1280,14 +1291,30 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                 command.end = reply.saturating_sub(1);
             }
         }
-        self.after_break = boundary(self.after_break).unwrap_or(mapped.max(self.history_origin));
+        // Narrowing can consume blank rows below the cursor. Their boundaries
+        // fall at the new bottom, unlike lines lost above the saved window.
+        let remap_end = |row| {
+            let past = before.partition_point(|&start| start < row);
+            let index = (past + new).checked_sub(old)?;
+            after.get(index).or_else(|| after.last()).copied()
+        };
+        self.after_break = if before
+            .first()
+            .is_some_and(|&first| self.after_break < first)
+        {
+            self.history_origin
+        } else if after.is_empty() {
+            mapped.max(self.history_origin)
+        } else {
+            remap_end(self.after_break).unwrap_or(self.history_origin)
+        };
         if !self.output.as_ref().unwrap().distant.is_empty() {
             self.reflow_distant(boundary);
         }
         let output = self.output.as_mut().unwrap();
         let remap_range = |range: &mut Range<u64>| {
-            let start = containing(range.start).and_then(remap);
-            let end = remap(before.partition_point(|&s| s < range.end));
+            let start = containing(range.start).map_or_else(|| after.first().copied(), remap);
+            let end = remap_end(range.end);
             let (Some(start), Some(end)) = (start, end) else {
                 return false;
             };
@@ -1602,6 +1629,10 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             if !end.wraps {
                 starts.push(cursor.saturating_add_signed(i64::from(at.0 - line.0) + 1));
             }
+        }
+        let bottom = self.document_row(Line(self.lines as i32));
+        if starts.last() != Some(&bottom) {
+            starts.push(bottom);
         }
         let above = starts.partition_point(|&start| start <= cursor);
         (starts, above)
