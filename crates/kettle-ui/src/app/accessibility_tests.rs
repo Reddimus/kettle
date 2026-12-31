@@ -1724,6 +1724,14 @@ fn accessibility_replacing_a_suffix_announces_only_the_replacement() {
 }
 
 #[test]
+fn accessibility_announces_a_restored_word_only_after_a_different_write() {
+    let read = |text| observed_output(&[("foo\r", false), (text, true)]);
+    assert!(read("foo\rfoo\r\n").is_empty());
+    assert_eq!(read("bar\rfoo\r\n"), ["foo"]);
+    assert_eq!(read("foz\rfoo\r\n"), ["foo"]);
+}
+
+#[test]
 fn accessibility_erasing_a_word_allows_the_same_word_again() {
     for erase in [
         "\x1b[3X",

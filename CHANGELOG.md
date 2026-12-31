@@ -16,7 +16,8 @@ condensed to user-visible changes; for the full original notes, run
 
 - Screen reader announcements no longer lose the start of a line when output
   arrives in pieces, or repeat earlier text when a carriage return and newline
-  arrive separately after a pane gains focus. Scrolling and resizing keep
+  arrive separately after a pane gains focus. Restoring a word after an
+  overwrite announces it once. Scrolling and resizing keep
   unread edits separate from unchanged status lines and command echoes.
   Burst counts include edits near the bottom of tall panes. Replacing a wide
   character after focus returns no longer hides the next character from the

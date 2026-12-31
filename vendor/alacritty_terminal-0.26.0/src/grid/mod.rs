@@ -981,7 +981,7 @@ impl<T> Grid<T> {
     #[cold]
     fn record_replacement(&mut self) {
         let output = self.output.as_mut().unwrap();
-        let repaint = output.cancel_repaint();
+        let repaint = output.cancel_repaint(self.columns);
         let Point { line: row, column } = repaint.point;
         output.touch(row..row + 1);
         if repaint.redraw {
@@ -1422,9 +1422,13 @@ impl Grid<Cell> {
                 } else {
                     pending.as_ref().and_then(|prior| prior.next.clone())
                 };
+                let mut background = pending
+                    .as_ref()
+                    .map_or([PreviousRow::UNTRACKED; 3], |prior| prior.background);
                 let (column, mut cell) = if marks.is_empty()
                     && let Some(spacer) = next.take()
                 {
+                    background = [background[1], background[2], PreviousRow::UNTRACKED];
                     (Column(i + 1), spacer)
                 } else {
                     let mut cell = old.clone();
@@ -1438,9 +1442,7 @@ impl Grid<Cell> {
                     point: Point::new(row, column),
                     cell,
                     next,
-                    background: pending
-                        .as_ref()
-                        .map_or([PreviousRow::UNTRACKED; 3], |prior| prior.background),
+                    background,
                     displaced: false,
                     edit,
                     redraw,
@@ -1450,6 +1452,8 @@ impl Grid<Cell> {
                 output.repaint = Some(Box::new(repaint));
                 continue;
             }
+            let overwrite =
+                !old.is_output_blank() && !flags.contains(Flags::LEADING_WIDE_CHAR_SPACER);
             // A canceled width change must restore the neighbor seen in the background.
             if let Some(prior) = pending {
                 self.output.as_mut().unwrap().repaint = Some(prior);
@@ -1466,6 +1470,8 @@ impl Grid<Cell> {
             if edit {
                 let start = i.saturating_sub(usize::from(spacer));
                 self.record_edit(point.line, Column(start)..Column(i + 1), 0);
+            } else if overwrite {
+                self.output.as_mut().unwrap().overwrite(row, i);
             }
         }
         flags | completed

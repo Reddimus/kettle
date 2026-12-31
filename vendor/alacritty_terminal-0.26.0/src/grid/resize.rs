@@ -63,6 +63,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             // Extending the untouched tail across unread history would hide new replies.
             let bottom = self.document_row(Line(self.lines as i32));
             if let Some(output) = &mut self.output {
+                output.remap_evicted(bottom - self.lines as u64..bottom, |_| true);
                 let saved = output.saved_rows().end;
                 if bottom > saved && old_bottom <= saved.max(output.bottom) {
                     output.bottom = bottom;
@@ -381,6 +382,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         self.lines = target;
         let bottom = self.document_row(Line(self.lines as i32));
         if let Some(output) = &mut self.output {
+            output.remap_evicted(bottom - self.lines as u64..bottom, |_| true);
             output.bottom = output.bottom.min(bottom);
         }
     }
