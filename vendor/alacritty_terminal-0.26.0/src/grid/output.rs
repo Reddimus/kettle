@@ -18,8 +18,10 @@ impl OutputSnapshot<'_> {
     }
 
     /// Read the saved prefixes in their current layout and replace them for the next read.
+    /// An unfocused read establishes a new baseline, including rows outside the saved window.
     pub fn read<R>(
         self,
+        focused: bool,
         blank: u64,
         capture: fn(&Row<Cell>) -> PreviousRow,
         read: impl FnOnce(&Grid<Cell>, &mut ObservedOutput) -> R,
@@ -31,19 +33,30 @@ impl OutputSnapshot<'_> {
         let end = grid.document_row(Line(grid.screen_lines() as i32));
         let edge = reader + OUTPUT_READ_ROWS as u64;
         // A cursor jump can leave an unfinished edit on either side of the next window.
-        if output.capture.is_some() && (reader != output.reader || end > edge) {
+        if focused && output.capture.is_some() && (reader != output.reader || end > edge) {
             let saved = output.saved_rows();
             let top = reader.saturating_sub(OUTPUT_READ_ROWS as u64);
-            let above = saved.start.max(grid.history_origin)..top.min(output.reader);
-            let below = edge.max(saved.start)..end.min(saved.end);
-            // A full scroll can expose new rows even if the cursor returns to the reader.
-            let added = edge.max(saved.end).max(output.bottom)..end;
-            for row in above.chain(below).chain(added) {
+            // Eviction can affect rows entering the window as well as those leaving it.
+            let lower = edge.min(saved.end);
+            let keep = |row, output: &mut ObservedOutput| {
+                let line = Line((row as i64 - grid.document_row(Line(0)) as i64) as i32);
+                grid.with_row(line, |cells| output.keep_edit(row, cells, lower));
+            };
+            for row in saved.start.max(grid.history_origin)..top.min(output.reader) {
                 if output.distant.len() == OUTPUT_READ_ROWS {
                     break;
                 }
-                let line = Line((row as i64 - grid.document_row(Line(0)) as i64) as i32);
-                grid.with_row(line, |cells| output.keep_edit(row, cells));
+                keep(row, &mut output);
+            }
+            for row in edge.max(saved.start)..end.min(saved.end) {
+                keep(row, &mut output);
+            }
+            // A full scroll can expose new rows even if the cursor returns to the reader.
+            for row in edge.max(saved.end).max(output.bottom)..end {
+                if output.bottom_capped {
+                    break;
+                }
+                keep(row, &mut output);
             }
         }
         output.blank = blank;
@@ -56,10 +69,13 @@ impl OutputSnapshot<'_> {
         }
         let result = read(grid, &mut output);
         output.reader = reader;
-        output.bottom = if end > edge {
+        output.bottom_capped &= focused && end > edge;
+        output.bottom = if output.bottom_capped {
+            output.bottom.min(end)
+        } else if end > edge {
             end
         } else if !output.rows.is_empty() {
-            output.reader + output.rows.len() as u64
+            reader + output.rows.len() as u64
         } else {
             0
         };
@@ -273,6 +289,8 @@ pub struct ObservedOutput<T = Cell> {
     replacements: Vec<(u64, PreviousRow)>,
     pub(super) repaint: Option<Box<super::Repaint>>,
     pub(super) displaced_blank: bool,
+    // Rows past a discarded edit or command must stay unread across refreshes.
+    bottom_capped: bool,
     reflowed: bool,
     blank: u64,
     pending: Option<OutputChange>,
@@ -358,10 +376,10 @@ impl<T> ObservedOutput<T> {
         if !self.distant_row(row) || self.distant_index(row).is_some() {
             return;
         }
-        self.save_distant(row, self.capture.unwrap()(cells));
+        self.save_distant(row, self.capture.unwrap()(cells), self.saved_rows().end);
     }
 
-    fn keep_edit(&mut self, row: u64, cells: &Row<T>)
+    fn keep_edit(&mut self, row: u64, cells: &Row<T>, edge: u64)
     where
         T: GridCell,
     {
@@ -376,22 +394,27 @@ impl<T> ObservedOutput<T> {
                 .into_iter()
                 .any(|c| !c.is_empty() && !c.flags().contains(Flags::COMMAND_ECHO))
         {
-            self.save_distant(row, old.clone());
+            self.save_distant(row, old.clone(), edge);
         }
     }
 
-    fn save_distant(&mut self, row: u64, old: PreviousRow) {
+    fn save_distant(&mut self, row: u64, old: PreviousRow, edge: u64) {
         if self.distant.len() == OUTPUT_READ_ROWS {
             let (at, _) = self.distant.pop_front().unwrap();
-            if at >= self.saved_rows().end {
-                // Forget the prefix, but keep the edit distinct from untouched gaps.
-                merge_range(&mut self.evicted, at..at + 1);
-                if self.evicted.len() > OUTPUT_READ_ROWS {
-                    self.bottom = self.bottom.min(self.evicted.pop().unwrap().start);
-                }
+            if at >= edge {
+                self.evict(at);
             }
         }
         self.distant.push_back((row, old));
+    }
+
+    // Forget the prefix, but keep the edit distinct from untouched gaps.
+    fn evict(&mut self, row: u64) {
+        merge_range(&mut self.evicted, row..row + 1);
+        if self.evicted.len() > OUTPUT_READ_ROWS {
+            self.bottom = self.bottom.min(self.evicted.pop().unwrap().start);
+            self.bottom_capped = true;
+        }
     }
 
     /// The original grapheme and any neighbor temporarily displaced by its repaint.
@@ -818,6 +841,7 @@ impl<T> Grid<T> {
             && rows.start < output.bottom
             && output.bottom <= rows.end
         {
+            output.bottom_capped = true;
             output.bottom = if rows.start > output.saved_above().end {
                 rows.start
             } else {
@@ -881,15 +905,19 @@ impl<T> Grid<T> {
         }
         let mut incoming = 0..0;
         if let Some(output) = &mut self.output {
-            if delta > 0 && rows.start < output.bottom && output.bottom < rows.end {
-                output.bottom = (output.bottom + delta as u64).min(rows.end);
+            let bottom = output.bottom;
+            if rows.start < bottom && bottom < rows.end {
+                output.bottom = bottom
+                    .saturating_add_signed(i64::from(delta))
+                    .clamp(rows.start, rows.end);
             }
+            let end = rows.end.min(bottom.max(output.bottom));
             if !output.replacements.is_empty() {
                 output.apply();
             }
             let saved = output.saved_rows();
             if rows.start < saved.start && saved.start < rows.end
-                || rows.start < saved.end && saved.end < rows.end.min(output.bottom)
+                || rows.start < saved.end && saved.end < end
             {
                 output.apply();
                 let saved = output.saved_rows();
@@ -902,9 +930,7 @@ impl<T> Grid<T> {
                     .start
                     .max(rows.start)
                     .max(saved.end.saturating_sub(count))
-                    ..saved
-                        .end
-                        .min(rows.end.min(output.bottom).saturating_sub(count));
+                    ..saved.end.min(end.saturating_sub(count));
                 let outgoing;
                 (incoming, outgoing) = if delta > 0 {
                     (upper, lower)
@@ -912,7 +938,8 @@ impl<T> Grid<T> {
                     (lower, upper)
                 };
                 for row in outgoing {
-                    output.keep_edit(row, &self.raw[lines.start + (row - rows.start) as usize]);
+                    let line = lines.start + (row - rows.start) as usize;
+                    output.keep_edit(row, &self.raw[line], saved.end);
                 }
             }
             output.distant.retain_mut(|(at, old)| {
@@ -945,13 +972,13 @@ impl<T> Grid<T> {
             let saved = output.saved_rows();
             for at in incoming.start.max(saved.start)..incoming.end.min(saved.end) {
                 let source = lines.start + (at - rows.start) as usize - delta;
-                let old = output
-                    .distant_index(at)
-                    .and_then(|i| output.distant.remove(i))
-                    .map_or_else(
-                        || output.capture.unwrap()(&self.raw[source]),
-                        |(_, old)| old,
-                    );
+                let old = if let Some(i) = output.distant_index(at) {
+                    output.distant.remove(i).unwrap().1
+                } else if delta > 0 || output.untouched(at) {
+                    output.capture.unwrap()(&self.raw[source])
+                } else {
+                    PreviousRow::default()
+                };
                 output.set_previous(at, old);
             }
         }
@@ -1024,13 +1051,16 @@ impl Grid<Cell> {
         if let Some(i) = output.distant_index(dest) {
             output.distant.remove(i);
         }
-        if source.is_some() && !moved.hashes.is_empty() {
-            output.bottom = output.bottom.max(dest + 1);
-        }
-        if output.saved_rows().contains(&dest) {
+        let saved = output.saved_rows();
+        if saved.contains(&dest) {
+            if !output.bottom_capped && source.is_some() && !moved.hashes.is_empty() {
+                output.bottom = output.bottom.max(dest + 1);
+            }
             output.set_previous(dest, moved);
-        } else if moved.hashes != output.capture.unwrap()(&self.raw[line]).hashes {
-            output.save_distant(dest, moved);
+        } else if !output.untouched(dest) && !moved.hashes.is_empty()
+            || moved.hashes != output.capture.unwrap()(&self.raw[line]).hashes
+        {
+            output.save_distant(dest, moved, saved.end);
         }
     }
 }
@@ -1222,14 +1252,15 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         // Keep all parts of a line crossing the lower edge when a resize joins them.
         let edge = output.saved_rows().end;
         if self.history_origin < edge
-            && edge < output.bottom.min(bottom)
+            && edge < bottom
+            && output.untouched(edge)
             && output.distant.len() < OUTPUT_READ_ROWS
             && output.distant_index(edge).is_none()
         {
             let line = Line((edge as i64 - top as i64) as i32);
             if self.row_end(line - 1).wraps {
                 output.apply();
-                output.save_distant(edge, self.with_row(line, output.capture.unwrap()));
+                output.save_distant(edge, self.with_row(line, output.capture.unwrap()), edge);
             }
         }
         // A resize can push an edited row past the end of the saved window.
@@ -1243,11 +1274,11 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                     .min(edge.min(output.bottom).max(output.reader))
                     .min(bottom)
             {
-                if output.distant.len() == OUTPUT_READ_ROWS {
-                    break;
+                if row < output.reader && output.distant.len() == OUTPUT_READ_ROWS {
+                    continue;
                 }
                 let line = Line((row as i64 - top as i64) as i32);
-                self.with_row(line, |cells| output.keep_edit(row, cells));
+                self.with_row(line, |cells| output.keep_edit(row, cells, output.reader));
             }
         }
         let mut i = 0;
@@ -1266,7 +1297,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                     .previous(row)
                     .cloned()
                     .unwrap_or_else(|| self.with_row(line, output.capture.unwrap()));
-                output.save_distant(row, old);
+                output.save_distant(row, old, edge);
             };
             if at > self.history_origin && self.row_end(line - 1).wraps {
                 add(at - 1, line - 1);
@@ -1430,7 +1461,10 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         };
         let limit = OUTPUT_READ_ROWS as u64;
         let mut has_more = mark + limit < output.bottom;
-        if output.bottom > 0 {
+        if output.bottom_capped {
+            // Widening can join the first discarded row to its predecessor.
+            output.bottom = containing(output.bottom).and_then(remap).unwrap_or(0);
+        } else if output.bottom > 0 {
             // Narrowing can consume blank lines at the bottom of the old screen.
             if let Some(new) = boundary(output.bottom).or_else(|| {
                 after
@@ -1506,10 +1540,12 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                 && start > row
             {
                 let end = window_end.min(output.bottom).min(top + self.lines as u64);
-                let capture = output.capture.unwrap();
+                let output = self.output.as_ref().unwrap();
                 for at in start.max(self.history_origin)..end {
-                    let line = Line((at as i64 - top as i64) as i32);
-                    below.push((at, self.with_row(line, capture)));
+                    if output.untouched(at) {
+                        let line = Line((at as i64 - top as i64) as i32);
+                        below.push((at, self.with_row(line, output.capture.unwrap())));
+                    }
                 }
             }
             let output = self.output.as_mut().unwrap();
@@ -1561,6 +1597,8 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         let top = self.document_row(Line(0));
         while let Some((at, old)) = saved.pop_first() {
             let Some(row) = boundary(at) else {
+                // The first row of a wrapped edit might not fit in the saved window.
+                output.evict(at);
                 continue;
             };
             if row < self.history_origin {
@@ -1574,11 +1612,16 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                 group.rows.push_back(saved.pop_first().unwrap().1);
             }
             let line = Line((row as i64 - top as i64) as i32);
+            let remaining = OUTPUT_READ_ROWS - output.distant.len();
             let ends = self
                 .row_ends(line..)
-                .take(OUTPUT_READ_ROWS - output.distant.len())
+                .take(remaining + 1)
                 .map(|(_, end)| end);
             group.reflow(row, &[at], self.columns, ends, &output.changes);
+            if group.rows.len() > remaining {
+                group.rows.truncate(remaining);
+                output.evict(at);
+            }
             output.distant.extend((row..).zip(group.rows.drain(..)));
         }
         self.output = Some(output);

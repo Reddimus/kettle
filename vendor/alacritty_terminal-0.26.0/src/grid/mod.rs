@@ -1450,6 +1450,11 @@ impl Grid<Cell> {
                 output.repaint = Some(Box::new(repaint));
                 continue;
             }
+            // A canceled width change must restore the neighbor seen in the background.
+            if let Some(prior) = pending {
+                self.output.as_mut().unwrap().repaint = Some(prior);
+                self.record_replacement();
+            }
             if !changed {
                 self.record_write(point.line);
                 changed = true;

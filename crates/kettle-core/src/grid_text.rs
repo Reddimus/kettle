@@ -164,9 +164,12 @@ impl OutputHistory {
         seen: Option<OutputCursor>,
         input: Option<u64>,
     ) -> (OutputCursor, NewOutput) {
-        snapshot.read(cell_hash(&Cell::default()), previous_row, |grid, saved| {
-            self.read_rows(grid, saved, seen, input)
-        })
+        snapshot.read(
+            seen.is_some(),
+            cell_hash(&Cell::default()),
+            previous_row,
+            |grid, saved| self.read_rows(grid, saved, seen, input),
+        )
     }
 
     fn read_rows(
@@ -467,8 +470,9 @@ fn read_output(
     let mut count = now.row - first;
     if count > OUTPUT_READ_ROWS && prior.is_some() {
         let end = input.unwrap_or(first).max(first);
-        // A window of discarded rows can be interleaved with a window of replies.
-        let stop = now.row.min(end.saturating_add(2 * OUTPUT_READ_ROWS));
+        // A tall viewport can have gaps between edits beyond both saved windows.
+        let limit = (grid.screen_lines() as u64).max(2 * OUTPUT_READ_ROWS);
+        let stop = now.row.min(end.saturating_add(limit));
         let _ = grid.visit_rows(line_of(first)..line_of(stop), |line, cells| {
             let row = (origin + history).saturating_add_signed(i64::from(line.0));
             let old = previous(row);
@@ -1053,15 +1057,22 @@ mod tests {
 
     #[test]
     fn a_distant_edit_survives_a_refresh_before_an_untouched_gap() {
-        for pause in ["", "\x1b[H", "\x1b[100H"] {
+        for pauses in [
+            &[][..],
+            &["\x1b[H"],
+            &["\x1b[100H"],
+            &["\x1b[199H", "\x1b[H"],
+        ] {
             let (mut term, mut parser, mut history) = output_reader(40, 403);
             parser.advance(&mut term, b"\x1b[202Hold\x1b[H");
             let (mut seen, _) = history.read(term.output_snapshot(), None, None);
             parser.advance(&mut term, b"\x1b[201Ha\x1b[203H");
             parser.advance(&mut term, &b"a\r\n".repeat(200));
-            if !pause.is_empty() {
+            for pause in pauses {
                 parser.advance(&mut term, pause.as_bytes());
                 (seen, _) = history.read(term.output_snapshot(), Some(seen), None);
+            }
+            if !pauses.is_empty() {
                 parser.advance(&mut term, b"\x1b[403H");
             }
             let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
@@ -1069,9 +1080,89 @@ mod tests {
         }
     }
 
+    fn focused_reader(height: usize) -> impl FnMut(&str) -> NewOutput {
+        let (mut term, mut parser, mut history) = output_reader(40, height);
+        let (mut seen, _) = history.read(term.output_snapshot(), None, None);
+        move |write| {
+            parser.advance(&mut term, write.as_bytes());
+            let (next, out) = history.read(term.output_snapshot(), Some(seen), None);
+            seen = next;
+            out
+        }
+    }
+
+    #[test]
+    fn a_full_window_keeps_the_tail_exposed_by_scrolling() {
+        let mut read = focused_reader(400);
+        let replies = "a\r\n".repeat(400) + "tail\r\n\x1b[H";
+        assert_eq!(read(&replies), NewOutput::Lines(vec!["a".into(); 2]));
+        let mut expected = vec!["a".into(); 199];
+        assert_eq!(read("\x1b[200H"), NewOutput::Lines(expected.clone()));
+        expected.push("tail".into());
+        assert_eq!(read("\x1b[400H"), NewOutput::Lines(expected));
+    }
+
+    #[test]
+    fn moving_above_a_full_window_keeps_the_first_reply() {
+        let replies = format!("\x1b[206HLOST\x1b[211H{}\x1b[6H", "a\r\n".repeat(200));
+        let lost = NewOutput::Lines(vec!["LOST".into()]);
+        for (pause, finish, expected) in [
+            ("", "\x1b[207H", &lost),
+            ("\x1b[206H", "\r\n", &lost),
+            ("", "\x1b[411H", &NewOutput::Many(201)),
+        ] {
+            let mut read = focused_reader(415);
+            read("\x1b[11H");
+            read(&replies);
+            if !pause.is_empty() {
+                assert_eq!(read(pause), NewOutput::Lines(vec![]));
+            }
+            assert_eq!(&read(finish), expected);
+        }
+    }
+
+    #[test]
+    fn a_refresh_keeps_edits_after_the_last_saved_range() {
+        let edits: String = (201..=1001)
+            .step_by(2)
+            .map(|line| format!("\x1b[{line}Ha"))
+            .collect();
+        for jump in ["\x1b[601H", "\x1b[600;1005r\x1b[S\x1b[r\x1b[600H"] {
+            let mut read = focused_reader(1005);
+            read(&format!("{edits}\x1b[H"));
+            assert_eq!(read(jump), NewOutput::Lines(vec!["a".into(); 200]));
+            assert_eq!(read("\r\n"), NewOutput::Lines(vec!["a".into()]));
+        }
+    }
+
+    #[test]
+    fn evicted_edits_entering_the_window_stay_unread() {
+        let wrapped = "s".repeat(42) + "\x1b[H";
+        for (initial, reply, scroll, width, line) in [
+            ("", "a", "\x1b[2;403r\x1b[S\x1b[r", 40, 200),
+            (wrapped.as_str(), "a", "", 80, 200),
+            ("", "12345678a", "", 8, 602),
+        ] {
+            let (mut term, mut parser, mut history) = output_reader(40, 650);
+            parser.advance(&mut term, initial.as_bytes());
+            let (seen, _) = history.read(term.output_snapshot(), None, None);
+            let replies = format!("{reply}\r\n").repeat(201);
+            parser.advance(
+                &mut term,
+                format!("\x1b[201H{replies}\x1b[H{scroll}").as_bytes(),
+            );
+            term.resize(TermSize::new(width, 650));
+            parser.advance(&mut term, format!("\x1b[{line}H").as_bytes());
+            let (seen, _) = history.read(term.output_snapshot(), Some(seen), None);
+            parser.advance(&mut term, b"\r\n");
+            let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+            assert_eq!(out, NewOutput::Lines(vec!["a".into()]));
+        }
+    }
+
     #[test]
     fn a_jump_over_untouched_rows_does_not_count_as_a_burst() {
-        for (height, replies) in [(205, 198), (402, 0)] {
+        for (height, replies) in [(205, 198), (402, 0), (1005, 0)] {
             let (mut term, mut parser, mut history) = output_reader(40, height);
             parser.advance(&mut term, &b"old\r\n".repeat(height - 1));
             parser.advance(&mut term, b"old\x1b[H");
@@ -1339,6 +1430,10 @@ mod tests {
             ("A\u{301}", "\rA", "\rA\r\n", ""),
             ("A\u{301}", "\rA", "\rA\u{301}\r\n", "A\u{301}"),
             ("\x1b[40GAx\u{301}", "\rx", "\r\n", ""),
+            ("\x1b[?2027h⌚\u{fe0e}f", "\r⌚", "\r f\r\n", "f"),
+            ("\x1b[?2027h⌚\u{fe0e}f", "\r⌚", "\r fz\r\n", "fz"),
+            ("\x1b[?2027h⌚\u{fe0e}界", "\r⌚", "\r 界\r\n", "界"),
+            ("\x1b[?2027h⌚\u{fe0e}界", "\r⌚", "\r 界z\r\n", "界z"),
         ] {
             let (mut term, mut parser, mut history) = output_reader(40, 4);
             parser.advance(&mut term, initial.as_bytes());

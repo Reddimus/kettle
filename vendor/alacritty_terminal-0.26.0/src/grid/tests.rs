@@ -43,7 +43,7 @@ fn a_long_redraw_bounds_the_work_to_find_hard_breaks() {
     let mut term = Term::new(Default::default(), &TermSize::new(80, 4), VoidListener);
     let mut parser: Processor = Processor::new();
     term.output_snapshot()
-        .read(1, |_| PreviousRow::default(), |_, _| {});
+        .read(false, 1, |_| PreviousRow::default(), |_, _| {});
     parser.advance(&mut term, b"A\r\n\x1b[H");
     parser.advance(&mut term, &vec![b'x'; 800_000]);
     term.resize(TermSize::new(81, 4));
