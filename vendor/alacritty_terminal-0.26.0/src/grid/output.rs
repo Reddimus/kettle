@@ -1366,18 +1366,15 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
     }
 
     // A changed continuation needs its whole logical line when a resize joins rows.
-    pub(super) fn complete_distant(&mut self, narrowing: bool) {
+    pub(super) fn complete_distant(&mut self) {
         let output = self.output.as_ref().unwrap();
-        let top = self.document_row(Line(0));
-        let bottom = top + self.screen_lines() as u64;
-        let reader = output.saved_above().end;
-        // The last resize already saved the complete lines crossing the window.
-        if matches!(output.pending, Some(OutputChange::Reflow { .. })) && output.changes.is_empty()
-        {
+        // Consecutive resizes without intervening writes share the same saved lines.
+        if output.pending.is_some() {
             return;
         }
         // The first reflow may widen the grid before a later narrowing.
-        let scan = output.bottom > reader + 1 || narrowing && output.bottom > reader;
+        let reader = output.reader;
+        let scan = output.bottom > reader;
         if !scan
             && output.distant.is_empty()
             && (output.changes.is_empty()
@@ -1386,11 +1383,9 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         {
             return;
         }
+        let top = self.document_row(Line(0));
+        let bottom = top + self.screen_lines() as u64;
         let mut output = self.output.take().unwrap();
-        // Leave consecutive resizes coalesced until we need individual rows.
-        if !output.distant.is_empty() || !output.changes.is_empty() {
-            output.apply();
-        }
         // Keep all parts of a line crossing the lower edge when a resize joins them.
         let edge = output.saved_rows().end;
         if self.history_origin < edge
@@ -1401,7 +1396,6 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         {
             let line = Line((edge as i64 - top as i64) as i32);
             if self.row_end(line - 1).wraps {
-                output.apply();
                 output.save_distant(edge, self.with_row(line, output.capture.unwrap()), edge);
             }
         }
@@ -1587,7 +1581,8 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         let anchor = containing(mark)
             .and_then(|i| Some((i, remap(i)?)))
             .filter(|&(i, start)| {
-                (mapped.saturating_sub(start) < OUTPUT_READ_ROWS as u64
+                (mark == before[i]
+                    || mapped.saturating_sub(start) < OUTPUT_READ_ROWS as u64
                     || i + 1 < old && !output.distant.is_empty() && output.replacements.is_empty())
                     && mark - before[i] <= output.above.len() as u64
             });
@@ -1603,12 +1598,10 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         let limit = OUTPUT_READ_ROWS as u64;
         let mut has_more = mark + limit < output.bottom;
         if output.bottom > 0 {
-            // Widening can join the first discarded row to its predecessor.
-            if let Some(new) = containing(output.bottom).and_then(remap_bottom) {
-                output.bottom = new;
-            } else if output.bottom_capped {
-                output.bottom = 0;
-            }
+            // An old bottom scrolled out of the map could hide a new reply.
+            output.bottom = containing(output.bottom)
+                .and_then(remap_bottom)
+                .unwrap_or(0);
         }
         let dropped = &mut output.evicted.dropped_before;
         if *dropped > 0 {
@@ -1732,7 +1725,20 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
     // A resize can split a distant edit, or move a saved line outside the reader's window.
     fn reflow_distant(&mut self, boundary: impl Fn(u64) -> Option<u64>) {
         let mut output = self.output.take().unwrap();
+        let reader = boundary(output.saved_above().end);
         let mut saved: std::collections::BTreeMap<_, _> = output.distant.drain(..).collect();
+        let edge = output.saved_rows().end;
+        // A previous split may have left the start of this line in the reader's window.
+        if saved.contains_key(&edge) && boundary(edge).is_none() && reader.is_some() {
+            output.apply();
+            for (i, old) in output.rows.iter().enumerate().rev() {
+                let at = output.reader + i as u64;
+                saved.entry(at).or_insert_with(|| old.clone());
+                if boundary(at).is_some() {
+                    break;
+                }
+            }
+        }
         let mut group = ObservedOutput::<T>::default();
         let top = self.document_row(Line(0));
         while let Some((at, old)) = saved.pop_first() {
@@ -1753,16 +1759,22 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             }
             let line = Line((row as i64 - top as i64) as i32);
             let remaining = OUTPUT_READ_ROWS - output.distant.len();
+            // Drop duplicate rows before evicting the tail of a long line.
+            let overlap = reader.filter(|&start| start <= row).map_or(0, |start| {
+                (start + OUTPUT_READ_ROWS as u64).saturating_sub(row) as usize
+            });
             let ends = self
                 .row_ends(line..)
-                .take(remaining + 1)
+                .take(remaining + overlap + 1)
                 .map(|(_, end)| end);
             group.reflow(row, &[at], self.columns, ends, &output.changes);
-            if group.rows.len() > remaining {
-                group.rows.truncate(remaining);
+            let skip = overlap.min(group.rows.len().saturating_sub(remaining));
+            if group.rows.len() > remaining + skip {
                 output.evicted.insert(at);
             }
-            output.distant.extend((row..).zip(group.rows.drain(..)));
+            output
+                .distant
+                .extend((row..).zip(group.rows.drain(..)).skip(skip).take(remaining));
         }
         self.output = Some(output);
     }
@@ -1916,7 +1928,9 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             // Before reflow, cover the burst scan and its first line. After
             // reflow only the number of hard breaks still identifies those lines.
             let mut unfinished = output.archived.iter().chain(&output.redraws);
-            let pending = !output.distant.is_empty() && output.saved_above().end < top;
+            let pending = (!output.distant.is_empty()
+                || matches!(output.pending, Some(OutputChange::Reflow { .. })))
+                && output.saved_above().end < top;
             let extra = match old {
                 Some(old) if pending || unfinished.next().is_some() => {
                     old.saturating_sub(starts.len() - below)

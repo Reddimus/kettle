@@ -708,6 +708,15 @@ fn widening_joins_the_cursor_row_to_a_partial_line_in_history() {
     grid[Line(1)][Column(1)] = wrap_cell('d');
     grid.scroll_up(&(Line(0)..Line(2)), 1);
     grid[Line(1)][Column(0)] = cell('e');
+    for (column, pending) in [(0, false), (1, true)] {
+        let mut exact = grid.clone();
+        exact.cursor.point.column = Column(column);
+        exact.cursor.input_needs_wrap = pending;
+        exact.resize(true, 2, 4);
+        assert_eq!(exact[Line(0)][Column(3)].c, 'd');
+        assert_eq!(exact.cursor.point, Point::new(Line(0), Column(column + 2)));
+        assert_eq!(exact.cursor.input_needs_wrap, pending);
+    }
     grid.resize(true, 2, 6);
     assert_eq!(grid[Line(0)][Column(4)].c, 'e');
     assert_eq!(grid.cursor.point, Point::new(Line(0), Column(2)));

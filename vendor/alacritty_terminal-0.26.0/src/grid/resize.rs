@@ -3,7 +3,7 @@
 use std::cmp::{Ordering, max, min};
 use std::mem;
 
-use crate::index::{Boundary, Column, Line};
+use crate::index::{Boundary, Column, Line, Point};
 use crate::term::cell::{Flags, ResetDiscriminant};
 
 use crate::grid::row::Row;
@@ -84,10 +84,10 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             if self.marked_line.open {
                 self.mark_echo(self.marked_line.start, self.marked_line.end);
             }
-            self.complete_distant(columns < self.columns);
             let mut output = self.output.take().unwrap();
             let mark = output.mark(self, revision);
             self.output = Some(output);
+            self.complete_distant();
             let bottom = self.document_row(Line(self.lines as i32));
             let remaining = |row: u64| bottom.saturating_sub(row.max(self.history_origin)) as usize;
             below[1] = remaining(mark);
@@ -480,14 +480,14 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             if i == cursor_buffer_line && reflow {
                 // The whole row can fit inside a partial line in history. Clamping
                 // first would insert a blank row and split the logical line.
-                let mut target = self.cursor.point.sub(self, Boundary::Cursor, num_wrapped);
-                if self.cursor.point.line == 0 && len < num_wrapped {
-                    target.line = Line(-1);
-                    target.column = self.cursor.point.column + last_len;
-                }
-
-                // Clamp to the last column, if no content was reflown with the cursor.
-                if target.column.0 == 0 && row.is_clear() {
+                let point = self.cursor.point;
+                let fits = point.column <= num_wrapped && row.is_clear();
+                let mut target = point.sub(self, Boundary::Cursor, num_wrapped);
+                if point.line == 0 && fits {
+                    self.cursor.input_needs_wrap = point.column == num_wrapped;
+                    target =
+                        Point::new(Line(-1), min(point.column + last_len, Column(columns - 1)));
+                } else if target.column == 0 && fits {
                     self.cursor.input_needs_wrap = true;
                     target = target.sub(self, Boundary::Cursor, 1);
                 }
@@ -497,7 +497,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                 // this will always be either `0` or `1`.
                 let line_delta = self.cursor.point.line - target.line;
 
-                if line_delta != 0 && row.is_clear() {
+                if line_delta != 0 && fits {
                     below[0] = below[0].saturating_sub(1);
                     for rows in &mut below[1..] {
                         if i < *rows {

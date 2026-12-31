@@ -140,9 +140,7 @@ fn unread_from(old: &PreviousRow, cells: &Row<Cell>, archived: bool) -> usize {
 
 fn already_read(old: Option<&PreviousRow>, cells: &Row<Cell>, archived: bool, echo: usize) -> bool {
     let len = cells.output_length().0;
-    let from = old
-        .filter(|old| old.wrapped || !wraps(cells))
-        .map_or(0, |old| unread_from(old, cells, archived));
+    let from = old.map_or(0, |old| unread_from(old, cells, archived));
     cells
         .into_iter()
         .take(len)
@@ -1303,6 +1301,19 @@ mod tests {
             let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
             assert_eq!(out, NewOutput::Lines(vec!["a".into(); replies]));
         }
+    }
+
+    #[test]
+    fn widening_after_a_scroll_keeps_the_new_reply() {
+        let (mut term, mut parser, mut history) = output_reader(4, 250);
+        let initial = "a".repeat(796) + "\x1b[201H" + &" ".repeat(196) + "\x1b[H";
+        parser.advance(&mut term, initial.as_bytes());
+        let (seen, _) = history.read(term.output_snapshot(), None, None);
+        let scroll = "\r\n".repeat(206);
+        parser.advance(&mut term, format!("\x1b[250H{scroll}OK\r\n").as_bytes());
+        term.resize(TermSize::new(80, 250));
+        let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+        assert_eq!(out, NewOutput::Lines(vec!["OK".into()]));
     }
 
     #[test]
@@ -2627,6 +2638,9 @@ mod tests {
 
     #[test]
     fn resizing_keeps_edits_crossing_the_saved_rows() {
+        let wide = "a".repeat(410) + "old\r";
+        let replace = "\x1b[411GNEW\r";
+        let finish = "\x1b[24H\r\n";
         let below = "123456789012345\r\n".repeat(101) + "bravo\x1b[H";
         let narrow = "1234567890\r\n".repeat(100) + "old\x1b[H";
         let twice = "12345678901234567890\r\n".repeat(66) + "\x1b[H";
@@ -2714,6 +2728,19 @@ mod tests {
                 "\r\n",
                 "NEW",
             ),
+            (420, 24, "a", "\x1b[401GZ", &[421, 2], "\r", "\n", "Z"),
+            (420, 24, &wide, replace, &[421, 2], "\r", finish, "NE\nW"),
+            (420, 24, &wide, replace, &[2, 3, 2], "\r", finish, "NE\nW"),
+            (
+                8,
+                6,
+                "aaaaaaaaaa\r\nold\r\nNEW\x1b[H",
+                "\x1b[3HNEW\x1b[H",
+                &[2, 8],
+                "\r",
+                "\x1b[4H",
+                "NEW",
+            ),
             normal(&[20][..]),
             normal(&[7]),
             normal(&[81, 20, 100, 7, 20]),
@@ -2736,7 +2763,7 @@ mod tests {
                 let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
                 assert_eq!(
                     out,
-                    NewOutput::Lines(vec![want.into()]),
+                    NewOutput::Lines(want.lines().map(str::to_owned).collect()),
                     "{edit:?} {refresh}"
                 );
             }
@@ -2954,6 +2981,20 @@ mod tests {
     }
 
     #[test]
+    fn wrapping_an_unchanged_line_after_widening_does_not_count_it() {
+        let (mut term, mut parser, mut history) = output_reader(4, 202);
+        parser.advance(&mut term, b"abcdefgh");
+        let (seen, _) = history.read(term.output_snapshot(), None, None);
+        term.resize(TermSize::new(8, 202));
+        parser.advance(&mut term, &b"   x\r\n".repeat(199));
+        parser.advance(&mut term, b"DONE\r\n");
+        let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+        let mut expected = vec!["x".into(); 199];
+        expected.push("DONE".into());
+        assert_eq!(out, NewOutput::Lines(expected));
+    }
+
+    #[test]
     fn only_a_rewritten_wrap_counts_towards_the_output_limit() {
         let limit = OUTPUT_READ_ROWS as usize;
         for (edit, want) in [
@@ -3112,7 +3153,7 @@ mod tests {
                 5,
                 "01234567890123456\r\nabcdefghijklmnopqr",
                 "\x1b[4A",
-                4,
+                3,
                 "\x1b[B",
             ),
         ] {

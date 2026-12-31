@@ -1521,10 +1521,14 @@ impl Hot {
             let cursor_buffer_line = self.lines - self.cursor.line.0 as usize - 1;
             if i == cursor_buffer_line {
                 let mut target = self.cursor.sub(&*self, Boundary::Cursor, num_wrapped);
-                if self.cursor.line == 0 && len < num_wrapped {
-                    target = Point::new(Line(-1), self.cursor.column + last_len);
-                }
-                if target.column.0 == 0 && row.is_clear() {
+                if self.cursor.line == 0 && self.cursor.column <= num_wrapped && row.is_clear() {
+                    target = if self.cursor.column == num_wrapped {
+                        self.input_needs_wrap = true;
+                        Point::new(Line(-1), Column(columns - 1))
+                    } else {
+                        Point::new(Line(-1), self.cursor.column + last_len)
+                    };
+                } else if target.column == 0 && row.is_clear() {
                     self.input_needs_wrap = true;
                     target = target.sub(&*self, Boundary::Cursor, 1);
                 }
