@@ -1225,6 +1225,28 @@ mod tests {
     }
 
     #[test]
+    fn narrowing_again_keeps_an_evicted_edit_above_the_saved_rows() {
+        let (mut term, mut parser, mut history) = output_reader(200, 500);
+        let initial = ("a".repeat(20) + "\r\n").repeat(210)
+            + &("v".repeat(200) + "\r\n").repeat(90)
+            + "\x1b[H";
+        parser.advance(&mut term, initial.as_bytes());
+        history.read(term.output_snapshot(), None, None);
+        parser.advance(&mut term, b"\x1b[210HN\x1b[301H");
+        parser.advance(&mut term, &b"z\r\n".repeat(199));
+        parser.advance(&mut term, b"z\x1b[H");
+        term.resize(TermSize::new(20, 500));
+        parser.advance(&mut term, b"\x1b[301;500r\x1b[199S\x1b[S");
+        term.resize(TermSize::new(4, 500));
+        let blank = cell_hash(&Cell::default());
+        term.output_snapshot()
+            .read(true, blank, previous_row, |grid, saved| {
+                assert!(!saved.untouched(1049));
+                assert!(saved.untouched(grid.cursor_row()));
+            });
+    }
+
+    #[test]
     fn scrolling_a_full_window_moves_edits_evicted_by_the_scroll() {
         let mut edits = String::new();
         for line in (412..=1210).step_by(2) {
@@ -1300,6 +1322,36 @@ mod tests {
             }
             let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
             assert_eq!(out, NewOutput::Lines(vec!["a".into(); replies]));
+        }
+    }
+
+    #[test]
+    fn widening_keeps_a_reply_on_a_blank_continuation() {
+        let (mut term, mut parser, mut history) = output_reader(4, 4);
+        parser.advance(&mut term, b"abcd \x1b[H");
+        let (seen, _) = history.read(term.output_snapshot(), None, None);
+        parser.advance(&mut term, b"X\x1b[2;2HOK\r\n");
+        term.resize(TermSize::new(5, 4));
+        let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+        assert_eq!(out, NewOutput::Lines(vec!["Xbcd".into(), "OK".into()]));
+    }
+
+    #[test]
+    fn widening_history_above_the_reader_keeps_status_rows_quiet() {
+        let initial = ("a".repeat(400) + "\r\n").repeat(10)
+            + &"\r\n".repeat(200)
+            + &["keep"; 10].join("\r\n")
+            + "\x1b[H";
+        let scroll = "\r\n".repeat(210);
+        for (erase, want) in [("", "Eeep"), ("\x1b[K", "E")] {
+            let (mut term, mut parser, mut history) = output_reader(4, 210);
+            parser.advance(&mut term, initial.as_bytes());
+            let (seen, _) = history.read(term.output_snapshot(), None, None);
+            let edit = format!("\x1b[206;1HE{erase}\x1b[210H{scroll}OK{scroll}\x1b[H");
+            parser.advance(&mut term, edit.as_bytes());
+            term.resize(TermSize::new(100, 210));
+            let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+            assert_eq!(out, NewOutput::Lines(vec![want.into(), "OK".into()]));
         }
     }
 
@@ -2300,6 +2352,32 @@ mod tests {
     }
 
     #[test]
+    fn consecutive_resizes_bound_the_saved_fragments_of_a_replacement() {
+        for (width, height, prefix, suffix) in [
+            (400, 21, "a".repeat(8000), "b".to_owned()),
+            (800, 3, "a界b".repeat(400), "z".repeat(799)),
+        ] {
+            let (mut term, mut parser, mut history) = output_reader(width, height);
+            parser.advance(&mut term, format!("\x1b[{height}H{suffix}").as_bytes());
+            let (seen, _) = history.read(term.output_snapshot(), None, None);
+            parser.advance(&mut term, format!("\x1b[H{prefix}{suffix}").as_bytes());
+            let (seen, _) = history.read(term.output_snapshot(), Some(seen), None);
+            term.resize(TermSize::new(width + 2, height));
+            term.resize(TermSize::new(2, height));
+            let (seen, output) = history.read(term.output_snapshot(), Some(seen), None);
+            assert_eq!(output, NewOutput::Lines(vec![]));
+            parser.advance(&mut term, b"!\r\n");
+            let (_, output) = history.read(term.output_snapshot(), Some(seen), None);
+            assert_eq!(output, NewOutput::Lines(vec!["!".into()]));
+            let blank = cell_hash(&Cell::default());
+            term.output_snapshot()
+                .read(true, blank, previous_row, |_, saved| {
+                    assert!(saved.above.capacity() <= 2 * OUTPUT_READ_ROWS as usize);
+                });
+        }
+    }
+
+    #[test]
     fn resizing_a_long_redraw_keeps_cold_history_bounded() {
         let mixed = "wip\x1b[2J\x1b[H";
         for (start, end, widths) in [
@@ -2639,6 +2717,8 @@ mod tests {
     #[test]
     fn resizing_keeps_edits_crossing_the_saved_rows() {
         let wide = "a".repeat(410) + "old\r";
+        let clipped = "a\r\n".repeat(10) + &"a".repeat(760) + "old\r\nkeep\x1b[11H";
+        let edited = format!("\x1b[H{}\x1b[761GNEW\r", "b\r\n".repeat(10));
         let replace = "\x1b[411GNEW\r";
         let finish = "\x1b[24H\r\n";
         let below = "123456789012345\r\n".repeat(101) + "bravo\x1b[H";
@@ -2731,6 +2811,16 @@ mod tests {
             (420, 24, "a", "\x1b[401GZ", &[421, 2], "\r", "\n", "Z"),
             (420, 24, &wide, replace, &[421, 2], "\r", finish, "NE\nW"),
             (420, 24, &wide, replace, &[2, 3, 2], "\r", finish, "NE\nW"),
+            (
+                800,
+                400,
+                &clipped,
+                &edited,
+                &[4, 2],
+                "",
+                "\x1b[396H",
+                "NE\nW",
+            ),
             (
                 8,
                 6,

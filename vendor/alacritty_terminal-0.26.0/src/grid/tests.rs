@@ -50,7 +50,7 @@ fn a_long_redraw_bounds_the_work_to_find_hard_breaks() {
     let grid = term.grid();
     assert!(grid.cold_store().unwrap().rows() > 9000);
     let ((starts, above), count) =
-        cold::alloc_count::allocations(|| grid.output_rows(0, &[], Some(1)));
+        cold::alloc_count::allocations(|| grid.output_rows(0, &[], Some((1, 0))));
     assert_eq!((starts, above), (vec![0, 800_000_u64.div_ceil(81)], 1));
     assert!(count < OUTPUT_READ_ROWS as u64, "{count} allocations");
 }
