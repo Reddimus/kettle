@@ -2251,6 +2251,42 @@ mod tests {
     }
 
     #[test]
+    fn reflow_keeps_unread_edits_ahead_of_margin_boundaries() {
+        let rows = "abc0X\r\nabc0Y\r\n".repeat(101);
+        for (row, height, widths) in [(201, 405, &[41][..]), (404, 610, &[4, 41])] {
+            let (mut term, mut parser, mut history) = output_reader(40, height);
+            let initial = format!("\x1b[202H{rows}\x1b[{row}Hready\x1b[H");
+            parser.advance(&mut term, initial.as_bytes());
+            let (seen, _) = history.read(term.output_snapshot(), None, None);
+            let scroll = "\x1b[?69h\x1b[5;8s\x1b[202;403r\x1b[T\x1b[r\x1b[?69l";
+            parser.advance(&mut term, format!("\x1b[{row};6H!{scroll}").as_bytes());
+            for &width in widths {
+                term.resize(TermSize::new(width, height));
+            }
+            parser.advance(
+                &mut term,
+                format!("\x1b[{height}HX\x1b[{row};6H").as_bytes(),
+            );
+            let (seen, out) = history.read(term.output_snapshot(), Some(seen), None);
+            assert_eq!(out, NewOutput::Lines(vec![]));
+            parser.advance(&mut term, b"\r\n");
+            let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+            assert_eq!(out, NewOutput::Lines(vec!["!".into()]), "{widths:?}");
+        }
+    }
+
+    #[test]
+    fn a_refresh_can_replace_a_margin_boundary_with_an_edit_above_the_reader() {
+        let rows = "abc0X\r\nabc0Y\r\n".repeat(101);
+        let initial = format!("\x1b[6Hold\x1b[213H{rows}\x1b[11H");
+        let mut read = focused_reader(415, &initial);
+        let jump = "\x1b[6HNEW\x1b[?69h\x1b[5;8s\x1b[213;414r\x1b[T\x1b[r\x1b[?69l\x1b[415H";
+        assert_eq!(read(jump), NewOutput::Lines(vec![]));
+        assert_eq!(read("\x1b[6H"), NewOutput::Lines(vec![]));
+        assert_eq!(read("\r\n"), NewOutput::Lines(vec!["NEW".into()]));
+    }
+
+    #[test]
     fn rewriting_a_wide_character_split_by_a_margin_scroll_is_a_new_edit() {
         for (text, margins, expected) in [
             ("abc界\r\nxxxx", "2;4", "界"),
@@ -2466,11 +2502,14 @@ mod tests {
     }
 
     #[test]
-    fn widening_keeps_rewrites_whole_on_either_side_of_the_reader() {
-        for (initial, pauses, jump) in [
-            ("\r\nfoo\x1b[H", &[][..], "\x1b[2H"),
-            ("hi\r\nfoo\x1b[H", &[], "\x1b[2H"),
-            ("foo\r\n", &["", "\x1b[H"], ""),
+    fn widening_keeps_rewrites_whole_across_the_reader_window() {
+        for (initial, pauses, finish) in [
+            ("\r\nfoo\x1b[H", &[][..], "\x1b[2Hfoz\rfoo\r\n"),
+            ("hi\r\nfoo\x1b[H", &[], "\x1b[2Hfoz\rfoo\r\n"),
+            ("hi\r\nfoo\x1b[H", &[], "\x1b[2;3Hz\rfoo\r\n"),
+            ("hi\r\nfoo\x1b[H", &["\x1b[2;3Hz\rfo"], "o\r\n"),
+            ("foo\r\n", &["", "\x1b[H"], "foz\rfoo\r\n"),
+            ("foo", &["\r"], "foz\rfoo\r\n"),
         ] {
             let (mut term, mut parser, mut history) = output_reader(2, 4);
             parser.advance(&mut term, initial.as_bytes());
@@ -2482,9 +2521,49 @@ mod tests {
                 assert_eq!(out, NewOutput::Lines(vec![]));
                 seen = next;
             }
-            parser.advance(&mut term, format!("{jump}foz\rfoo\r\n").as_bytes());
+            parser.advance(&mut term, finish.as_bytes());
             let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
             assert_eq!(out, NewOutput::Lines(vec!["foo".into()]), "{initial:?}");
+        }
+    }
+
+    #[test]
+    fn reprinting_the_first_cell_does_not_commit_a_temporary_width() {
+        for text in ["z", "界", "e\u{301}"] {
+            let (mut term, mut parser, mut history) = output_reader(1001, 501);
+            parser.advance(&mut term, format!("\x1b[2H{text}\x1b[H").as_bytes());
+            parser.advance(&mut term, &[b'a'; 1000]);
+            let (seen, _) = history.read(term.output_snapshot(), None, None);
+            term.resize(TermSize::new(2, 501));
+            parser.advance(&mut term, format!("\x1b[501H{text}").as_bytes());
+            term.resize(TermSize::new(1001, 501));
+            parser.advance(&mut term, b"\x1b[1;1001H\r\n");
+            let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+            assert_eq!(out, NewOutput::Lines(vec![]), "{text}");
+        }
+    }
+
+    #[test]
+    fn cutting_a_wrap_during_resize_forgets_only_the_discarded_suffix() {
+        let line = "a".repeat(1000);
+        for (initial, rows, write, expected) in [
+            (
+                format!("\x1b[2Hxyz\x1b[H{line}"),
+                501,
+                "\r\n\x1b[2;3Hz\r\n",
+                "z",
+            ),
+            (format!("{line}\x1b[H"), 400, "\x1b[1;801Ha\r\n", "a"),
+        ] {
+            let (mut term, mut parser, mut history) = output_reader(1001, 503);
+            parser.advance(&mut term, initial.as_bytes());
+            let (seen, _) = history.read(term.output_snapshot(), None, None);
+            for (columns, height) in [(2, 503), (2, rows), (1001, rows)] {
+                term.resize(TermSize::new(columns, height));
+            }
+            parser.advance(&mut term, write.as_bytes());
+            let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+            assert_eq!(out, NewOutput::Lines(vec![expected.into()]), "{rows}");
         }
     }
 
