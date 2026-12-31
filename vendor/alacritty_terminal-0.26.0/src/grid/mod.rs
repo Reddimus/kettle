@@ -405,10 +405,11 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             return row;
         }
         self.finish_repaint();
+        let above = self.raw.hot_rows() + self.cursor.point.line.0 as usize;
         let wraps = self
             .row_ends(..self.cursor.point.line)
             .rev()
-            .take(OUTPUT_READ_ROWS.max(self.cursor.point.line.0 as usize))
+            .take(OUTPUT_READ_ROWS.max(above))
             .take_while(|(_, end)| end.wraps)
             .count();
         let first = row - wraps as u64;
@@ -1374,7 +1375,13 @@ impl Grid<Cell> {
             let edit = (c == ' ' || continuation || spacer)
                 && !flags.contains(Flags::LEADING_WIDE_CHAR_SPACER);
             // A narrow base at the edge can widen and restore a wrapped spacer.
-            if same || wrapped && i + 1 == self.columns && old.c == ' ' && !spacer {
+            if same
+                || wrapped
+                    && i + 1 == self.columns
+                    && i + 1 == past
+                    && flags.contains(Flags::GRAPHEME)
+                    && old.flags.contains(Flags::LEADING_WIDE_CHAR_SPACER)
+            {
                 // VS15 can narrow a wide base after its spacer displaced the next cell.
                 let mut next = if flags.contains(Flags::WIDE_CHAR)
                     && !expected.contains(Flags::WIDE_CHAR)

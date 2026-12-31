@@ -1062,7 +1062,7 @@ impl Grid<Cell> {
             self.redraw_command();
         }
         self.output.as_mut().unwrap().apply();
-        if self.mark_completed(rows.clone()) {
+        if let Some(rows) = self.mark_completed(rows) {
             if self.after_break <= rows.end {
                 self.after_break = rows.start;
             } else {
@@ -1074,28 +1074,36 @@ impl Grid<Cell> {
 
 impl<T: GridCell + Default + PartialEq> Grid<T> {
     // A partial scroll or reflow can mix finished and unfinished text on one row.
-    pub(super) fn mark_completed(&mut self, rows: Range<u64>) -> bool {
+    pub(super) fn mark_completed(&mut self, mut rows: Range<u64>) -> Option<Range<u64>> {
         let output = self.output.as_ref().unwrap();
         let unfinished = || output.redraws.iter().chain(&output.archived);
         if rows.start >= self.after_break
             || self.after_break >= rows.end
-                && !unfinished().any(|range| range.start < rows.end && rows.start < range.end)
+                && !unfinished().any(|r| r.start < rows.end && rows.start < r.end)
         {
-            return false;
+            return None;
         }
-        // A wrap can straddle a small hot ring. Its cold prefix needs the
-        // same completion flags before reflow joins it to a redraw.
+        // Only a boundary inside the reader window needs cold rows in the ring.
+        let hot = self.document_row(self.ring_top_line());
+        let limit = hot.saturating_sub(OUTPUT_READ_ROWS as u64);
+        let first = if rows.start < limit && !unfinished().any(|r| (limit..=hot).contains(&r.start))
+        {
+            hot
+        } else {
+            rows.start.max(limit)
+        };
+        let complete = |row: &u64| !unfinished().any(|r| r.contains(row));
+        let mut completed = (first..rows.end.min(self.after_break))
+            .filter(complete)
+            .peekable();
         let top = self.document_row(Line(0));
         let line_of = |row: u64| Line((row as i64 - top as i64) as i32);
-        let start = line_of(rows.start);
-        if self.raw.is_cold_line(start) {
-            self.raw.promote_to(start);
+        if let Some(&row) = completed.peek()
+            && row < hot
+        {
+            self.raw.promote_to(line_of(row));
         }
-        let first = rows.start.max(self.document_row(self.ring_top_line()));
-        for row in first..rows.end.min(self.after_break) {
-            if unfinished().any(|range| range.contains(&row)) {
-                continue;
-            }
+        for row in completed {
             let cells = &mut self.raw[line_of(row)][..];
             for cell in cells
                 .iter_mut()
@@ -1105,7 +1113,12 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                 cell.flags_mut().insert(Flags::COMPLETED_OUTPUT);
             }
         }
-        true
+        // Keep a completed cold prefix outside the redraw without decoding it.
+        let hot = self.document_row(self.ring_top_line());
+        if rows.start < hot && hot < rows.end && hot <= self.after_break && complete(&(hot - 1)) {
+            rows.start = hot;
+        }
+        Some(rows)
     }
 
     fn redraw_command(&mut self) {
@@ -1233,7 +1246,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         revision: u64,
         (cursor, mark): (u64, u64),
         (reader, column, distance, reply, start): (u64, usize, Option<usize>, u64, u64),
-        (mut before, old): (Vec<u64>, usize),
+        (mut before, old, completed): (Vec<u64>, usize, Option<u64>),
         clamped: usize,
         evicted: &[RowEnd],
     ) {
@@ -1244,7 +1257,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             self.marked_line.open = false;
             (Vec::new(), 0)
         } else {
-            self.output_rows(clamped, evicted)
+            self.output_rows(clamped, evicted, Some(old))
         };
         let remap = |i: usize| after.get((i + new).checked_sub(old)?).copied();
         let boundary = |row| remap(before.binary_search(&row).ok()?);
@@ -1305,6 +1318,11 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             self.reflow_distant(boundary);
         }
         let output = self.output.as_mut().unwrap();
+        // Whole rows of a cold prefix have no per-cell completion flags.
+        let prefix = completed.and_then(|end| {
+            let &start = after.iter().rfind(|&&row| row <= end)?;
+            Some(start..end)
+        });
         let remap_range = |range: &mut Range<u64>| {
             // Clip at the first line shared by both windows.
             let index = containing(range.start).unwrap_or(0);
@@ -1314,6 +1332,11 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                 return false;
             };
             *range = start..end;
+            if let Some(prefix) = &prefix
+                && prefix.contains(&start)
+            {
+                range.start = prefix.end;
+            }
             !range.is_empty()
         };
         output.archived.retain_mut(remap_range);
@@ -1594,7 +1617,13 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
 
     // Hard breaks stay in order relative to the cursor, including those
     // below it when a program moves back up to edit an earlier row.
-    pub(super) fn output_rows(&self, clamped: usize, evicted: &[RowEnd]) -> (Vec<u64>, usize) {
+    pub(super) fn output_rows(
+        &self,
+        clamped: usize,
+        evicted: &[RowEnd],
+        old: Option<usize>,
+    ) -> (Vec<u64>, usize) {
+        let output = self.output.as_ref().unwrap();
         let cursor = self.cursor_row().saturating_sub(clamped as u64);
         let line = self.cursor.point.line - clamped;
         let limit = OUTPUT_READ_ROWS as i32 + 1;
@@ -1603,7 +1632,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         // to the cursor can leave an edit anywhere in the visible grid.
         let first = cursor.saturating_sub(limit as u64);
         let command = &self.marked_line;
-        let depth = if self.output.as_ref().is_some_and(|o| !o.distant.is_empty())
+        let depth = if !output.distant.is_empty()
             || command.redrawn && command.start < first && first <= command.end
         {
             limit.saturating_add(line.0.max(0))
@@ -1612,43 +1641,44 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         };
         let origin = self.history_origin - evicted.len() as u64;
         let top = cursor.saturating_sub(depth as u64);
+        for (at, end) in self.row_ends(line - depth..).rev() {
+            if !end.wraps || at == self.bottommost_line() {
+                starts.push(self.document_row(at) + 1);
+            }
+        }
+        for (i, end) in evicted.iter().enumerate().rev() {
+            let next = origin + i as u64 + 1;
+            if !end.wraps && cursor.saturating_sub(next) < depth as u64 {
+                starts.push(next);
+            }
+        }
+        let below = starts.partition_point(|&start| start > cursor);
         if top <= origin {
             starts.push(origin);
-        } else if top > self.history_origin
-            && let Some(output) = &self.output
-            && output
-                .archived
-                .iter()
-                .chain(&output.redraws)
-                .any(|r| r.start <= top && r.end > self.history_origin)
-        {
-            // Widening a long wrap can bring earlier unfinished lines back into reach.
+        } else if top > self.history_origin {
+            // Before reflow, cover the burst scan and its first line. After
+            // reflow only the number of hard breaks still identifies those lines.
+            let mut unfinished = output.archived.iter().chain(&output.redraws);
+            let extra = match old {
+                Some(old) if unfinished.next().is_some() => {
+                    old.saturating_sub(starts.len() - below)
+                }
+                None if unfinished.any(|r| r.start <= top && r.end > self.history_origin) => {
+                    2 * OUTPUT_READ_ROWS + 1
+                }
+                _ => 0,
+            };
             starts.extend(
                 self.row_ends(..line - depth)
                     .rev()
                     .filter(|(_, end)| !end.wraps)
                     .map(|(at, _)| self.document_row(at) + 1)
                     .chain([self.history_origin])
-                    .take(OUTPUT_READ_ROWS),
+                    .take(extra),
             );
-            starts.reverse();
         }
-        for (i, end) in evicted.iter().enumerate() {
-            let next = origin + i as u64 + 1;
-            if !end.wraps && cursor.saturating_sub(next) < depth as u64 {
-                starts.push(next);
-            }
-        }
-        for (at, end) in self.row_ends(line - depth..) {
-            if !end.wraps {
-                starts.push(cursor.saturating_add_signed(i64::from(at.0 - line.0) + 1));
-            }
-        }
-        let bottom = self.document_row(Line(self.lines as i32));
-        if starts.last() != Some(&bottom) {
-            starts.push(bottom);
-        }
-        let above = starts.partition_point(|&start| start <= cursor);
+        starts.reverse();
+        let above = starts.len() - below;
         (starts, above)
     }
 }

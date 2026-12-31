@@ -2439,7 +2439,7 @@ impl<T> Term<T> {
 
     /// Write `c` to the cell at the cursor position.
     #[inline(always)]
-    fn write_at_cursor(&mut self, c: char, mut attributes: Flags) {
+    fn write_at_cursor(&mut self, c: char, mut attributes: Flags, wrapped_wide: bool) {
         let c = self.grid.cursor.charsets[self.active_charset].map(c);
         if self.grid.tracks_output() {
             attributes = self.grid.record_print(std::iter::once(c), attributes);
@@ -2467,8 +2467,8 @@ impl<T> Term<T> {
                 self.grid.row_mut_unobserved(point.line)[point.column - 1].clear_wide();
             }
 
-            // Remove leading spacers.
-            if point.column <= 1 && point.line != self.topmost_line() {
+            // A wide glyph wrapping over another wide glyph just installed its own spacer.
+            if point.column <= 1 && !wrapped_wide && point.line != self.topmost_line() {
                 let column = self.last_column();
                 let line = point.line - 1i32;
                 if self.grid[line][column]
@@ -2707,22 +2707,21 @@ impl<T: EventListener> Term<T> {
             if self.mode.contains(TermMode::INSERT) {
                 self.insert_blank(1);
             }
-            self.write_at_cursor(' ', Flags::empty());
+            self.write_at_cursor(' ', Flags::empty(), false);
             self.grid.cursor.input_needs_wrap = true;
             return None;
         }
 
         // Wrap a wide glyph before reserving insertion space on its destination row.
+        let mut wrapped_wide = false;
         if width > 1 && self.grid.cursor.point.column + 1 >= self.input_right_edge() {
             if self.mode.contains(TermMode::LINE_WRAP) {
                 // Insert placeholder before wide char if glyph does not fit in this row.
                 let margins = self.horizontal_region();
+                wrapped_wide = margins.start == 0 && margins.end == self.columns();
                 let mut flags = Flags::empty();
-                flags.set(
-                    Flags::LEADING_WIDE_CHAR_SPACER,
-                    margins.start == 0 && margins.end == self.columns(),
-                );
-                self.write_at_cursor(' ', flags);
+                flags.set(Flags::LEADING_WIDE_CHAR_SPACER, wrapped_wide);
+                self.write_at_cursor(' ', flags, false);
                 self.wrapline();
             } else {
                 // Prevent out of bounds crash when linewrapping is disabled.
@@ -2739,10 +2738,10 @@ impl<T: EventListener> Term<T> {
         let mut flags = Flags::empty();
         flags.set(Flags::GRAPHEME, self.grapheme_clustering);
         flags.set(Flags::WIDE_CHAR, width > 1);
-        self.write_at_cursor(c, flags);
+        self.write_at_cursor(c, flags, wrapped_wide);
         if width > 1 {
             self.grid.cursor.point.column += 1;
-            self.write_at_cursor(' ', Flags::WIDE_CHAR_SPACER);
+            self.write_at_cursor(' ', Flags::WIDE_CHAR_SPACER, false);
         }
 
         if self.grid.cursor.point.column + 1 < columns {
@@ -2857,8 +2856,13 @@ impl<T: EventListener> Term<T> {
             if !self.grid.can_batch_ascii(taken) {
                 return 0;
             }
+            let flags = if self.grapheme_clustering {
+                Flags::GRAPHEME
+            } else {
+                Flags::empty()
+            };
             self.grid
-                .record_print(run[..taken].iter().map(|&b| b as char), Flags::empty());
+                .record_print(run[..taken].iter().map(|&b| b as char), flags);
         }
         let (fg, bg, flags, extra) = {
             let template = &self.grid.cursor.template;
