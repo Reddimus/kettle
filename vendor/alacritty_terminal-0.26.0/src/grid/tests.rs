@@ -32,6 +32,29 @@ fn submitting_without_a_reader_skips_row_flags_and_command_tracking() {
     assert!(!grid.marked_line.open);
 }
 
+#[test]
+fn a_long_redraw_bounds_the_work_to_find_hard_breaks() {
+    use crate::{
+        event::VoidListener,
+        term::{Term, test::TermSize},
+        vte::ansi::Processor,
+    };
+
+    let mut term = Term::new(Default::default(), &TermSize::new(80, 4), VoidListener);
+    let mut parser: Processor = Processor::new();
+    term.output_snapshot()
+        .read(1, |_| PreviousRow::default(), |_, _| {});
+    parser.advance(&mut term, b"A\r\n\x1b[H");
+    parser.advance(&mut term, &vec![b'x'; 800_000]);
+    term.resize(TermSize::new(81, 4));
+    let grid = term.grid();
+    assert!(grid.cold_store().unwrap().rows() > 9000);
+    let ((starts, above), count) =
+        cold::alloc_count::allocations(|| grid.output_rows(0, &[], Some(1)));
+    assert_eq!((starts, above), (vec![0, 800_000_u64.div_ceil(81)], 1));
+    assert!(count < OUTPUT_READ_ROWS as u64, "{count} allocations");
+}
+
 // Clearing an empty screen keeps nothing, with or without history, while a
 // line of content is kept through its last non-empty row.
 #[test]

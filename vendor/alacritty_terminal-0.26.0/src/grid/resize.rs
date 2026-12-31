@@ -52,6 +52,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         let above_view = (self.display_offset != 0)
             .then(|| self.history_size().saturating_sub(self.display_offset));
         if lines > self.lines {
+            let old_bottom = self.document_row(Line(self.lines as i32));
             let pulled = self.lines + min(lines - self.lines, history_pull);
             if pulled > self.lines {
                 self.grow_lines(pulled);
@@ -59,12 +60,13 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             if lines > self.lines {
                 self.append_lines(lines);
             }
-            // Cover newly visible rows even if a pending reflow advances the reader.
+            // Extending the untouched tail across unread history would hide new replies.
             let bottom = self.document_row(Line(self.lines as i32));
-            if let Some(output) = &mut self.output
-                && bottom > output.saved_rows().end
-            {
-                output.bottom = bottom;
+            if let Some(output) = &mut self.output {
+                let saved = output.saved_rows().end;
+                if bottom > saved && old_bottom <= saved.max(output.bottom) {
+                    output.bottom = bottom;
+                }
             }
         }
 
@@ -114,13 +116,6 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                     }
                 }
             }
-            if self.raw.cold().is_some_and(|s| s.line_open())
-                && self.raw[self.ring_top_line()]
-                    .into_iter()
-                    .any(|c| c.flags().contains(Flags::COMMAND_ECHO))
-            {
-                prefix.insert(Flags::COMMAND_ECHO);
-            }
             ((self.cursor_row(), mark), self.output_distance(mark), old)
         });
         let mut clamped = 0;
@@ -139,14 +134,18 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             Ordering::Equal => (),
         }
 
+        if self.marked_line.cold_prefix {
+            self.extend_cold_echo();
+        }
         let completed = prefix.contains(Flags::COMPLETED_OUTPUT).then(|| {
             // Narrowing can push more completed rows into cold storage.
             let mut line = self.ring_top_line().max(self.topmost_line() + above);
             while line < self.bottommost_line()
                 && self.row_end(line).wraps
-                && self.raw[line]
-                    .into_iter()
-                    .all(|cell| cell.flags().contains(Flags::COMPLETED_OUTPUT))
+                && self.raw[line].into_iter().all(|cell| {
+                    cell.flags()
+                        .intersects(Flags::COMPLETED_OUTPUT | Flags::LEADING_WIDE_CHAR_SPACER)
+                })
             {
                 line += 1;
             }
@@ -171,6 +170,38 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                 clamped,
                 &evicted,
             );
+        }
+    }
+
+    fn extend_cold_echo(&mut self) {
+        let first = self.ring_top_line();
+        let mut start = first;
+        for line in (first.0..=self.bottommost_line().0).map(Line) {
+            if let Some(column) = self.raw[line]
+                .stored()
+                .iter()
+                .position(|cell| cell.flags().contains(Flags::COLD_ECHO))
+            {
+                self.raw[line][Column(column)]
+                    .flags_mut()
+                    .remove(Flags::COLD_ECHO);
+                self.mark_cells(self.document_row(start)..self.document_row(line));
+                for cell in &mut self.raw[line][..Column(column)] {
+                    if !cell.is_empty() {
+                        cell.flags_mut().insert(Flags::COMMAND_ECHO);
+                    }
+                }
+                self.marked_line.cold_prefix =
+                    start == first && self.raw.cold().is_some_and(|store| store.line_open());
+                if self.marked_line.cold_prefix {
+                    self.raw[first][Column(0)]
+                        .flags_mut()
+                        .insert(Flags::COLD_ECHO);
+                }
+            }
+            if !self.row_end(line).wraps {
+                start = line + 1;
+            }
         }
     }
 
@@ -540,16 +571,6 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             let need = (self.lines + hot_max).saturating_sub(self.raw.ring_len());
             if need > 0 {
                 self.raw.promote_rows(need);
-                if prefix.contains(Flags::COMMAND_ECHO) {
-                    // A second resize can join the newly promoted echo to the reply.
-                    let first = self.topmost_line() + rows_above;
-                    let wraps = self
-                        .row_ends(self.ring_top_line()..first)
-                        .rev()
-                        .take_while(|(_, end)| end.wraps)
-                        .count();
-                    self.mark_cells(self.document_row(first - wraps)..self.document_row(first));
-                }
             }
         }
 

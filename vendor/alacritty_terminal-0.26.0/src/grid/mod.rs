@@ -207,6 +207,7 @@ struct MarkedLine {
     end: u64,
     open: bool,
     redrawn: bool,
+    cold_prefix: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -214,6 +215,8 @@ struct Repaint {
     point: Point<u64>,
     cell: Cell,
     next: Option<Cell>,
+    // The live base, displaced neighbor and possible spacer at a background refresh.
+    background: [u64; 3],
     displaced: bool,
     edit: bool,
     redraw: bool,
@@ -423,12 +426,21 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         // A scroll can move either end of a long command into the reader's window.
         self.mark_cells(first..row.saturating_sub(OUTPUT_READ_ROWS as u64));
         self.mark_cells(row + 1..last + 1);
+        let cold_prefix = wraps >= above && self.raw.cold().is_some_and(|store| store.line_open());
+        if cold_prefix {
+            // Follow the first hot cell even when a reply pushes it into cold history.
+            let edge = self.ring_top_line();
+            self.raw[edge][Column(0)]
+                .flags_mut()
+                .insert(Flags::COLD_ECHO);
+        }
         self.marked_line = MarkedLine {
             submitted: row,
             start: first,
             end: row,
             open: true,
             redrawn: false,
+            cold_prefix,
         };
         row
     }
@@ -899,10 +911,10 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                 if range.is_empty() {
                     continue;
                 }
-                if output.archived.len() == OUTPUT_READ_ROWS {
-                    output.archived.pop_front();
+                output::merge_range(&mut output.archived, range);
+                if output.archived.len() > OUTPUT_READ_ROWS {
+                    output.archived.remove(0);
                 }
-                output.archived.push_back(range);
             }
         }
         self.scroll_up(&region, positions);
@@ -969,7 +981,7 @@ impl<T> Grid<T> {
     #[cold]
     fn record_replacement(&mut self) {
         let output = self.output.as_mut().unwrap();
-        let repaint = output.repaint.take().unwrap();
+        let repaint = output.cancel_repaint();
         let Point { line: row, column } = repaint.point;
         output.touch(row..row + 1);
         if repaint.redraw {
@@ -1227,6 +1239,11 @@ impl Grid<Cell> {
             let completed = repaint.cell.flags & Flags::COMPLETED_OUTPUT;
             if let Some(next) = repaint.next.take() {
                 repaint.point.column += 1;
+                repaint.background = [
+                    repaint.background[1],
+                    repaint.background[2],
+                    PreviousRow::UNTRACKED,
+                ];
                 repaint.displaced = !next.flags.contains(Flags::WIDE_CHAR_SPACER);
                 repaint.cell = next;
                 repaint.edit = false;
@@ -1309,10 +1326,13 @@ impl Grid<Cell> {
         }
         let row = self.cursor_row();
         // A variation selector can repaint the same cluster at a different width.
-        // Printing at the right edge again means the pending wrap was canceled.
+        // Reprinting the base after moving back cancels the pending repaint.
         let mut prior = self.output.as_mut().unwrap().repaint.take_if(|repaint| {
             repaint.point == Point::new(row, point.column)
-                && (repaint.displaced || !repaint.cell.flags.contains(Flags::WRAPLINE))
+                && (repaint.displaced
+                    || !repaint.cell.flags.contains(Flags::WRAPLINE)
+                        && (flags ^ self.raw[point.line][point.column].flags)
+                            .contains(Flags::WIDE_CHAR))
         });
         self.finish_repaint();
         let output = self.output.as_ref().unwrap();
@@ -1418,6 +1438,9 @@ impl Grid<Cell> {
                     point: Point::new(row, column),
                     cell,
                     next,
+                    background: pending
+                        .as_ref()
+                        .map_or([PreviousRow::UNTRACKED; 3], |prior| prior.background),
                     displaced: false,
                     edit,
                     redraw,

@@ -2973,6 +2973,33 @@ impl ColdStore {
         self.arena.clear();
     }
 
+    // A record owns every row of its line, including rows in earlier blocks.
+    // A cut before an irregular continuation is still a soft wrap.
+    pub(in crate::grid) fn hard_breaks(&self, ids: Range<u64>) -> impl Iterator<Item = u64> + '_ {
+        let mut end = ids.end;
+        std::iter::from_fn(move || {
+            while end > ids.start {
+                let next = end;
+                end -= 1;
+                if let Some((at, parsed)) = self.locate_encoded(end) {
+                    end -= at.row;
+                    if at.row + 1 < parsed.rows(at.rec)
+                        || next == self.end && self.line_open
+                        || self
+                            .rec_cut(at.block, at.rec)
+                            .is_some_and(|cut| cut.split_after)
+                    {
+                        continue;
+                    }
+                } else if self.row_end(end).wraps {
+                    continue;
+                }
+                return Some(next);
+            }
+            None
+        })
+    }
+
     /// How cold row `id` ends, from its layout record; only irregular lines
     /// are decoded.
     pub fn row_end(&self, id: u64) -> RowEnd {

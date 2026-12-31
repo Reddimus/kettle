@@ -262,11 +262,12 @@ enum OutputChange {
 pub struct ObservedOutput<T = Cell> {
     capture: Option<fn(&Row<T>) -> PreviousRow>,
     pub distant: VecDeque<(u64, PreviousRow)>,
+    pub evicted: Vec<Range<u64>>,
     pub reader: u64,
     pub bottom: u64,
     pub above: VecDeque<PreviousRow>,
     pub rows: VecDeque<PreviousRow>,
-    pub archived: VecDeque<Range<u64>>,
+    pub archived: Vec<Range<u64>>,
     pub(super) redraws: Vec<Range<u64>>,
     changes: Vec<Range<u64>>,
     replacements: Vec<(u64, PreviousRow)>,
@@ -275,6 +276,18 @@ pub struct ObservedOutput<T = Cell> {
     reflowed: bool,
     blank: u64,
     pending: Option<OutputChange>,
+}
+
+pub(super) fn merge_range(ranges: &mut Vec<Range<u64>>, rows: Range<u64>) {
+    let index = ranges.partition_point(|range| range.start < rows.start);
+    ranges.insert(index, rows);
+    ranges.dedup_by(|next, previous| {
+        if previous.end < next.start {
+            return false;
+        }
+        previous.end = previous.end.max(next.end);
+        true
+    });
 }
 
 impl<T> ObservedOutput<T> {
@@ -324,7 +337,12 @@ impl<T> ObservedOutput<T> {
 
     fn distant_row(&self, row: u64) -> bool {
         let saved = self.saved_rows();
-        row < saved.start || row >= saved.end && row < self.bottom
+        row < saved.start || row >= saved.end && self.untouched(row)
+    }
+
+    /// Whether a distant row without a saved prefix is still untouched.
+    pub fn untouched(&self, row: u64) -> bool {
+        row < self.bottom && !self.evicted.iter().any(|range| range.contains(&row))
     }
 
     // Save a distant row on its first edit, before a cursor jump can bring it into view.
@@ -364,7 +382,14 @@ impl<T> ObservedOutput<T> {
 
     fn save_distant(&mut self, row: u64, old: PreviousRow) {
         if self.distant.len() == OUTPUT_READ_ROWS {
-            self.distant.pop_front();
+            let (at, _) = self.distant.pop_front().unwrap();
+            if at >= self.saved_rows().end {
+                // Forget the prefix, but keep the edit distinct from untouched gaps.
+                merge_range(&mut self.evicted, at..at + 1);
+                if self.evicted.len() > OUTPUT_READ_ROWS {
+                    self.bottom = self.bottom.min(self.evicted.pop().unwrap().start);
+                }
+            }
         }
         self.distant.push_back((row, old));
     }
@@ -373,6 +398,45 @@ impl<T> ObservedOutput<T> {
     pub fn repaint_cells(&self) -> Option<(usize, &Cell, Option<&Cell>)> {
         let repaint = self.repaint.as_ref()?;
         Some((repaint.point.column.0, &repaint.cell, repaint.next.as_ref()))
+    }
+
+    /// Compare against the restored grapheme unless the repaint is canceled.
+    pub fn observe_repaint(&mut self, original: &[u64]) {
+        let repaint = self.repaint.as_mut().unwrap();
+        repaint.edit = false;
+        repaint.background.fill(PreviousRow::UNTRACKED);
+        repaint.background[..original.len()].copy_from_slice(original);
+        self.swap_repaint();
+    }
+
+    pub(super) fn cancel_repaint(&mut self) -> Box<super::Repaint> {
+        self.swap_repaint();
+        self.repaint.take().unwrap()
+    }
+
+    fn swap_repaint(&mut self) {
+        let repaint = self.repaint.as_mut().unwrap();
+        let start = repaint.point.column.0;
+        let length = repaint
+            .background
+            .partition_point(|&hash| hash != PreviousRow::UNTRACKED);
+        if length == 0 {
+            return;
+        }
+        if self.rows.is_empty() {
+            self.rows.push_front(PreviousRow::default());
+        }
+        let old = &mut self.rows[0];
+        let end = start + length;
+        if old.hashes.len() < end {
+            old.hashes.resize(end, self.blank);
+        }
+        old.hashes[start..end].swap_with_slice(&mut repaint.background[..length]);
+        if !old.wrapped {
+            while old.hashes.last() == Some(&self.blank) {
+                old.hashes.pop();
+            }
+        }
     }
 
     /// The span that needs comparing on the next read.
@@ -411,15 +475,7 @@ impl<T> ObservedOutput<T> {
     // Wraps and scrolls can also bring earlier redraws together.
     pub(super) fn redraw(&mut self, rows: Range<u64>) {
         let ranges = &mut self.redraws;
-        let index = ranges.partition_point(|range| range.start < rows.start);
-        ranges.insert(index, rows);
-        ranges.dedup_by(|next, previous| {
-            if previous.end < next.start {
-                return false;
-            }
-            previous.end = previous.end.max(next.end);
-            true
-        });
+        merge_range(ranges, rows);
         if ranges.len() > OUTPUT_READ_ROWS {
             let closest = (1..ranges.len())
                 .min_by_key(|&i| ranges[i].start - ranges[i - 1].end)
@@ -695,7 +751,12 @@ impl<T> Grid<T> {
                 row.saturating_add_signed(i64::from(delta))
                     .clamp(range.start, range.end)
             };
-            for dirty in output.changes.iter_mut().chain(&mut output.redraws) {
+            for dirty in output
+                .changes
+                .iter_mut()
+                .chain(&mut output.redraws)
+                .chain(&mut output.evicted)
+            {
                 if dirty.is_empty() {
                     continue;
                 }
@@ -708,6 +769,7 @@ impl<T> Grid<T> {
             }
             output.changes.retain(|dirty| !dirty.is_empty());
             output.redraws.retain(|dirty| !dirty.is_empty());
+            output.evicted.retain(|dirty| !dirty.is_empty());
             let blank = if delta > 0 {
                 range.start..shift(range.start)
             } else {
@@ -1341,6 +1403,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         };
         output.archived.retain_mut(remap_range);
         output.redraws.retain_mut(remap_range);
+        output.evicted.retain_mut(remap_range);
         output.reflowed = true;
         // Only the original coordinates identify which fragment of a join was edited.
         let mut edits = output.changes.clone();
@@ -1444,7 +1507,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             {
                 let end = window_end.min(output.bottom).min(top + self.lines as u64);
                 let capture = output.capture.unwrap();
-                for at in start..end {
+                for at in start.max(self.history_origin)..end {
                     let line = Line((at as i64 - top as i64) as i32);
                     below.push((at, self.with_row(line, capture)));
                 }
@@ -1641,11 +1704,22 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         };
         let origin = self.history_origin - evicted.len() as u64;
         let top = cursor.saturating_sub(depth as u64);
-        for (at, end) in self.row_ends(line - depth..).rev() {
-            if !end.wraps || at == self.bottommost_line() {
-                starts.push(self.document_row(at) + 1);
-            }
-        }
+        let breaks = |lines: Range<Line>| {
+            let hot = self.ring_top_line();
+            let cold = self.raw.cold().into_iter().flat_map(move |store| {
+                let start = self.raw.cold_id(lines.start.max(self.topmost_line()));
+                let end = self.raw.cold_id(lines.end.min(hot));
+                store
+                    .hard_breaks(start..end)
+                    .map(move |id| self.history_origin + (id - store.base()))
+            });
+            self.row_ends(lines.start.max(hot)..lines.end)
+                .rev()
+                .filter(|(at, end)| !end.wraps || *at == self.bottommost_line())
+                .map(|(at, _)| self.document_row(at) + 1)
+                .chain(cold)
+        };
+        starts.extend(breaks(line - depth..self.bottommost_line() + 1));
         for (i, end) in evicted.iter().enumerate().rev() {
             let next = origin + i as u64 + 1;
             if !end.wraps && cursor.saturating_sub(next) < depth as u64 {
@@ -1669,10 +1743,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                 _ => 0,
             };
             starts.extend(
-                self.row_ends(..line - depth)
-                    .rev()
-                    .filter(|(_, end)| !end.wraps)
-                    .map(|(at, _)| self.document_row(at) + 1)
+                breaks(self.topmost_line()..line - depth)
                     .chain([self.history_origin])
                     .take(extra),
             );

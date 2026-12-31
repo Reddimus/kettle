@@ -138,18 +138,22 @@ fn unread_from(old: &PreviousRow, cells: &Row<Cell>, archived: bool) -> usize {
     }
 }
 
-fn already_read(old: Option<&PreviousRow>, cells: &Row<Cell>, archived: bool) -> bool {
+fn already_read(old: Option<&PreviousRow>, cells: &Row<Cell>, archived: bool, echo: usize) -> bool {
     let len = cells.output_length().0;
     let from = old
         .filter(|old| old.wrapped || !wraps(cells))
         .map_or(0, |old| unread_from(old, cells, archived));
-    cells.into_iter().take(len).skip(from).all(|cell| {
-        if is_spacer(cell.flags) || discarded(cell, archived) {
-            return true;
-        }
-        let (ch, marks) = spoken_cell(cell);
-        ch.is_whitespace() && marks.iter().all(|c| c.is_whitespace())
-    })
+    cells
+        .into_iter()
+        .take(len)
+        .skip(from.max(echo))
+        .all(|cell| {
+            if is_spacer(cell.flags) || discarded(cell, archived) {
+                return true;
+            }
+            let (ch, marks) = spoken_cell(cell);
+            ch.is_whitespace() && marks.iter().all(|c| c.is_whitespace())
+        })
 }
 
 impl OutputHistory {
@@ -275,17 +279,7 @@ impl OutputHistory {
                     ..Cell::default()
                 });
                 let second = next.map_or(if wide(first) { spacer } else { blank }, cell_hash);
-                let original = [cell_hash(first), second, spacer];
-                let old = &mut saved.rows[0];
-                if old.hashes.len() < repaint.end {
-                    old.hashes.resize(repaint.end, blank);
-                }
-                old.hashes[repaint.clone()].copy_from_slice(&original[..width]);
-                if !old.wrapped {
-                    while old.hashes.last() == Some(&blank) {
-                        old.hashes.pop();
-                    }
-                }
+                saved.observe_repaint(&[cell_hash(first), second, spacer][..width]);
             }
         }
         // A downward jump can bring untouched rows from beyond the original window.
@@ -294,17 +288,25 @@ impl OutputHistory {
         if seen.is_some() && below < end {
             let i = (below - row) as usize;
             saved.rows.resize_with(i, PreviousRow::default);
-            let _ = grid.visit_rows(line + i..line + (end - row) as usize, |_, cells| {
-                saved.rows.push_back(previous_row(cells));
+            let _ = grid.visit_rows(line + i..line + (end - row) as usize, |at, cells| {
+                let old = if saved.untouched(row + (at - line).0 as u64) {
+                    previous_row(cells)
+                } else {
+                    PreviousRow::default()
+                };
+                saved.rows.push_back(old);
                 ControlFlow::<()>::Continue(())
             });
         }
         // On a focused refresh, keep pending edits outside the new window.
+        let bottom = row + (grid.screen_lines() - line.0 as usize) as u64;
+        saved.evicted.retain_mut(|range| {
+            range.start = range.start.max(row + limit as u64);
+            range.end = range.end.min(bottom);
+            seen.is_some() && !range.is_empty()
+        });
         saved.distant.retain_mut(|(at, old)| {
-            if seen.is_none()
-                || *at < grid.history_origin()
-                || *at >= row + (grid.screen_lines() - line.0 as usize) as u64
-            {
+            if seen.is_none() || *at < grid.history_origin() || *at >= bottom {
                 return false;
             }
             if *at < row {
@@ -434,9 +436,30 @@ fn read_output(
         return (now, NewOutput::Lines(Vec::new()));
     }
     let line_of = |row: u64| Line(((row - origin) as i64 - history as i64) as i32);
+    // The first marked cell can stay cold across several resizes.
+    let mut echo_end = 0;
+    if input.is_some_and(|end| first <= end) && line_of(first) < grid.ring_top_line() {
+        let last = grid
+            .ring_top_line()
+            .min(line_of(first) + OUTPUT_READ_ROWS as usize);
+        let _ = grid.visit_rows(line_of(first)..=last, |line, cells| {
+            if let Some(column) = cells
+                .into_iter()
+                .position(|cell| cell.flags.contains(Flags::COLD_ECHO))
+            {
+                first = (origin + history).saturating_add_signed(i64::from(line.0));
+                echo_end = column;
+            } else if wraps(cells) {
+                return ControlFlow::Continue(());
+            }
+            ControlFlow::Break(())
+        });
+    }
+    let echo_row = first;
+    let echo = |row| if row == echo_row { echo_end } else { 0 };
     let previous = |row| prior?.previous(row);
     let untouched =
-        |row| prior.is_some_and(|p| row >= p.reader + OUTPUT_READ_ROWS && row < p.bottom);
+        |row| prior.is_some_and(|p| row >= p.reader + OUTPUT_READ_ROWS && p.untouched(row));
     let archived =
         |row| prior.is_some_and(|saved| saved.archived.iter().any(|lines| lines.contains(&row)));
     // A resize can leave the first reply inside the command and carry its
@@ -449,7 +472,8 @@ fn read_output(
         let _ = grid.visit_rows(line_of(first)..line_of(stop), |line, cells| {
             let row = (origin + history).saturating_add_signed(i64::from(line.0));
             let old = previous(row);
-            if old.is_none() && untouched(row) || already_read(old, cells, archived(row)) {
+            if old.is_none() && untouched(row) || already_read(old, cells, archived(row), echo(row))
+            {
                 count -= 1;
                 if first == row {
                     first += 1;
@@ -480,7 +504,7 @@ fn read_output(
         } else {
             0
         };
-        for cell in cells.into_iter().skip(from) {
+        for cell in cells.into_iter().skip(from.max(echo(row))) {
             if is_spacer(cell.flags) || discarded(cell, archived) {
                 continue;
             }
@@ -1015,6 +1039,37 @@ mod tests {
     }
 
     #[test]
+    fn distant_replies_count_toward_the_output_limit() {
+        for (height, start, replies) in [(402, "", 401), (402, "\x1b[201H", 201), (4, "", 201)] {
+            let (mut term, mut parser, mut history) = output_reader(40, height);
+            let (seen, _) = history.read(term.output_snapshot(), None, None);
+            parser.advance(&mut term, start.as_bytes());
+            parser.advance(&mut term, &b"a\r\n".repeat(replies));
+            term.resize(TermSize::new(40, 402));
+            let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+            assert_eq!(out, NewOutput::Many(replies as u64));
+        }
+    }
+
+    #[test]
+    fn a_distant_edit_survives_a_refresh_before_an_untouched_gap() {
+        for pause in ["", "\x1b[H", "\x1b[100H"] {
+            let (mut term, mut parser, mut history) = output_reader(40, 403);
+            parser.advance(&mut term, b"\x1b[202Hold\x1b[H");
+            let (mut seen, _) = history.read(term.output_snapshot(), None, None);
+            parser.advance(&mut term, b"\x1b[201Ha\x1b[203H");
+            parser.advance(&mut term, &b"a\r\n".repeat(200));
+            if !pause.is_empty() {
+                parser.advance(&mut term, pause.as_bytes());
+                (seen, _) = history.read(term.output_snapshot(), Some(seen), None);
+                parser.advance(&mut term, b"\x1b[403H");
+            }
+            let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+            assert_eq!(out, NewOutput::Many(201));
+        }
+    }
+
+    #[test]
     fn a_jump_over_untouched_rows_does_not_count_as_a_burst() {
         for (height, replies) in [(205, 198), (402, 0)] {
             let (mut term, mut parser, mut history) = output_reader(40, height);
@@ -1278,9 +1333,32 @@ mod tests {
     }
 
     #[test]
+    fn canceling_a_background_repaint_reads_only_new_text() {
+        for (initial, paint, finish, want) in [
+            ("Cafe\u{301}", "\rCafe", "\r\n", ""),
+            ("A\u{301}", "\rA", "\rA\r\n", ""),
+            ("A\u{301}", "\rA", "\rA\u{301}\r\n", "A\u{301}"),
+            ("\x1b[40GAx\u{301}", "\rx", "\r\n", ""),
+        ] {
+            let (mut term, mut parser, mut history) = output_reader(40, 4);
+            parser.advance(&mut term, initial.as_bytes());
+            history.read(term.output_snapshot(), None, None);
+            parser.advance(&mut term, paint.as_bytes());
+            let (seen, _) = history.read(term.output_snapshot(), None, None);
+            parser.advance(&mut term, finish.as_bytes());
+            let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+            assert_eq!(
+                out,
+                NewOutput::Lines(want.lines().map(str::to_owned).collect())
+            );
+        }
+    }
+
+    #[test]
     fn a_background_refresh_keeps_only_the_pending_grapheme() {
         for (initial, paint, finish) in [
             ("Cafe\u{301}", "\rCafe", "\u{301} "),
+            ("Cafe\u{301}", "\rCafe", " "),
             ("Olde\u{301}", "\rCafe", "\u{301} "),
             ("", "Cafe\u{301}\rCafe", "\u{301} "),
             ("Ca", "fe\u{301}\rCafe", "\u{301} "),
@@ -1408,7 +1486,7 @@ mod tests {
 
     #[test]
     fn a_background_overwrite_at_the_right_edge_stays_silent() {
-        for initial in ["abc def", "abc界"] {
+        for initial in ["abc def", "abc界", "\x1b[?2027habc界"] {
             let (mut term, mut parser, mut history) = output_reader(4, 4);
             parser.advance(&mut term, initial.as_bytes());
             history.read(term.output_snapshot(), None, None);
@@ -2017,6 +2095,29 @@ mod tests {
     }
 
     #[test]
+    fn narrowing_before_a_wide_glyph_keeps_completed_history() {
+        let (mut term, mut parser, mut history) = output_reader(6, 4);
+        let (seen, _) = history.read(term.output_snapshot(), None, None);
+        parser.advance(&mut term, b"wip\x1b[2J\x1b[H");
+        parser.advance(&mut term, &[b'x'; 1230]);
+        parser.advance(&mut term, "x界xxx".as_bytes());
+        parser.advance(&mut term, &[b'x'; 1548]);
+        parser.advance(&mut term, b"\r\n\x1b[HX");
+        term.resize(TermSize::new(2, 4));
+        term.resize(TermSize::new(60, 4));
+        parser.advance(&mut term, b"\x1b[H\x1b[2J");
+        let (_, NewOutput::Lines(lines)) = history.read(term.output_snapshot(), Some(seen), None)
+        else {
+            panic!()
+        };
+        assert!(
+            lines
+                .concat()
+                .starts_with(&format!("{}界", "x".repeat(1231)))
+        );
+    }
+
+    #[test]
     fn narrowing_over_blank_rows_preserves_the_last_break_and_redraws() {
         let completed = "123456\r\n\r\n\r\n\x1b[H";
         let redraw = "abcdef\r\nfoo\r\nbar\r\n\x1b[3H   \x1b[2H   \x1b[H123456";
@@ -2051,6 +2152,15 @@ mod tests {
             out,
             NewOutput::Lines(vec!["abcd".into(), "ef".into(), "ijkl".into()])
         );
+    }
+
+    #[test]
+    fn consecutive_clears_keep_unfinished_prompts_silent() {
+        let (mut term, mut parser, mut history) = output_reader(40, 4);
+        let (seen, _) = history.read(term.output_snapshot(), None, None);
+        parser.advance(&mut term, &b"wip\x1b[2J\x1b[H".repeat(201));
+        let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+        assert_eq!(out, NewOutput::Lines(vec![]));
     }
 
     #[test]
@@ -2764,20 +2874,41 @@ mod tests {
     }
 
     #[test]
+    fn a_command_that_stays_cold_does_not_count_as_a_reply() {
+        let (mut term, mut parser, mut history) = output_reader(2, 4);
+        let (seen, _) = history.read(term.output_snapshot(), None, None);
+        parser.advance(&mut term, &[b'x'; 560]);
+        let input = term.mark_cursor_line();
+        parser.advance(&mut term, b"\x1b[A\r\n\r\n");
+        parser.advance(&mut term, &b"y\r\n".repeat(260));
+        term.resize(TermSize::new(606, 4));
+        let end = term.grid().marked_line_end(input);
+        let (_, out) = history.read(term.output_snapshot(), Some(seen), Some(end));
+        assert_eq!(out, NewOutput::Many(260));
+    }
+
+    #[test]
     fn widening_a_submitted_command_keeps_its_wrapped_prefix_silent() {
-        for (length, widths) in [(404, &[410][..]), (600, &[606]), (600, &[3, 606])] {
+        for (length, gap, reply, widths, height) in [
+            (404, "", "B", &[410][..], 4),
+            (600, "", "B", &[606], 4),
+            (600, "", "B", &[3, 606], 4),
+            (600, "", &"y".repeat(600), &[1210], 4),
+            (560, "\r\n", &"y".repeat(520), &[606], 4),
+            (1030, "\r\n", "okay", &[12, 5], 20),
+        ] {
             let (mut term, mut parser, mut history) = output_reader(2, 4);
             let (seen, _) = history.read(term.output_snapshot(), None, None);
             parser.advance(&mut term, &vec![b'x'; length]);
             let input = term.mark_cursor_line();
             assert_eq!(term.grid().cold_stats().promote.rows, 0);
-            parser.advance(&mut term, b"\x1b[A\r\nB\r\n");
+            parser.advance(&mut term, format!("\x1b[A\r\n{gap}{reply}\r\n").as_bytes());
             for &width in widths {
-                term.resize(TermSize::new(width, 4));
+                term.resize(TermSize::new(width, height));
             }
             let end = term.grid().marked_line_end(input);
             let (_, out) = history.read(term.output_snapshot(), Some(seen), Some(end));
-            assert_eq!(out, NewOutput::Lines(vec!["B".into()]));
+            assert_eq!(out, NewOutput::Lines(vec![reply.into()]));
         }
     }
 
@@ -3219,6 +3350,26 @@ mod tests {
                 "{initial:?}"
             );
         }
+    }
+
+    #[test]
+    fn narrowing_past_the_saved_rows_keeps_the_next_reply() {
+        let config = Config {
+            scrolling_history: 0,
+            ..Config::default()
+        };
+        let mut term = Term::new(config, &TermSize::new(3, 300), VoidListener);
+        let mut parser: Processor = Processor::new();
+        let mut history = OutputHistory::default();
+        parser.advance(&mut term, b"aaa\r\n");
+        parser.advance(&mut term, &[b'x'; 612]);
+        parser.advance(&mut term, &b"\r\ny".repeat(95));
+        parser.advance(&mut term, b"\x1b[H");
+        let (seen, _) = history.read(term.output_snapshot(), None, None);
+        term.resize(TermSize::new(2, 300));
+        parser.advance(&mut term, b"\x1b[Hok\r\n");
+        let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+        assert_eq!(out, NewOutput::Lines(vec!["ok".into()]));
     }
 
     #[test]
