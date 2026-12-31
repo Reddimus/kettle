@@ -1369,10 +1369,21 @@ impl Grid<Cell> {
                             .contains(Flags::WIDE_CHAR))
         });
         self.finish_repaint();
-        let output = self.output.as_ref().unwrap();
+        let end = self[point.line].occ;
+        let output = self.output.as_mut().unwrap();
+        // A rewrite from the start includes an unchanged prefix joined by widening.
+        // An edit aimed at the old continuation still starts there.
+        if point.column == 0
+            && end != 0
+            && let Some(old) = output.previous_mut(row)
+            && old.boundary.is_none()
+            && !old.edited
+            && old.joined < old.hashes.len()
+        {
+            old.joined = 0;
+        }
         let past = point.column.0 + text.len();
         let mut redraw = row < self.after_break && !output.redrawing(row);
-        let end = self[point.line].occ;
         // At column zero, even an append can change how a continuation joins.
         if point.column.0 != 0
             && point.column.0 >= end

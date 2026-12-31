@@ -1533,6 +1533,23 @@ mod tests {
     }
 
     #[test]
+    fn rectangle_edits_keep_matching_columns_silent() {
+        for (initial, edit, expected) in [
+            ("\x1b[2Hfoo\x1b[HfooX", "\x1b[2;1;2;4;1;1;1;1$v", ""),
+            ("\x1b[2Hfoo\x1b[Hfoo界", "\x1b[2;1;2;4;1;1;1;1$v", ""),
+            ("fooX", "\x1b[111;1;2;1;4$x", "o"),
+            ("aaaX", "\x1b[97;1;1;1;4$x\x1b[32;1;4;1;4$x", ""),
+        ] {
+            let out = focused_reader(4, initial)(&format!("{edit}\r\n"));
+            assert_eq!(
+                out,
+                NewOutput::Lines(expected.lines().map(String::from).collect()),
+                "{edit:?}"
+            );
+        }
+    }
+
+    #[test]
     fn matching_margin_scrolls_move_the_read_prefix_with_the_text() {
         let matching = "1111\r\n1111      foo bar baz\x1b[2;15H";
         let finish_edit = "\x1b[2;18H\r\n";
@@ -2209,6 +2226,31 @@ mod tests {
     }
 
     #[test]
+    fn distant_margin_scrolls_keep_the_edit_boundary() {
+        for (text, right, row, expected) in [
+            ("aaaabbbbcc\r\nxxxx", 10, 203, "NEWbcc"),
+            ("foo bar baz", 7, 202, "NEW baz"),
+        ] {
+            let initial = format!("\x1b[202H{text}\x1b[H$ ");
+            let mut read = focused_reader(row + 1, &initial);
+            let scroll = format!("\x1b[?69h\x1b[5;{right}s\x1b[202;203r\x1b[T\x1b[?69l");
+            let out = read(&format!("{scroll}\x1b[{row};5HNEW\r\n"));
+            assert_eq!(out, NewOutput::Lines(vec![expected.into()]));
+        }
+    }
+
+    #[test]
+    fn margin_boundaries_do_not_displace_unread_output() {
+        let rows = "abc0X\r\nabc0Y\r\n".repeat(101);
+        let initial = format!("\x1b[202H{rows}ready\x1b[H");
+        let mut read = focused_reader(405, &initial);
+        let scroll = "\x1b[?69h\x1b[5;8s\x1b[202;403r\x1b[T\x1b[r\x1b[?69l";
+        let out = read(&format!("\x1b[404;6H!{scroll}\x1b[203;5HQ\r\n"));
+        assert_eq!(out, NewOutput::Lines(vec!["Q".into()]));
+        assert_eq!(read("\x1b[404;7H\r\n"), NewOutput::Lines(vec!["!".into()]));
+    }
+
+    #[test]
     fn rewriting_a_wide_character_split_by_a_margin_scroll_is_a_new_edit() {
         for (text, margins, expected) in [
             ("abc界\r\nxxxx", "2;4", "界"),
@@ -2420,6 +2462,45 @@ mod tests {
             parser.advance(&mut term, b"\rfoz\rfoo\r\n");
             let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
             assert_eq!(out, NewOutput::Lines(vec!["foo".into()]), "{initial:?}");
+        }
+    }
+
+    #[test]
+    fn widening_keeps_rewrites_whole_on_either_side_of_the_reader() {
+        for (initial, pauses, jump) in [
+            ("\r\nfoo\x1b[H", &[][..], "\x1b[2H"),
+            ("hi\r\nfoo\x1b[H", &[], "\x1b[2H"),
+            ("foo\r\n", &["", "\x1b[H"], ""),
+        ] {
+            let (mut term, mut parser, mut history) = output_reader(2, 4);
+            parser.advance(&mut term, initial.as_bytes());
+            let (mut seen, _) = history.read(term.output_snapshot(), None, None);
+            term.resize(TermSize::new(8, 4));
+            for pause in pauses {
+                parser.advance(&mut term, pause.as_bytes());
+                let (next, out) = history.read(term.output_snapshot(), Some(seen), None);
+                assert_eq!(out, NewOutput::Lines(vec![]));
+                seen = next;
+            }
+            parser.advance(&mut term, format!("{jump}foz\rfoo\r\n").as_bytes());
+            let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+            assert_eq!(out, NewOutput::Lines(vec!["foo".into()]), "{initial:?}");
+        }
+    }
+
+    #[test]
+    fn dropping_a_separate_line_during_resize_keeps_the_long_prefix_silent() {
+        for (reply, expected) in [("\r\n", vec![]), ("\r\nzebra\r\n", vec!["zebra".into()])] {
+            let (mut term, mut parser, mut history) = output_reader(1001, 501);
+            parser.advance(&mut term, b"\x1b[2Hz\x1b[H");
+            parser.advance(&mut term, &[b'a'; 1000]);
+            let (seen, _) = history.read(term.output_snapshot(), None, None);
+            for (columns, rows) in [(2, 501), (2, 500), (1001, 500)] {
+                term.resize(TermSize::new(columns, rows));
+            }
+            parser.advance(&mut term, reply.as_bytes());
+            let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+            assert_eq!(out, NewOutput::Lines(expected));
         }
     }
 

@@ -1606,12 +1606,9 @@ impl<T> Term<T> {
             // A boundary-straddling wide glyph is cleared as a unit, including
             // its outside half, as xterm's scrollInMargins does.
             let (mut left, mut right) = (columns.start, columns.end);
-            let mut before = None;
-            let cleared = if let Some(source) = source {
-                let cleared = self.whole_glyphs(line, columns.clone());
-                if track && cleared != columns {
-                    before = self.grid.unsaved_margin_row(line);
-                }
+            let before = track.then(|| self.grid.unsaved_margin_row(line)).flatten();
+            let cleared = self.whole_glyphs(line, columns.clone());
+            if let Some(source) = source {
                 let (source, dest) = self.grid.row_pair_unobserved(origin + source, line);
                 if source[left].flags.contains(Flags::WIDE_CHAR_SPACER) {
                     left += 1;
@@ -1639,20 +1636,22 @@ impl<T> Term<T> {
                     cell.flags
                         .remove(Flags::WRAPLINE | Flags::LEADING_WIDE_CHAR_SPACER);
                 }
-                cleared
             } else {
-                let (cleared, changed) = self.clear_cells(line, columns.start, columns.end);
+                // The margin move already captured the destination before the clear.
+                let cells = &mut self.grid.row_mut_unobserved(line)[cleared.clone()];
+                let changed = !track || cells.iter().any(|cell| !cell.is_output_blank());
+                Self::fill_blanks(cells, bg, track);
                 if !changed {
                     continue;
                 }
-                cleared
-            };
+            }
             if track {
                 self.grid.moved_columns(
                     line,
                     source.map(|src| origin + src),
                     columns.start.0..columns.end.0,
                     before,
+                    cleared != columns,
                 );
                 self.grid.record_edit(line, cleared.start..left, 0);
                 self.grid.record_edit(line, right..cleared.end, 0);
