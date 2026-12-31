@@ -285,6 +285,8 @@ enum OutputChange {
 struct Evicted {
     view: Range<u64>,
     bits: Vec<u64>,
+    // Narrowing can push an edit farther into history than the bitmap reaches.
+    dropped_before: u64,
 }
 
 impl Evicted {
@@ -296,7 +298,11 @@ impl Evicted {
     }
 
     fn insert(&mut self, row: u64) {
-        if !self.view.contains(&row) {
+        if row < self.view.start {
+            self.dropped_before = self.dropped_before.max(row + 1);
+            return;
+        }
+        if row >= self.view.end {
             return;
         }
         if self.bits.is_empty() {
@@ -308,11 +314,12 @@ impl Evicted {
     }
 
     fn refresh(&mut self, view: Range<u64>, edge: u64) {
+        if edge >= view.end || self.dropped_before <= edge {
+            self.dropped_before = 0;
+        }
         if edge >= view.end || self.bits.is_empty() {
-            *self = Self {
-                view,
-                bits: Vec::new(),
-            };
+            self.view = view;
+            self.bits = Vec::new();
         } else if self.view != view {
             self.remap(view, |rows| rows.start >= edge);
         } else {
@@ -323,15 +330,18 @@ impl Evicted {
     }
 
     fn remap(&mut self, view: Range<u64>, map: impl Fn(&mut Range<u64>) -> bool) {
-        let old = mem::take(self);
-        self.view = view;
+        let old = mem::replace(&mut self.view, view);
         let mut filled = self.view.start;
-        for (i, mut word) in old.bits.into_iter().enumerate() {
+        for (i, mut word) in mem::take(&mut self.bits).into_iter().enumerate() {
             while word != 0 {
-                let row = old.view.start + (i * 64) as u64 + u64::from(word.trailing_zeros());
+                let row = old.start + (i * 64) as u64 + u64::from(word.trailing_zeros());
                 word &= word - 1;
                 let mut rows = row..row + 1;
                 if map(&mut rows) {
+                    if rows.start < self.view.start {
+                        self.dropped_before =
+                            self.dropped_before.max(rows.end.min(self.view.start));
+                    }
                     // Several fragments can reflow into the same logical line.
                     for at in rows.start.max(filled)..rows.end.min(self.view.end) {
                         self.insert(at);
@@ -458,10 +468,9 @@ impl<T> ObservedOutput<T> {
         map: impl Fn(&mut Range<u64>) -> bool,
     ) {
         let limit = (2 * (view.end - view.start)).max(self.tracked_rows());
-        view.start = view
-            .start
-            .min(self.reader)
-            .max(view.end.saturating_sub(limit));
+        view.start = view.start.min(self.reader);
+        view.end = view.end.min(self.bottom).max(view.start);
+        view.start = view.start.max(view.end.saturating_sub(limit));
         self.evicted.remap(view, map);
     }
 
@@ -470,9 +479,22 @@ impl<T> ObservedOutput<T> {
         self.evicted.view.end - self.evicted.view.start
     }
 
+    /// Only distant edits can be unread between the saved rows and the eviction bitmap.
+    pub fn reflow_gap(&self, rows: Range<u64>) -> Range<u64> {
+        let start = rows
+            .start
+            .max(self.reader + OUTPUT_READ_ROWS as u64)
+            .max(self.evicted.dropped_before);
+        let mut end = rows.end.min(self.bottom);
+        if !self.evicted.bits.is_empty() {
+            end = end.min(self.evicted.view.start);
+        }
+        start.min(end)..end
+    }
+
     /// Whether a distant row without a saved prefix is still untouched.
     pub fn untouched(&self, row: u64) -> bool {
-        row < self.bottom && !self.evicted.contains(row)
+        row >= self.evicted.dropped_before && row < self.bottom && !self.evicted.contains(row)
     }
 
     // Save a distant row on its first edit, before a cursor jump can bring it into view.
@@ -530,6 +552,7 @@ impl<T> ObservedOutput<T> {
     pub fn observe_repaint(&mut self, original: &[u64], columns: usize) {
         let repaint = self.repaint.as_mut().unwrap();
         repaint.edit = false;
+        repaint.overwrite = false;
         repaint.background.fill(PreviousRow::UNTRACKED);
         repaint.background[..original.len()].copy_from_slice(original);
         self.swap_repaint(columns);
@@ -700,6 +723,10 @@ impl<T> ObservedOutput<T> {
                 ..
             }) => {
                 self.reflow(row, &starts, columns, ends.into_iter(), &edits);
+                // Only the reader's own reflow includes a prefix joined from above.
+                if self.rows.front().is_some_and(|old| old.joined != 0) {
+                    self.distant.retain(|(at, _)| *at != self.reader);
+                }
                 for (at, previous) in below {
                     if at >= self.reader + self.rows.len() as u64 {
                         self.set_previous(at, previous);
@@ -1004,10 +1031,12 @@ impl<T> Grid<T> {
         let mut incoming = 0..0;
         if let Some(output) = &mut self.output {
             let bottom = output.bottom;
-            let shifted = if rows.start < bottom && bottom < rows.end {
-                bottom
-                    .saturating_add_signed(i64::from(delta))
+            let shift_end = |end: u64| {
+                end.saturating_add_signed(i64::from(delta))
                     .clamp(rows.start, rows.end)
+            };
+            let shifted = if rows.start < bottom && bottom < rows.end {
+                shift_end(bottom)
             } else {
                 bottom
             };
@@ -1043,6 +1072,10 @@ impl<T> Grid<T> {
                 }
             }
             output.bottom = shifted;
+            let dropped = &mut output.evicted.dropped_before;
+            if rows.start < *dropped && *dropped <= rows.end {
+                *dropped = shift_end(*dropped);
+            }
             let top = rows.start - lines.start.0 as u64;
             let shift = |at: u64| {
                 if !rows.contains(&at) {
@@ -1333,7 +1366,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
     }
 
     // A changed continuation needs its whole logical line when a resize joins rows.
-    pub(super) fn complete_distant(&mut self) {
+    pub(super) fn complete_distant(&mut self, narrowing: bool) {
         let output = self.output.as_ref().unwrap();
         let top = self.document_row(Line(0));
         let bottom = top + self.screen_lines() as u64;
@@ -1343,17 +1376,15 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         {
             return;
         }
-        if output.distant.is_empty() {
-            if output.changes.is_empty() {
-                if reader + OUTPUT_READ_ROWS as u64 > output.bottom.min(bottom) {
-                    return;
-                }
-            } else if output.replacements.is_empty()
-                && output.bottom <= reader + 1
-                && output.changes.iter().all(|r| r.start >= reader)
-            {
-                return;
-            }
+        // The first reflow may widen the grid before a later narrowing.
+        let scan = output.bottom > reader + 1 || narrowing && output.bottom > reader;
+        if !scan
+            && output.distant.is_empty()
+            && (output.changes.is_empty()
+                || output.replacements.is_empty()
+                    && output.changes.iter().all(|r| r.start >= reader))
+        {
+            return;
         }
         let mut output = self.output.take().unwrap();
         // Leave consecutive resizes coalesced until we need individual rows.
@@ -1377,7 +1408,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         // A focused read clears the changes but leaves edits below the cursor
         // unread. Recheck them before reflow can push them out of the window.
         let mut changed = output.changed().unwrap_or(output.reader..output.reader);
-        if edge <= output.bottom.min(bottom) {
+        if scan {
             changed.start = changed.start.min(output.reader);
             changed.end = edge;
         }
@@ -1544,7 +1575,6 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         };
         output.archived.retain_mut(remap_range);
         output.redraws.retain_mut(remap_range);
-        output.remap_evicted(top..top + self.lines as u64, remap_range);
         output.reflowed = true;
         // Only the original coordinates identify which fragment of a join was edited.
         let mut edits = output.changes.clone();
@@ -1557,7 +1587,8 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         let anchor = containing(mark)
             .and_then(|i| Some((i, remap(i)?)))
             .filter(|&(i, start)| {
-                mapped.saturating_sub(start) < OUTPUT_READ_ROWS as u64
+                (mapped.saturating_sub(start) < OUTPUT_READ_ROWS as u64
+                    || i + 1 < old && !output.distant.is_empty() && output.replacements.is_empty())
                     && mark - before[i] <= output.above.len() as u64
             });
         // The start of a long soft wrap may be outside the saved rows.
@@ -1571,22 +1602,19 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         };
         let limit = OUTPUT_READ_ROWS as u64;
         let mut has_more = mark + limit < output.bottom;
-        if output.bottom_capped && output.bottom > 0 {
+        if output.bottom > 0 {
             // Widening can join the first discarded row to its predecessor.
-            output.bottom = containing(output.bottom)
-                .and_then(remap_bottom)
-                .unwrap_or(0);
-        } else if output.bottom > 0 {
-            // Narrowing can consume blank lines at the bottom of the old screen.
-            if let Some(new) = boundary(output.bottom).or_else(|| {
-                after
-                    .last()
-                    .copied()
-                    .filter(|_| before.last() == Some(&output.bottom))
-            }) {
+            if let Some(new) = containing(output.bottom).and_then(remap_bottom) {
                 output.bottom = new;
+            } else if output.bottom_capped {
+                output.bottom = 0;
             }
         }
+        let dropped = &mut output.evicted.dropped_before;
+        if *dropped > 0 {
+            *dropped = remap_end(*dropped).unwrap_or(*dropped);
+        }
+        output.remap_evicted(top..top + self.lines as u64, remap_range);
         if let Some((i, row)) = anchor {
             // A replacement wrap can advance the reader as far as the cursor.
             let window_end = if output.replacements.is_empty() {
@@ -1888,11 +1916,14 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             // Before reflow, cover the burst scan and its first line. After
             // reflow only the number of hard breaks still identifies those lines.
             let mut unfinished = output.archived.iter().chain(&output.redraws);
+            let pending = !output.distant.is_empty() && output.saved_above().end < top;
             let extra = match old {
-                Some(old) if unfinished.next().is_some() => {
+                Some(old) if pending || unfinished.next().is_some() => {
                     old.saturating_sub(starts.len() - below)
                 }
-                None if unfinished.any(|r| r.start <= top && r.end > self.history_origin) => {
+                None if pending
+                    || unfinished.any(|r| r.start <= top && r.end > self.history_origin) =>
+                {
                     2 * OUTPUT_READ_ROWS + 1
                 }
                 _ => 0,

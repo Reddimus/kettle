@@ -462,6 +462,9 @@ fn read_output(
         |row| prior.is_some_and(|saved| saved.archived.iter().any(|lines| lines.contains(&row)));
     // A resize can leave the first reply inside the command and carry its
     // old suffix onto another row. Count just the rows with new output.
+    let mut gap = 0..0;
+    let mut edits = Vec::new();
+    let mut stop = first;
     let mut count = now.row - first;
     if count > OUTPUT_READ_ROWS
         && let Some(saved) = prior
@@ -469,8 +472,33 @@ fn read_output(
         let end = input.unwrap_or(first).max(first);
         // Shrinking a tall pane can move gaps between edits into history.
         let limit = saved.tracked_rows().max(2 * OUTPUT_READ_ROWS);
-        let stop = now.row.min(end.saturating_add(limit));
-        let _ = grid.visit_rows(line_of(first)..line_of(stop), |line, cells| {
+        stop = now.row.min(end.saturating_add(limit));
+        // Narrowing can spread the old screen over thousands of rows.
+        if stop < now.row {
+            gap = saved.reflow_gap(end..now.row);
+            for &(row, _) in &saved.distant {
+                if gap.contains(&row) {
+                    edits.push(row);
+                }
+            }
+            edits.sort_unstable();
+            count -= gap.end - gap.start - edits.len() as u64;
+            if gap.start <= stop {
+                stop = now.row.min(stop + (gap.end - gap.start));
+            }
+        }
+    }
+    let ranges = |from, to| {
+        std::iter::once(from..gap.start)
+            .chain(edits.iter().map(|&at| at..at + 1))
+            .chain(std::iter::once(gap.end..to))
+            .map(move |span| span.start.max(from)..span.end.min(to))
+            .filter(|span| !span.is_empty())
+            .map(|span| line_of(span.start)..line_of(span.end))
+    };
+    if count > OUTPUT_READ_ROWS && first < stop {
+        let mut scan = ranges(first, stop);
+        let mut compare = |line: Line, cells: &Row<Cell>| {
             let row = (origin + history).saturating_add_signed(i64::from(line.0));
             let old = previous(row);
             if old.is_none() && untouched(row) || already_read(old, cells, archived(row), echo(row))
@@ -484,13 +512,14 @@ fn read_output(
                 }
             }
             ControlFlow::Continue(())
-        });
+        };
+        let _ = scan.try_for_each(|rows| grid.visit_rows(rows, &mut compare));
     }
     if count > OUTPUT_READ_ROWS {
         return (now, NewOutput::Many(count));
     }
     let (mut text, mut lines) = (String::new(), Vec::new());
-    let _ = grid.visit_rows(line_of(first)..line_of(now.row), |line, cells| {
+    let mut collect = |line: Line, cells: &Row<Cell>| {
         let row = (origin + history).saturating_add_signed(i64::from(line.0));
         let archived = archived(row);
         text.clear();
@@ -518,7 +547,8 @@ fn read_output(
             lines.push(piece.to_string());
         }
         ControlFlow::<()>::Continue(())
-    });
+    };
+    let _ = ranges(first, now.row).try_for_each(|rows| grid.visit_rows(rows, &mut collect));
     (now, NewOutput::Lines(lines))
 }
 
@@ -1135,13 +1165,16 @@ mod tests {
             assert_eq!(read(next), NewOutput::Lines(vec!["a".into()]));
             assert_eq!(read("\r\n"), NewOutput::Lines(vec![]));
         }
-        let (mut term, mut parser, mut history) = output_reader(40, 1005);
-        let (seen, _) = history.read(term.output_snapshot(), None, None);
-        parser.advance(&mut term, format!("{edits}\x1b[1005H").as_bytes());
-        term.resize(TermSize::new(40, 200));
-        parser.advance(&mut term, b"\x1b[H");
-        let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
-        assert_eq!(out, NewOutput::Many(303));
+        for (scroll, count) in [(0, 303), (300, 501)] {
+            let (mut term, mut parser, mut history) = output_reader(40, 1005);
+            let (seen, _) = history.read(term.output_snapshot(), None, None);
+            parser.advance(&mut term, format!("{edits}\x1b[1005H").as_bytes());
+            parser.advance(&mut term, &b"\r\n".repeat(scroll));
+            term.resize(TermSize::new(40, 200));
+            parser.advance(&mut term, b"\x1b[H");
+            let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+            assert_eq!(out, NewOutput::Many(count));
+        }
 
         let mut read = focused_reader(1005, "");
         read(&format!("{edits}\x1b[H"));
@@ -1149,6 +1182,48 @@ mod tests {
             read("\x1b[1;800r\x1b[250S\x1b[r"),
             NewOutput::Lines(vec!["a".into(); 25])
         );
+    }
+
+    #[test]
+    fn resizing_keeps_an_evicted_edit_in_history() {
+        for narrow in [false, true] {
+            let (mut term, mut parser, mut history) = output_reader(40, 600);
+            let (seen, _) = history.read(term.output_snapshot(), None, None);
+            parser.advance(&mut term, b"\x1b[202HLOST");
+            if narrow {
+                let rows = format!("\r\n{}", "x".repeat(40)).repeat(200);
+                parser.advance(&mut term, rows.as_bytes());
+                parser.advance(&mut term, b"\x1b[H");
+                term.resize(TermSize::new(4, 600));
+                term.resize(TermSize::new(40, 600));
+                parser.advance(&mut term, b"\x1b[203H");
+            } else {
+                parser.advance(&mut term, &b"\r\na".repeat(200));
+                parser.advance(&mut term, b"\x1b[203H\x1b[J\x1b[600H");
+                parser.advance(&mut term, &b"\r\n".repeat(202));
+                term.resize(TermSize::new(40, 200));
+                parser.advance(&mut term, b"\x1b[H");
+            }
+            let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+            assert_eq!(out, NewOutput::Lines(vec!["LOST".into()]));
+        }
+    }
+
+    #[test]
+    fn evicting_an_edit_after_narrowing_keeps_it_unread() {
+        let (mut term, mut parser, mut history) = output_reader(40, 600);
+        let rows = ("x".repeat(40) + "\r\n").repeat(165);
+        parser.advance(&mut term, format!("\x1b[404H{rows}\x1b[H").as_bytes());
+        let (seen, _) = history.read(term.output_snapshot(), None, None);
+        parser.advance(&mut term, b"\x1b[202HLOST\x1b[H");
+        term.resize(TermSize::new(4, 600));
+        for row in 1..=201 {
+            parser.advance(&mut term, format!("\x1b[{row}He").as_bytes());
+        }
+        term.resize(TermSize::new(40, 600));
+        parser.advance(&mut term, b"\x1b[203H");
+        let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+        assert_eq!(out, NewOutput::Lines(vec!["LOST".into()]));
     }
 
     #[test]
@@ -2555,6 +2630,19 @@ mod tests {
         let below = "123456789012345\r\n".repeat(101) + "bravo\x1b[H";
         let narrow = "1234567890\r\n".repeat(100) + "old\x1b[H";
         let twice = "12345678901234567890\r\n".repeat(66) + "\x1b[H";
+        let short = ("a".repeat(80) + "\r\n").repeat(55) + "\x1b[57Hstatus\x1b[H";
+        let normal = |widths| {
+            (
+                80,
+                60,
+                short.as_str(),
+                "\x1b[56HLOST\x1b[H",
+                widths,
+                "\x1b[59H",
+                "\r\n",
+                "LOST",
+            )
+        };
         for (width, height, text, edit, widths, jump, finish, want) in [
             (
                 24,
@@ -2616,6 +2704,19 @@ mod tests {
                 "\r\n",
                 "LOST",
             ),
+            (
+                40,
+                205,
+                "\x1b[204H12345678901234567\r\nold\x1b[7H",
+                "\x1b[205HNEW\x1b[7H",
+                &[8],
+                "\x1b[205H",
+                "\r\n",
+                "NEW",
+            ),
+            normal(&[20][..]),
+            normal(&[7]),
+            normal(&[81, 20, 100, 7, 20]),
         ] {
             for refresh in [false, true] {
                 let (mut term, mut parser, mut history) = output_reader(width, height);
@@ -2640,6 +2741,35 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn narrowing_after_a_scroll_keeps_an_old_status_line_silent() {
+        let (mut term, mut parser, mut history) = output_reader(40, 250);
+        let lines = format!("\r\n{}", "a".repeat(40)).repeat(3);
+        parser.advance(&mut term, lines.as_bytes());
+        parser.advance(&mut term, b"\x1b[240Hold\x1b[H");
+        let (seen, _) = history.read(term.output_snapshot(), None, None);
+        parser.advance(&mut term, b"\x1b[250H\r\n\x1b[H");
+        term.resize(TermSize::new(8, 250));
+        parser.advance(&mut term, b"\x1b[250H\r\n");
+        let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+        assert_eq!(out, NewOutput::Lines(vec![]));
+    }
+
+    #[test]
+    fn narrowing_skips_old_rows_between_distant_edits() {
+        let (mut term, mut parser, mut history) = output_reader(80, 60);
+        let rows = ("a".repeat(80) + "\r\n").repeat(55);
+        parser.advance(&mut term, rows.as_bytes());
+        parser.advance(&mut term, b"\x1b[57Hstatus\x1b[H");
+        let (seen, _) = history.read(term.output_snapshot(), None, None);
+        parser.advance(&mut term, b"\x1b[56HB\x1b[33H\x1b[2KA\x1b[H");
+        let (seen, _) = history.read(term.output_snapshot(), Some(seen), None);
+        term.resize(TermSize::new(6, 60));
+        parser.advance(&mut term, b"\x1b[59H\r\n");
+        let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+        assert_eq!(out, NewOutput::Lines(vec!["A".into(), "B".into()]));
     }
 
     #[test]

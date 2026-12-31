@@ -702,6 +702,18 @@ fn shrink_reflow_to_one_column_blanks_wide_chars() {
 }
 
 #[test]
+fn widening_joins_the_cursor_row_to_a_partial_line_in_history() {
+    let mut grid = Grid::<Cell>::new(2, 2, 1);
+    grid[Line(0)][Column(1)] = wrap_cell('b');
+    grid[Line(1)][Column(1)] = wrap_cell('d');
+    grid.scroll_up(&(Line(0)..Line(2)), 1);
+    grid[Line(1)][Column(0)] = cell('e');
+    grid.resize(true, 2, 6);
+    assert_eq!(grid[Line(0)][Column(4)].c, 'e');
+    assert_eq!(grid.cursor.point, Point::new(Line(0), Column(2)));
+}
+
+#[test]
 fn grow_reflow() {
     let mut grid = Grid::<Cell>::new(2, 2, 0);
     grid[Line(0)][Column(0)] = cell('1');

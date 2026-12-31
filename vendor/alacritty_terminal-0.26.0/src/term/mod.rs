@@ -1559,27 +1559,31 @@ impl<T> Term<T> {
         })
     }
 
-    fn record_partial_scroll_if_needed(&mut self, origin: Line, lines: usize) {
-        let effective_lines = lines.min((self.scroll_region.end - origin).0.max(0) as usize);
-        if effective_lines == 0 {
-            return;
-        }
-        let columns = self.horizontal_region();
-        let partial_region = origin != Line(0)
-            || self.scroll_region.end != Line(self.screen_lines() as i32)
-            || columns.start != 0
-            || columns.end != self.columns();
-        if partial_region {
-            self.partial_scroll_generation = self.partial_scroll_generation.wrapping_add(1);
-        }
-    }
-
-    /// Partial-width scrolls cannot rotate rows into history or rotate a whole-line selection.
     fn scroll_partial_region(&mut self, origin: Line, lines: usize, down: bool) -> bool {
         let columns = self.horizontal_region();
-        if columns.start == 0 && columns.end == self.columns() {
-            return false;
+        let partial_width = columns.start != 0 || columns.end != self.columns();
+        if origin < self.scroll_region.end
+            && (partial_width
+                || origin != Line(0)
+                || self.scroll_region.end != Line(self.screen_lines() as i32))
+        {
+            self.partial_scroll_generation = self.partial_scroll_generation.wrapping_add(1);
         }
+        if partial_width {
+            self.scroll_with_margins(origin, lines, down, columns);
+        }
+        partial_width
+    }
+
+    // Partial-width scrolls cannot rotate rows into history or rotate a whole-line selection.
+    #[inline(never)]
+    fn scroll_with_margins(
+        &mut self,
+        origin: Line,
+        lines: usize,
+        down: bool,
+        columns: Range<Column>,
+    ) {
         let bottom = self.scroll_region.end;
         let height = (bottom - origin).0 as usize;
         let lines = lines.min(height);
@@ -1673,7 +1677,6 @@ impl<T> Term<T> {
             screen_lines: self.screen_lines(),
         });
         self.mark_fully_damaged();
-        true
     }
 
     /// Scroll screen down.
@@ -1693,9 +1696,7 @@ impl<T> Term<T> {
         if lines == 0 {
             return;
         }
-        self.record_partial_scroll_if_needed(origin, lines);
-
-        if lines > 0 && self.scroll_partial_region(origin, lines, true) {
+        if self.scroll_partial_region(origin, lines, true) {
             return;
         }
 
@@ -1747,8 +1748,6 @@ impl<T> Term<T> {
             lines,
             (self.scroll_region.end - self.scroll_region.start).0 as usize,
         );
-        self.record_partial_scroll_if_needed(origin, lines);
-
         if lines > 0 && self.scroll_partial_region(origin, lines, false) {
             return;
         }

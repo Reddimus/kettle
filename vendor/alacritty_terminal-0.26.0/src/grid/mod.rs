@@ -219,6 +219,7 @@ struct Repaint {
     background: [u64; 3],
     displaced: bool,
     edit: bool,
+    overwrite: bool,
     redraw: bool,
 }
 
@@ -987,6 +988,17 @@ impl<T> Grid<T> {
         if repaint.redraw {
             output.redraw(row..row + 1);
         }
+        if repaint.overwrite && row >= self.history_origin {
+            if !repaint.edit {
+                output.overwrite(row, column.0);
+            }
+            if repaint
+                .next
+                .is_some_and(|cell| !cell.matches_text(' ', &[]))
+            {
+                output.overwrite(row, column.0 + 1);
+            }
+        }
         if repaint.edit {
             self.record_row_edit(row, column.0..column.0 + 1, 0);
         }
@@ -1215,8 +1227,17 @@ impl Grid<Cell> {
         let Some(repaint) = output.repaint.as_mut().filter(|r| r.point == here) else {
             let cell = &mut self[point];
             cell.flags.remove(Flags::COMPLETED_OUTPUT);
+            // Cloning the cell would force a copy of its shared marks at each append.
+            let mut before = ['\0'; MAX_ZEROWIDTH_PER_CELL];
+            let marks = cell.zerowidth().unwrap_or_default();
+            let before = &mut before[..marks.len()];
+            before.copy_from_slice(marks);
             edit(cell);
+            let changed = before != cell.zerowidth().unwrap_or_default();
             let output = self.output.as_mut().unwrap();
+            if changed {
+                output.overwrite(here.line, point.column.0);
+            }
             if here.line < self.after_break {
                 output.redraw(here.line..here.line + 1);
             }
@@ -1231,6 +1252,9 @@ impl Grid<Cell> {
         self.revision.bump();
         let cell = &mut self.raw[point.line][point.column];
         edit(cell);
+        repaint.overwrite = !repaint
+            .cell
+            .matches_text(cell.c, cell.zerowidth().unwrap_or_default());
         if repaint
             .cell
             .matches_output(cell.c, cell.zerowidth().unwrap_or_default(), cell.flags)
@@ -1247,6 +1271,7 @@ impl Grid<Cell> {
                 repaint.displaced = !next.flags.contains(Flags::WIDE_CHAR_SPACER);
                 repaint.cell = next;
                 repaint.edit = false;
+                repaint.overwrite = !repaint.cell.matches_text(' ', &[]);
                 if !repaint.displaced {
                     return;
                 }
@@ -1438,8 +1463,10 @@ impl Grid<Cell> {
                     (Column(i), cell)
                 };
                 cell.flags |= flags & Flags::LEADING_WIDE_CHAR_SPACER;
+                let written = if column.0 == i { c } else { ' ' };
                 let repaint = Repaint {
                     point: Point::new(row, column),
+                    overwrite: !cell.matches_text(written, &[]),
                     cell,
                     next,
                     background,
@@ -1472,6 +1499,12 @@ impl Grid<Cell> {
                 self.record_edit(point.line, Column(start)..Column(i + 1), 0);
             } else if overwrite {
                 self.output.as_mut().unwrap().overwrite(row, i);
+            }
+            if flags.contains(Flags::WIDE_CHAR)
+                && i + 1 < self.columns
+                && !self.raw[point.line][Column(i + 1)].matches_text(' ', &[])
+            {
+                self.output.as_mut().unwrap().overwrite(row, i + 1);
             }
         }
         flags | completed

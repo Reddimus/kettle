@@ -1725,10 +1725,27 @@ fn accessibility_replacing_a_suffix_announces_only_the_replacement() {
 
 #[test]
 fn accessibility_announces_a_restored_word_only_after_a_different_write() {
-    let read = |text| observed_output(&[("foo\r", false), (text, true)]);
-    assert!(read("foo\rfoo\r\n").is_empty());
-    assert_eq!(read("bar\rfoo\r\n"), ["foo"]);
-    assert_eq!(read("foz\rfoo\r\n"), ["foo"]);
+    for (old, rewrite, want) in [
+        ("foo", "foo\rfoo", ""),
+        ("foo", "bar\rfoo", "foo"),
+        ("foo", "foz\rfoo", "foo"),
+        (" foo", "界\r foo", "foo"),
+        ("a b", "\x1b[2G界\x1b[2G b", "b"),
+        ("\x1b[?2027h foo", "❤\u{fe0f}\r foo", "foo"),
+        ("\x1b[?2027h⌚\u{fe0e}foo", "⌚\r foo", "foo"),
+        ("Cafe\u{301}", "Cafe\rCafe\u{301}", "Cafe\u{301}"),
+        ("e\u{301}", "e\u{300}\re\u{301}", "e\u{301}"),
+        ("e\u{301}", "e\re\u{301}", "e\u{301}"),
+        ("e", "e\u{301}\re", "e"),
+        ("e\u{301}", "e\u{301}", ""),
+        ("\x1b[?2027h⌚\u{fe0e}b", "⌚\u{fe0e}b", ""),
+    ] {
+        let output = observed_output(&[
+            (&format!("{old}\r"), false),
+            (&format!("{rewrite}\r\n"), true),
+        ]);
+        assert_eq!(output, want.lines().collect::<Vec<_>>(), "{rewrite:?}");
+    }
 }
 
 #[test]

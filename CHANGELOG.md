@@ -25,7 +25,8 @@ condensed to user-visible changes; for the full original notes, run
   Turning accessibility off stops output tracking in every pane, including
   tabs moved into that window later.
 - Typing after narrowing a pane no longer overwrites a wide character that
-  wrapped at the new right edge.
+  wrapped at the new right edge. Widening with the cursor on the top row no
+  longer inserts a blank row when that row fits into a line in scrollback.
 - Shift+click and Shift+Home or End extend a plain click's selection anchor
   again, including in scrollback. At the live bottom, programs that own the
   keyboard keep Shift+Home and Shift+End after a click.

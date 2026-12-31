@@ -361,9 +361,13 @@ impl Cell {
         self.flags.contains(Flags::COMPLETED_OUTPUT) && self.is_output_blank()
     }
 
-    pub(crate) fn matches_output(&self, c: char, marks: &[char], flags: Flags) -> bool {
+    pub(crate) fn matches_text(&self, c: char, marks: &[char]) -> bool {
         (self.c == c || marks.is_empty() && matches!((self.c, c), ('\t', ' ') | (' ', '\t')))
             && self.zerowidth().unwrap_or_default() == marks
+    }
+
+    pub(crate) fn matches_output(&self, c: char, marks: &[char], flags: Flags) -> bool {
+        self.matches_text(c, marks)
             && !(self.flags ^ flags).intersects(
                 Flags::WRAPLINE
                     | Flags::WIDE_CHAR

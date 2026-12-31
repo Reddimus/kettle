@@ -63,11 +63,11 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             // Extending the untouched tail across unread history would hide new replies.
             let bottom = self.document_row(Line(self.lines as i32));
             if let Some(output) = &mut self.output {
-                output.remap_evicted(bottom - self.lines as u64..bottom, |_| true);
                 let saved = output.saved_rows().end;
                 if bottom > saved && old_bottom <= saved.max(output.bottom) {
                     output.bottom = bottom;
                 }
+                output.remap_evicted(bottom - self.lines as u64..bottom, |_| true);
             }
         }
 
@@ -84,7 +84,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             if self.marked_line.open {
                 self.mark_echo(self.marked_line.start, self.marked_line.end);
             }
-            self.complete_distant();
+            self.complete_distant(columns < self.columns);
             let mut output = self.output.take().unwrap();
             let mark = output.mark(self, revision);
             self.output = Some(output);
@@ -382,8 +382,8 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         self.lines = target;
         let bottom = self.document_row(Line(self.lines as i32));
         if let Some(output) = &mut self.output {
-            output.remap_evicted(bottom - self.lines as u64..bottom, |_| true);
             output.bottom = output.bottom.min(bottom);
+            output.remap_evicted(bottom - self.lines as u64..bottom, |_| true);
         }
     }
 
@@ -478,8 +478,13 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             let cursor_buffer_line = self.lines - self.cursor.point.line.0 as usize - 1;
 
             if i == cursor_buffer_line && reflow {
-                // Resize cursor's line and reflow the cursor if necessary.
+                // The whole row can fit inside a partial line in history. Clamping
+                // first would insert a blank row and split the logical line.
                 let mut target = self.cursor.point.sub(self, Boundary::Cursor, num_wrapped);
+                if self.cursor.point.line == 0 && len < num_wrapped {
+                    target.line = Line(-1);
+                    target.column = self.cursor.point.column + last_len;
+                }
 
                 // Clamp to the last column, if no content was reflown with the cursor.
                 if target.column.0 == 0 && row.is_clear() {
