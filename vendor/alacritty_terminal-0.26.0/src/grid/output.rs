@@ -791,7 +791,7 @@ impl<T> ObservedOutput<T> {
                 ..
             }) => {
                 self.reflow(
-                    from.max(row),
+                    (self.reader, from.max(row)),
                     &starts,
                     columns,
                     ends.into_iter(),
@@ -847,18 +847,17 @@ impl<T> ObservedOutput<T> {
     // the old prefix over several rows. New writes can follow before we read.
     fn reflow(
         &mut self,
-        row: u64,
+        (mark, row): (u64, u64),
         starts: &[u64],
         columns: usize,
         ends: impl Iterator<Item = RowEnd>,
         edits: &[Range<u64>],
         mut skipped_cells: usize,
     ) {
-        let mark = self.reader;
-        self.reader = row;
         let mut old = std::mem::take(&mut self.above);
-        let top = mark.saturating_sub(old.len() as u64);
-        let reader = starts.partition_point(|&start| start <= mark) - 1;
+        let top = self.reader.saturating_sub(old.len() as u64);
+        let reader = starts.partition_point(|&start| start <= self.reader) - 1;
+        self.reader = row;
         let skip = starts.partition_point(|&start| start < top).min(reader);
         let mut previous = starts[skip].max(top);
         old.drain(..(previous - top) as usize);
@@ -875,6 +874,8 @@ impl<T> ObservedOutput<T> {
         while !old.is_empty() {
             let still_wraps = skipped_cells != 0 || ends.peek().is_some_and(|end| end.wraps);
             let above = previous < starts[reader];
+            // Only the reader's own line can have unread continuations past the mark.
+            let below = previous > mark;
             let mut original = Vec::new();
             let mut column = None;
             let mut joined = 0usize;
@@ -898,7 +899,7 @@ impl<T> ObservedOutput<T> {
                     }
                     crossed |= part.crossed;
                     if !edited {
-                        if part.joined > 0 || column.is_none() {
+                        if part.joined > 0 || column.is_none() && (below || previous <= mark) {
                             joined = saved.len() + part.joined;
                         }
                         if let Some(at) = part.boundary {
@@ -1210,13 +1211,27 @@ impl<T> Grid<T> {
 }
 
 impl Grid<Cell> {
+    pub(crate) fn unsaved_margin_row(&self, line: Line) -> Option<PreviousRow> {
+        let output = self.output.as_ref()?;
+        let row = self.document_row(line);
+        (output.distant_row(row) && output.distant_index(row).is_none())
+            .then(|| output.capture.unwrap()(&self.raw[line]))
+    }
+
     // A margin scroll can transfer just part of a distant row across the saved window.
     // Rows move in order so the source still contains its original cells.
-    pub(crate) fn moved_columns(&mut self, line: Line, source: Option<Line>, cols: Range<usize>) {
-        let Some(output) = &self.output else { return };
+    pub(crate) fn moved_columns(
+        &mut self,
+        line: Line,
+        source: Option<Line>,
+        cols: Range<usize>,
+        before: Option<PreviousRow>,
+    ) {
+        let output = self.output.as_ref().unwrap();
         let dest = self.document_row(line);
-        let previous = match output.previous(dest) {
-            Some(old) => old.clone(),
+        let split = before.is_some();
+        let previous = match before.or_else(|| output.previous(dest).cloned()) {
+            Some(old) => old,
             None if output.distant_row(dest) => output.capture.unwrap()(&self.raw[line]),
             None => PreviousRow::default(),
         };
@@ -1250,6 +1265,11 @@ impl Grid<Cell> {
                 }
                 clean && (visible || hash(current.get_or_insert_with(capture)) == incoming)
             }) {
+                // Equal cells inside the margin can still lose the other half of a glyph.
+                if split {
+                    let output = self.output.as_mut().unwrap();
+                    output.save_distant(dest, old.pop_front().unwrap(), output.saved_rows().end);
+                }
                 return;
             }
         }
@@ -1396,8 +1416,11 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         self.mark_changed();
         let after = self.revision();
         if let Some(output) = &mut self.output
-            && let Some(OutputChange::Reflow { revision, .. }) = &mut output.pending
+            && let Some(OutputChange::Reflow {
+                revision, origin, ..
+            }) = &mut output.pending
             && *revision == before
+            && *origin == self.history_origin
         {
             *revision = after;
         }
@@ -1414,18 +1437,23 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             && bottom > output.saved_above().end
             && let Some(OutputChange::Reflow {
                 revision,
+                origin,
                 from,
                 ends,
                 below,
                 ..
             }) = &mut output.pending
             && *revision == current
+            && *origin == self.history_origin
             && (lines.start.0..lines.end.0).all(|i| self.raw[Line(i)].occupied() == 0)
         {
             ends.truncate((bottom - *from) as usize);
             below.retain(|(row, _)| *row < bottom);
             output.distant.retain(|(row, _)| *row < bottom);
-            output.redraws.retain(|range| range.start < bottom);
+            output.redraws.retain_mut(|range| {
+                range.end = range.end.min(bottom);
+                !range.is_empty()
+            });
             self.after_break = self.after_break.min(bottom);
         } else if self.tracks_output() || bottom < self.after_break {
             self.record_erase(lines, 0);
@@ -1950,7 +1978,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                 .row_ends(line..)
                 .take(remaining + overlap + 1)
                 .map(|(_, end)| end);
-            group.reflow(row, &[at], self.columns, ends, &output.changes, 0);
+            group.reflow((mark, row), &[at], self.columns, ends, &output.changes, 0);
             let skip = overlap.min(group.rows.len().saturating_sub(remaining));
             if group.rows.len() > remaining + skip {
                 output.evicted.insert(at);
@@ -2032,7 +2060,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             .row_ends(line..)
             .take(OUTPUT_READ_ROWS)
             .map(|(_, end)| end);
-        output.reflow(edge, &starts, self.columns, ends, edits, 0);
+        output.reflow((output.reader, edge), &starts, self.columns, ends, edits, 0);
         // The tail includes the joined prefix at the reader. A distant
         // fragment can end at the old hard break in the same row.
         output.distant.retain(|(at, _)| *at != edge);

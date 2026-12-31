@@ -723,6 +723,15 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         D: PartialEq,
     {
         self.revision.bump();
+        self.scroll_up_unmarked(region, positions);
+    }
+
+    // A resize has already advanced the revision for its entire reflow.
+    fn scroll_up_unmarked<D>(&mut self, region: &Range<Line>, positions: usize)
+    where
+        T: ResetDiscriminant<D>,
+        D: PartialEq,
+    {
         // When rotating the entire region with fixed lines at the top, just reset everything.
         if region.end - region.start <= positions && region.start != 0 {
             self.record_erase(region.clone(), 0);

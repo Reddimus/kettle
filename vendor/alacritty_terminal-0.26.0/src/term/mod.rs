@@ -1606,8 +1606,12 @@ impl<T> Term<T> {
             // A boundary-straddling wide glyph is cleared as a unit, including
             // its outside half, as xterm's scrollInMargins does.
             let (mut left, mut right) = (columns.start, columns.end);
+            let mut before = None;
             let cleared = if let Some(source) = source {
                 let cleared = self.whole_glyphs(line, columns.clone());
+                if track && cleared != columns {
+                    before = self.grid.unsaved_margin_row(line);
+                }
                 let (source, dest) = self.grid.row_pair_unobserved(origin + source, line);
                 if source[left].flags.contains(Flags::WIDE_CHAR_SPACER) {
                     left += 1;
@@ -1643,13 +1647,16 @@ impl<T> Term<T> {
                 }
                 cleared
             };
-            self.grid.moved_columns(
-                line,
-                source.map(|src| origin + src),
-                columns.start.0..columns.end.0,
-            );
-            self.grid.record_edit(line, cleared.start..left, 0);
-            self.grid.record_edit(line, right..cleared.end, 0);
+            if track {
+                self.grid.moved_columns(
+                    line,
+                    source.map(|src| origin + src),
+                    columns.start.0..columns.end.0,
+                    before,
+                );
+                self.grid.record_edit(line, cleared.start..left, 0);
+                self.grid.record_edit(line, right..cleared.end, 0);
+            }
         }
         self.selection = selection;
         if (origin..bottom).contains(&self.vi_mode_cursor.point.line)
