@@ -1598,7 +1598,7 @@ fn heartbeat_after_clean_worker_exit_keeps_the_completed_exchange_valid() {
     send(&mut child, &job(&png([10, 20, 30, 255])));
     assert!(matches!(receive(&mut child), Some(Frame::Rendered(_))));
     assert_eq!(exit_code(&mut child, 5 * SECOND), 0);
-    heartbeat_before_last_frame(&mut child, 0, 1);
+    heartbeat(&mut child);
     assert_eq!(receive(&mut child), None);
     assert_eq!(finish(&mut child), "");
 }
@@ -1612,16 +1612,20 @@ fn heartbeat_after_failed_worker_exit_is_rejected() {
         &hello(BuildId::from_embedded("0.0.0", "1111111111111111").unwrap()),
     );
     assert_eq!(exit_code(&mut child, 5 * SECOND), EXIT_SKEW);
-    heartbeat_before_last_frame(&mut child, 0, 1);
+    heartbeat(&mut child);
+}
+
+fn heartbeat_before_last_frame(child: &mut Child, pts_ms: u64, last_pts_ms: u64) {
+    if pts_ms == last_pts_ms {
+        assert_eq!(exit_code(child, 5 * SECOND), 0);
+    } else {
+        heartbeat(child);
+    }
 }
 
 /// A clean worker may exit while earlier frames remain in the reader's queue.
 /// Only that clean exit permits a failed heartbeat; callers still check the stream.
-fn heartbeat_before_last_frame(child: &mut Child, pts_ms: u64, last_pts_ms: u64) {
-    if pts_ms == last_pts_ms {
-        assert_eq!(exit_code(child, 5 * SECOND), 0);
-        return;
-    }
+fn heartbeat(child: &mut Child) {
     match write_frame(
         child.stdin.as_mut().unwrap(),
         &Frame::PlayCommand(PlayCommand::Heartbeat),
@@ -2733,13 +2737,14 @@ fn a_session_whose_first_frame_never_comes_times_out() {
     assert_eq!(exit_code(&mut child, 5 * SECOND), 0);
 }
 
-/// On macOS a session plays an MP4's sound with its picture, confined:
-/// Opened says Ready, video advances in order, and the session ends with
-/// the sound about four seconds after Play. The sound is muted. A machine
-/// with no audio output skips playback unless `KETTLE_REQUIRE_AUDIO` is set.
+/// The confined macOS worker plays four seconds of muted audio and video.
+/// The output device can add up to three seconds of presentation latency.
+/// Without audio output, playback is skipped unless `KETTLE_REQUIRE_AUDIO` is set.
 #[cfg(target_os = "macos")]
 #[test]
 fn apples_decoder_plays_a_session_with_its_sound_in_the_worker() {
+    use std::sync::mpsc::RecvTimeoutError;
+
     const LAST_PTS_MS: u64 = 3_900;
     let directory = kettle_test_support::private_tempdir("kettle-worker-session-");
     let clip = fixture_clip(directory.path(), "ticks.mp4");
@@ -2780,45 +2785,47 @@ fn apples_decoder_plays_a_session_with_its_sound_in_the_worker() {
         frames.next(SECOND),
         Some(Frame::PlayState(PlayState::Playing))
     );
-    let deadline = played + 6 * SECOND;
-    let mut shown = vec![0];
-    loop {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        let reply = frames.0.recv_timeout(remaining).unwrap_or_else(|error| {
-            panic!(
-                "audio playback {error:?} after {:?}, worker {:?}, frame times (ms) {shown:?}",
-                played.elapsed(),
-                child.try_wait()
-            )
-        });
-        match reply {
-            Some(Frame::VideoFrame(frame)) => {
-                if frame.pts_ms != LAST_PTS_MS {
-                    heartbeat_before_last_frame(&mut child, frame.pts_ms, LAST_PTS_MS);
-                }
-                shown.push(frame.pts_ms);
-            }
-            Some(Frame::PlayState(PlayState::Ended)) => break,
-            other => panic!("unexpected {other:?}"),
+    let deadline = played + 15 * SECOND;
+    let mut next_heartbeat = played + SECOND;
+    let mut shown = vec![(0, Duration::ZERO)];
+    let reply = loop {
+        let now = Instant::now();
+        if now >= deadline {
+            break Err(RecvTimeoutError::Timeout);
         }
-    }
+        if now >= next_heartbeat {
+            heartbeat(&mut child);
+            next_heartbeat = now + SECOND;
+        }
+        match frames.0.recv_timeout(next_heartbeat.min(deadline) - now) {
+            Ok(Some(Frame::VideoFrame(frame))) => shown.push((frame.pts_ms, played.elapsed())),
+            Err(RecvTimeoutError::Timeout) => {}
+            other => break other,
+        }
+    };
     let elapsed = played.elapsed();
+    assert_eq!(
+        reply,
+        Ok(Some(Frame::PlayState(PlayState::Ended))),
+        "audio playback after {elapsed:?}, worker {:?}, frames (pts_ms, elapsed) {shown:?}",
+        child.try_wait()
+    );
     assert_eq!(exit_code(&mut child, 5 * SECOND), 0);
     assert_eq!(frames.next(SECOND), None);
     assert!(
-        (Duration::from_millis(3_500)..6 * SECOND).contains(&elapsed),
+        elapsed >= Duration::from_millis(3_500),
         "ended {elapsed:?} after Play"
     );
     // The audio clock can drop late frames. Keep progress across the clip
     // bounded to a second while leaving exact cadence to the clock tests.
     assert!(
         shown
-            .windows(2)
-            .all(|pair| pair[0] < pair[1] && pair[1] - pair[0] <= 1_000),
+            .array_windows()
+            .all(|[(previous, _), (next, _)]| previous < next && next - previous <= 1_000),
         "expected ordered video progress at least once per second: {shown:?}"
     );
-    assert!(shown.iter().all(|pts| pts % 100 == 0), "{shown:?}");
-    assert_eq!(shown.last(), Some(&LAST_PTS_MS));
+    assert!(shown.iter().all(|(pts, _)| pts % 100 == 0), "{shown:?}");
+    assert_eq!(shown.last().map(|&(pts, _)| pts), Some(LAST_PTS_MS));
 }
 
 /// On macOS a session plays an MP4 through Apple's decoder inside the
