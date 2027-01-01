@@ -19,13 +19,13 @@ condensed to user-visible changes; for the full original notes, run
   arrive separately after a pane gains focus. Restoring a word after an
   overwrite announces it once. Scrolling and resizing keep unread edits
   separate from unchanged status lines, clipped text and command echoes.
-  Screen readers read wrapped words together in one-column panes. Short
-  replies stay intact across wraps and resizes, even when they replace wide
-  characters. Screen readers still announce edits near the end of a long
-  line after its start leaves scrollback.
-  Burst counts include edits near the bottom of tall panes. Replacing a wide
-  character after focus returns no longer hides the next character from the
-  screen reader. Narrowing a pane with scrollback disabled no longer risks a crash.
+  Wrapped words stay together in one-column panes. Short replies stay intact
+  across wraps and resizes, even when a wide character moves to the next row
+  or replaces part of a word. When a long line's start leaves scrollback,
+  screen readers announce only the surviving edits. Burst counts include
+  edits near the bottom of tall panes. Replacing a wide character after focus
+  returns no longer hides the next character. Narrowing a pane with scrollback
+  disabled no longer risks a crash.
   Turning accessibility off stops output tracking in every pane, including
   tabs moved into that window later.
 - Typing after narrowing a pane no longer overwrites a wide character that

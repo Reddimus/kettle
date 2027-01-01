@@ -458,9 +458,11 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
     #[cold]
     pub(crate) fn record_wrap(&mut self, from: u64) {
         let next = self.cursor_row();
+        let line = self.cursor.point.line - 1i32;
+        let leading_spacer = line >= self.topmost_line() && self.row_end(line).leading_spacer;
         let output = self.output.as_mut().unwrap();
         if output.rewrite.is_some_and(|(at, ..)| at == from) {
-            output.save_reply(from, Some(self.columns));
+            output.save_reply(from, Some(self.columns - usize::from(leading_spacer)));
             output.rewrite = Some((next, 0, 0));
         }
         if let Some(range) = output
@@ -1490,7 +1492,8 @@ impl Grid<Cell> {
                     next,
                     background,
                     displaced: false,
-                    edit,
+                    // The edit at column zero belongs to the glyph, even if its spacer carries the wrap.
+                    edit: edit && column.0 == i,
                     redraw,
                 };
                 let output = self.output.as_mut().unwrap();
@@ -1516,22 +1519,22 @@ impl Grid<Cell> {
                 self.output.as_mut().unwrap().redraw(row..row + 1);
                 redraw = false;
             }
-            if edit || i == 0 && split_wide {
+            let next = (flags.contains(Flags::WIDE_CHAR) && i + 1 < self.columns)
+                .then(|| &self.raw[point.line][Column(i + 1)]);
+            let split_next = next.is_some_and(|cell| cell.flags.contains(Flags::WIDE_CHAR))
+                && i + 2 < self.columns;
+            let overwrite_next =
+                split_wide || split_next || next.is_some_and(|cell| !cell.matches_text(' ', &[]));
+            if edit || i == 0 && (split_wide || split_next) {
                 let start = i.saturating_sub(usize::from(spacer));
-                let end = i + 1 + usize::from(split_wide);
+                let end = i + 1 + usize::from(overwrite_next) + usize::from(split_next);
                 self.record_edit(point.line, Column(start)..Column(end), 0);
-            } else if overwrite {
+            } else {
                 let output = self.output.as_mut().unwrap();
-                output.overwrite(row, i);
-                if split_wide {
-                    output.overwrite(row, i + 1);
+                if overwrite {
+                    output.overwrite(row, i);
                 }
-            }
-            if flags.contains(Flags::WIDE_CHAR) && i + 1 < self.columns {
-                let next = &self.raw[point.line][Column(i + 1)];
-                let split_next = next.flags.contains(Flags::WIDE_CHAR) && i + 2 < self.columns;
-                let output = self.output.as_mut().unwrap();
-                if !next.matches_text(' ', &[]) {
+                if overwrite_next {
                     output.overwrite(row, i + 1);
                 }
                 if split_next {

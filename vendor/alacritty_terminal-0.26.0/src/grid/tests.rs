@@ -51,6 +51,33 @@ fn a_long_redraw_bounds_the_work_to_find_hard_breaks() {
 }
 
 #[test]
+fn narrowing_a_line_with_spaces_bounds_cold_row_reads() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static CAPTURES: AtomicUsize = AtomicUsize::new(0);
+    let capture = |cells: &Row<Cell>| {
+        CAPTURES.fetch_add(1, Ordering::Relaxed);
+        PreviousRow {
+            hashes: cells.into_iter().map(|c| u64::from(c.c)).collect(),
+            ..PreviousRow::default()
+        }
+    };
+    let mut term = Term::new(Default::default(), &TermSize::new(4096, 2), VoidListener);
+    term.grid_mut().update_history(1500);
+    let mut parser: Processor = Processor::new();
+    parser.advance(&mut term, &b" b".repeat(2048));
+    parser.advance(&mut term, b"\x1b[H");
+    term.output_snapshot()
+        .read(false, u64::from(' '), capture, |grid, output| {
+            output.rows.push_back(capture(&grid[Line(0)]));
+        });
+    parser.advance(&mut term, b"\x1b[4095Gzz\r\n");
+    term.resize(TermSize::new(2, 2));
+    assert!(term.grid().cold_store().unwrap().rows() > 1000);
+    assert!(CAPTURES.load(Ordering::Relaxed) <= OUTPUT_READ_ROWS);
+}
+
+#[test]
 fn cutting_a_long_wrap_does_not_walk_cold_rows() {
     for saved in [0, 200] {
         let mut term = Term::new(Default::default(), &TermSize::new(80, 200), VoidListener);

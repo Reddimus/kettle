@@ -2742,10 +2742,22 @@ mod tests {
             (4, "1234界OK\x1b[H", "\r\nA\r\n", 4, "", "A"),
             (8, "界OK\x1b[H", "A\r\n", 1, "", "A"),
             (80, "界OK", "\rA\r\n", 80, "", "A"),
+            (8, "A界OK", "\r世\r\n", 8, "", "世"),
             (8, "A界OK\x1b[H", " \r世\r\n", 8, "", "世"),
             (8, "12345678A界OK\x1b[2;1H", "世\r\n", 8, "", "世"),
+            (4, "123界OK\x1b[H", " \rabc界\r\n", 4, "", "abc界"),
+            (4, "123界OK\x1b[H", " \rabc界\r\n", 8, "", "abc界"),
+            (4, "123fg\x1b[H", " \rabc界\r\n", 4, "", "abc界"),
+            (2, "a\r\n界x\x1b[H", " \rzz界\r\n", 2, "", "zz界"),
+            (3, "12界\x1b[H", " \rab界世\r\n", 2, "", "ab界世"),
+            (4, "1234Lies!\x1b[H", "\r\nNiesabc\r\n", 4, "", "Nies\nabc"),
+            (4, "123界78\x1b[H", " \rabcde\r\n", 4, "", "abcde"),
+            (4, "ab\r\nmail\x1b[H", " \r1234ma\r\n", 4, "", "1234ma"),
+            (4, "a\r\nmail\x1b[H", " \r1234fa\r\n", 4, "", "1234fa"),
             (80, "Lies\r", " \rNie", 1, "s\r\n", "Nies"),
             (80, "Lies\r", " \rNi", 2, "e\r\n", "Nie"),
+            (80, "Lies\r", " \rNie\r\n", 2, "", "Nie"),
+            (80, "LiesMore\r", " \rNiesM", 2, "o\r\n", "NiesMo"),
             (4, "LiesMore\x1b[H", " \rNiesMo\r\n", 4, "", "NiesMo"),
             (4, "LiesMore\x1b[H", " \rNiesMo\r\n", 8, "", "NiesMo"),
             (80, "Lies\r", " \rTies\rT\r\n", 80, "", "Ties"),
@@ -2765,7 +2777,7 @@ mod tests {
             let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
             assert_eq!(
                 out,
-                NewOutput::Lines(vec![expected.into()]),
+                NewOutput::Lines(expected.lines().map(str::to_owned).collect()),
                 "{write:?} {after} {finish:?}"
             );
         }
@@ -4526,6 +4538,60 @@ mod tests {
             let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
             assert_eq!(out, NewOutput::Lines(vec![expected.into()]), "{limit}");
         }
+    }
+
+    #[test]
+    fn narrowing_past_a_wrap_reads_only_surviving_edits() {
+        let home = "\x1b[H";
+        for (width, limit, extra, start, edit, expected) in [
+            (516, 210, 516, home, "2;515H", "aa"),
+            (516, 210, 516, "", "2;515H", "aa"),
+            (516, 600, 516, "", "2;515H", "aa"),
+            (402, 405, 402, home, "399G", "aa"),
+            (190, 205, 380, "\x1b[2H", "187G", "aa"),
+            (516, 210, 2, home, "515G", "aa"),
+            (516, 210, 2, home, "515G\x1b[K", "aa"),
+            (
+                516,
+                210,
+                0,
+                home,
+                "503G\x1b[Kabcdefghijkl",
+                "ab\ncd\nef\ngh\nij\nkl\naa",
+            ),
+            (1098, 1000, 1104, home, "2;1001H", "aa"),
+        ] {
+            let (mut term, mut parser, mut history) = output_reader(width, 3);
+            term.grid_mut().update_history(limit);
+            parser.advance(
+                &mut term,
+                (" c".repeat(width / 2) + &" b".repeat(extra / 2) + start).as_bytes(),
+            );
+            let (seen, _) = history.read(term.output_snapshot(), None, None);
+            parser.advance(&mut term, format!("\x1b[{edit}aa\r\n").as_bytes());
+            term.resize(TermSize::new(2, 3));
+            let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+            let lines = expected.lines().map(str::to_owned).collect();
+            assert_eq!(
+                out,
+                NewOutput::Lines(lines),
+                "{width} {limit} {start:?} {edit:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_clipped_burst_does_not_count_the_gap_before_it() {
+        let (mut term, mut parser, mut history) = output_reader(1098, 2);
+        term.grid_mut().update_history(500);
+        parser.advance(&mut term, (" b".repeat(549) + "\x1b[H").as_bytes());
+        let (seen, _) = history.read(term.output_snapshot(), None, None);
+        parser.advance(&mut term, b"\x1b[637G");
+        parser.advance(&mut term, &b"zz".repeat(231));
+        parser.advance(&mut term, b"\r\n");
+        term.resize(TermSize::new(2, 2));
+        let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+        assert_eq!(out, NewOutput::Many(231));
     }
 
     #[test]
