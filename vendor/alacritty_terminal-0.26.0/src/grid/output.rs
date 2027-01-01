@@ -467,13 +467,57 @@ impl Evicted {
     }
 }
 
-#[derive(Clone, Debug)]
-struct ErasedLine {
+// Text on the last line measured. Most lines are measured once, so only another
+// edit to the same line fills the bits that save rescanning it.
+#[derive(Clone, Debug, Default)]
+struct TextColumns {
     revision: u64,
     line: Line,
-    end: Column,
-    // A write beyond the old end leaves this interval blank.
-    gap: Range<Column>,
+    // One bit per column.
+    bits: Vec<u64>,
+    // One bit per word above.
+    summary: Vec<u64>,
+}
+
+impl TextColumns {
+    fn set(&mut self, start: Column, text: impl Iterator<Item = bool>) {
+        let set = |words: &mut [u64], at: usize, on: bool| {
+            let bit = 1 << (at % 64);
+            if on {
+                words[at / 64] |= bit;
+            } else {
+                words[at / 64] &= !bit;
+            }
+        };
+        for (at, text) in (start.0..).zip(text) {
+            set(&mut self.bits, at, text);
+            set(&mut self.summary, at / 64, self.bits[at / 64] != 0);
+        }
+    }
+
+    // `text` is the only change between two revisions, if this line is still measured.
+    fn update(
+        &mut self,
+        line: Line,
+        revisions: Range<u64>,
+        start: Column,
+        text: impl Iterator<Item = bool>,
+    ) {
+        if (self.line, self.revision) == (line, revisions.start) {
+            self.revision = revisions.end;
+            if !self.bits.is_empty() {
+                self.set(start, text);
+            }
+        }
+    }
+
+    fn length(&self) -> Column {
+        let Some(i) = self.summary.iter().rposition(|&word| word != 0) else {
+            return Column(0);
+        };
+        let word = i * 64 + self.summary[i].ilog2() as usize;
+        Column(word * 64 + self.bits[word].ilog2() as usize + 1)
+    }
 }
 
 /// Saved row prefixes in the grid's current layout.
@@ -495,7 +539,7 @@ pub struct ObservedOutput<T = Cell> {
     pub(super) repaint: Option<Box<super::Repaint>>,
     pub(super) displaced_blank: bool,
     pub(super) rewrite: Option<Rewrite>,
-    erased: Option<ErasedLine>,
+    measured: TextColumns,
     // Rows past a discarded command must stay unread across refreshes.
     bottom_capped: bool,
     reflowed: bool,
@@ -516,55 +560,52 @@ pub(super) fn merge_range(ranges: &mut Vec<Range<u64>>, rows: Range<u64>) {
 }
 
 impl Grid<Cell> {
-    // The caller changes these cells next, advancing the revision once. Further
-    // mutations (including wide-cell repairs) invalidate the bound as usual.
-    pub(super) fn printing(&mut self, line: Line, Range { start, end }: Range<Column>) {
-        let output = self.output.as_mut().unwrap();
-        if let Some(bound) = &mut output.erased
-            && bound.revision == self.revision.0
-            && bound.line == line
-        {
-            if start > bound.end {
-                // Keep the wider of two gaps, so erasing both writes skips it.
-                if start - bound.end >= bound.gap.end - bound.gap.start {
-                    bound.gap = bound.end..start;
-                }
-            } else if end > bound.gap.start {
-                bound.gap.end = bound.gap.end.min(start).max(bound.gap.start);
-            }
-            bound.revision = bound.revision.wrapping_add(1);
-            bound.end = bound.end.max(end);
-        }
+    // The caller writes this text next, advancing the revision once. Any other
+    // mutation (including wide-cell repairs) makes the next edit rescan the line.
+    pub(crate) fn printing(&mut self, line: Line, start: Column, text: impl Iterator<Item = char>) {
+        let revision = self.revision.0;
+        self.output.as_mut().unwrap().measured.update(
+            line,
+            revision..revision.wrapping_add(1),
+            start,
+            text.map(|c| c != ' '),
+        );
     }
 
-    pub(crate) fn erased_length(
-        &mut self,
-        line: Line,
-        erased: Range<Column>,
-        before: u64,
-        changed: bool,
-    ) -> Option<Column> {
-        let output = self.output.as_mut().unwrap();
-        let (mut end, mut gap) = match output.erased.take() {
-            Some(bound) if bound.revision == before && bound.line == line => (bound.end, bound.gap),
-            _ => (Column(self.columns), Column(0)..Column(0)),
-        };
-        if changed {
-            if erased.end >= end {
-                end = end.min(erased.start);
-            }
-            end = self.raw[line].output_length_before(end, gap.clone());
-            if end <= gap.end {
-                gap = Column(0)..Column(0);
-            }
+    // The line's text has changed only in `columns` since revision `before`.
+    #[cold]
+    pub(crate) fn text_changed(&mut self, line: Line, columns: Range<Column>, before: u64) {
+        let start = columns.start;
+        let text = self.raw[line][columns].iter().map(Cell::has_text);
+        let measured = &mut self.output.as_mut().unwrap().measured;
+        measured.update(line, before..self.revision.0, start, text);
+    }
+
+    #[cold]
+    pub(crate) fn edited_length(&mut self, line: Line, edit: Range<Column>) -> Column {
+        let row = &self.raw[line];
+        if self.row_end(line).wraps {
+            return row.output_length();
         }
-        output.erased = Some(ErasedLine {
-            revision: self.revision.0,
-            line,
-            end,
-            gap,
-        });
-        changed.then_some(end)
+        let measured = &mut self.output.as_mut().unwrap().measured;
+        if (measured.line, measured.revision) != (line, self.revision.0) {
+            // Text in the edited columns is enough to tell this from an erased tail.
+            if let Some(i) = row[edit.clone()].iter().rposition(Cell::has_text) {
+                return row.output_end(edit.start + i + 1);
+            }
+            measured.line = line;
+            measured.revision = self.revision.0;
+            measured.bits.clear();
+            return row.output_length();
+        }
+        if measured.bits.is_empty() {
+            let words = row.len().div_ceil(64);
+            measured.bits.resize(words, 0);
+            measured.summary.clear();
+            measured.summary.resize(words.div_ceil(64), 0);
+            measured.set(Column(0), row.text());
+        }
+        row.output_end(measured.length())
     }
 }
 
@@ -824,6 +865,7 @@ impl<T> ObservedOutput<T> {
 
     pub(super) fn may_continue(&self, row: u64) -> bool {
         self.pending.is_some()
+            || self.continues_reply(row)
             || self
                 .previous(row + 1)
                 .is_some_and(|old| !old.hashes.is_empty())
@@ -945,15 +987,21 @@ impl<T> ObservedOutput<T> {
     pub(super) fn resume_rewrite(&mut self, row: u64, column: Column) -> Option<Rewrite> {
         self.save_other_reply(row);
         let current = self.rewrite.filter(|write| write.row == row);
-        let unfinished = |old: &PreviousRow| old.reply_end != 0;
-        let moved = matches!(self.pending, Some(OutputChange::Rows(..)));
+        let unfinished = |old: &PreviousRow| old.reply_end != 0 && !old.margin_stop;
+        let moved = matches!(
+            self.pending,
+            Some(OutputChange::Rows(..) | OutputChange::Reflow { .. })
+        );
         if current.is_some()
             || !self.previous(row).is_some_and(unfinished)
-                && !(moved && self.rows.iter().any(unfinished))
+                && !(moved && self.above.iter().chain(&self.rows).any(unfinished))
         {
             return current;
         }
         let old = self.previous_mut(row)?;
+        if old.margin_stop {
+            return None;
+        }
         if column.0 > old.reply_end && !old.continues_reply {
             // Typing past a gap is an edit in place, which reads the whole row.
             old.reply_end = 0;
@@ -1334,6 +1382,7 @@ impl<T> ObservedOutput<T> {
                     }
                     crossed |= part.crossed;
                     margin_only &= part.margin_only;
+                    let prior_edit = edited;
                     if !edited && reply.is_empty() {
                         if let Some(at) = part.boundary {
                             column = Some(saved.len() + at);
@@ -1354,7 +1403,7 @@ impl<T> ObservedOutput<T> {
                             reply.start = saved.len() + part.joined;
                             continued = part.continues_reply;
                             // A refresh can read the rows above an unfinished reply.
-                            if continued && !edited {
+                            if continued && !prior_edit {
                                 joined = reply.start;
                             }
                         }

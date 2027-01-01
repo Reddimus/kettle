@@ -1284,8 +1284,13 @@ impl Grid<Cell> {
 
     #[cold]
     fn edit_observed_marks(&mut self, point: Point, edit: impl FnOnce(&mut Cell)) {
+        let before = self.revision.0;
+        self.edit_tracked_marks(point, edit);
+        self.text_changed(point.line, point.column..point.column + 1, before);
+    }
+
+    fn edit_tracked_marks(&mut self, point: Point, edit: impl FnOnce(&mut Cell)) {
         let here = Point::new(self.document_row(point.line), point.column);
-        self.printing(point.line, point.column..point.column + 1);
         let output = self.output.as_mut().unwrap();
         let Some(repaint) = output.repaint.as_mut().filter(|r| r.point == here) else {
             let cell = &mut self[point];
@@ -1388,16 +1393,24 @@ impl Grid<Cell> {
         self.output.as_ref().unwrap().repaint.is_none()
     }
 
+    #[cold]
+    pub(crate) fn printing_tab(&mut self, point: Point) {
+        if !self[point].zerowidth().unwrap_or_default().is_empty() {
+            self.record_write(point.line);
+        }
+        self.printing(point.line, point.column, std::iter::once('\t'));
+    }
+
     // Spaces over text act like an erase even if a new word replaces them
     // before the reader refreshes. Padding over blanks isn't a redraw.
     #[cold]
     pub(crate) fn record_print(
         &mut self,
-        text: impl ExactSizeIterator<Item = char>,
+        text: impl ExactSizeIterator<Item = char> + Clone,
         flags: Flags,
     ) -> Flags {
         let point = self.cursor.point;
-        self.printing(point.line, point.column..point.column + text.len());
+        self.printing(point.line, point.column, text.clone());
         if flags.contains(Flags::WIDE_CHAR_SPACER) {
             return flags;
         }
@@ -1423,13 +1436,13 @@ impl Grid<Cell> {
         let past = point.column.0 + text.len();
         // The matching start of a rewrite can arrive in a separate batch.
         let next = (past + usize::from(flags.contains(Flags::WIDE_CHAR))) as u32;
+        // Resuming can apply a pending layout change, which hides a possible wrap.
+        let may_wrap = next as usize == self.columns && output.may_continue(row);
         let previous = output.resume_rewrite(row, point.column);
         let continued =
             previous.filter(|write| point.column != 0 && point.column.0 <= write.next as usize);
         let start = continued.map_or(point.column.0 as i32, |write| write.start);
-        let rewrite = point.column == 0
-            || continued.is_some()
-            || next as usize == self.columns && output.may_continue(row);
+        let rewrite = point.column == 0 || continued.is_some() || may_wrap;
         output.rewrite = rewrite.then_some(Rewrite {
             row,
             next,

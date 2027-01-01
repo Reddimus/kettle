@@ -1,5 +1,4 @@
 use std::hash::{Hash, Hasher};
-use std::ops::Range;
 use std::ptr;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -354,6 +353,10 @@ impl Cell {
         self.extra.as_ref().map(|extra| extra.zerowidth.as_slice())
     }
 
+    pub(crate) fn has_text(&self) -> bool {
+        self.c != ' ' || self.zerowidth().is_some_and(|marks| !marks.is_empty())
+    }
+
     pub(crate) fn is_output_blank(&self) -> bool {
         self.matches_output(' ', &[], Flags::empty())
     }
@@ -631,14 +634,10 @@ impl grid::Row<Cell> {
     /// Columns the output reader follows, including both cells of a wide
     /// character but excluding the padding before a wide character wraps.
     pub fn output_length(&self) -> Column {
-        self.output_length_before(Column(self.len()), Column(0)..Column(0))
+        self.output_end(self.line_length())
     }
 
-    pub(crate) fn output_length_before(&self, end: Column, gap: Range<Column>) -> Column {
-        let mut length = self.line_length_in(gap.end..end);
-        if length == 0 && gap.start > 0 {
-            length = self.line_length_in(Column(0)..gap.start);
-        }
+    pub(crate) fn output_end(&self, length: Column) -> Column {
         if length < self.len() && self[length].flags.contains(Flags::WIDE_CHAR_SPACER) {
             length + 1
         } else if length > 0
@@ -652,28 +651,25 @@ impl grid::Row<Cell> {
         }
     }
 
-    fn line_length_in(&self, columns: Range<Column>) -> Column {
-        if self[Column(self.len() - 1)].flags.contains(Flags::WRAPLINE) {
-            return Column(self.len());
-        }
-
-        self.stored()
-            .iter()
-            .take(columns.end.0)
-            .skip(columns.start.0)
-            .rposition(|cell| {
-                #[cfg(test)]
-                SCANNED_CELLS.set(SCANNED_CELLS.get() + 1);
-                cell.c != ' '
-                    || cell.extra.as_ref().map(|extra| extra.zerowidth.is_empty()) == Some(false)
-            })
-            .map_or(Column(0), |index| columns.start + index + 1)
+    // Read the stored cells rather than slice the row: a history row may be compact.
+    pub(crate) fn text(&self) -> impl ExactSizeIterator<Item = bool> + DoubleEndedIterator {
+        self.stored().iter().map(|cell| {
+            #[cfg(test)]
+            SCANNED_CELLS.set(SCANNED_CELLS.get() + 1);
+            cell.has_text()
+        })
     }
 }
 
 impl LineLength for grid::Row<Cell> {
     fn line_length(&self) -> Column {
-        self.line_length_in(Column(0)..Column(self.len()))
+        if self[Column(self.len() - 1)].flags.contains(Flags::WRAPLINE) {
+            return Column(self.len());
+        }
+
+        self.text()
+            .rposition(|text| text)
+            .map_or(Column(0), |index| Column(index + 1))
     }
 }
 

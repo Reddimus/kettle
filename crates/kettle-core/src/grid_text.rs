@@ -2825,6 +2825,12 @@ mod tests {
         let insert = "\x1b[L\x1b[2;3Hcdmail\r\n";
         let delete = "\x1b[B\x1b[M\x1b[1;3Hcdmail\r\n";
         let repaint = "\x1b[Xabcdefghij\r\t\r\n";
+        let wrap = "\x1b[1;6Hai\r\n";
+        let skip = "\x1b[2;6Ha\r\n";
+        let filled = "\x1b[3;4H\x1b[88;1;1;1;4$xma";
+        let later = "\x1b[1;5Ha\r\n";
+        let scattered = "mail\r\n\r\n\r\n\r\nmail\x1b[4H";
+        let moved = "\x1b[5H123456m\x1b[2H\x1b[2M";
         for (width, initial, write, after, finish, expected) in [
             (4, "abcd ", "\x1b[1;1;1;1$z\x1b[1;4;1;4$z\r\n", 2, "", ""),
             (4, "abcd123", "\x1b[1;4;1;4$z\r123\r\n", 4, "", ""),
@@ -2952,13 +2958,17 @@ mod tests {
             (80, "Lies", "\r \rNi\r\n", 1, "", "Ni"),
             (80, "Lies", "\r \rNi", 81, "\r\n", "Ni"),
             (80, "Lies", "\r \rNi", 81, "e\r\n", "Nie"),
+            (3, "mail\x1b[H", "mama\x1b[S", 6, wrap, "mama ai"),
+            (6, "\r\nma\x1b[H", "123456m", 6, skip, "123456ma   a"),
+            (4, "abcd1234\r\nmail\x1b[H", filled, 8, later, "XXXXa234"),
+            (6, scattered, moved, 3, "\x1b[4;3Ha\r\n", "123456m a"),
         ] {
-            let (mut term, mut parser, mut history) = output_reader(width, 4);
+            let (mut term, mut parser, mut history) = output_reader(width, 5);
             parser.advance(&mut term, initial.as_bytes());
             let (seen, _) = history.read(term.output_snapshot(), None, None);
             parser.advance(&mut term, write.as_bytes());
             if width != after {
-                term.resize(TermSize::new(after, 4));
+                term.resize(TermSize::new(after, 5));
             }
             parser.advance(&mut term, finish.as_bytes());
             let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
@@ -3072,24 +3082,38 @@ mod tests {
 
     #[test]
     fn moving_or_resizing_after_a_refresh_keeps_only_the_typed_continuation() {
+        let ma = "\r\nma\x1b[H";
         let mail = "\r\nmail\x1b[H";
         let wide = "ab界cd界x\x1b[H";
-        for (initial, write, read, then, widths, finish, expected) in [
-            (mail, "1234mai\x08", "1234", "", &[8][..], "\r\n", "mai"),
-            (mail, "1234m", "1234", "\x1b[2C", &[8], "\r\n", "m"),
-            ("\r\n1a\x1b[H", "abcd1", "abcd", "", &[8], "X\r\n", "1X"),
-            (wide, "1234ma", "1234", "", &[12, 4], " \r\n", "ma"),
-            (mail, "1234m", "1234", "a\x1b[C", &[], "\r\n", "ma"),
-            (mail, "1234m", "1234", "a\x1b[A", &[], "\x1b[B\r\n", "ma"),
-            (mail, "1234m", "1234", "a\x1b[A", &[8], "\r\n", "ma"),
+        let above = "abcd1234\r\nmail\x1b[2;1H";
+        let joined = "1234mail\x1b[H";
+        let fill = "\x1b[88;1;1;1;4$x";
+        let narrow = "\x1b[3;2Ha\r\n";
+        let later = "\x1b[1;6Ha\r\n";
+        for (width, initial, write, read, then, widths, finish, expected) in [
+            (4, mail, "1234mai\x08", "1234", "", &[8][..], "\r\n", "mai"),
+            (4, mail, "1234m", "1234", "\x1b[2C", &[8], "\r\n", "m"),
+            (4, mail, "1234m", "1234", "\x1b[2C", &[8], later, "ma"),
+            (4, "\r\n1a\x1b[H", "abcd1", "abcd", "", &[8], "X\r\n", "1X"),
+            (4, wide, "1234ma", "1234", "", &[12, 4], " \r\n", "ma"),
+            (4, mail, "1234m", "1234", "a\x1b[C", &[], "\r\n", "ma"),
+            (4, mail, "1234m", "1234", "a\x1b[A", &[], "\x1b[B\r\n", "ma"),
+            (4, mail, "1234m", "1234", "a\x1b[A", &[8], "\r\n", "ma"),
+            (4, above, "5678mX", "5678", "\x1b[A", &[12], "\r\n", "mX"),
+            (6, ma, "123456m\x1b[2C", "123456", "", &[3], narrow, "ma"),
+            (4, joined, fill, "", "", &[8], later, "XXXX"),
+            (4, joined, fill, "", "", &[8], "\x1b[1;5Hm\r\n", "XXXX"),
         ] {
             for refresh in [false, true] {
-                let (mut term, mut parser, mut history) = output_reader(4, 4);
+                let (mut term, mut parser, mut history) = output_reader(width, 4);
                 parser.advance(&mut term, initial.as_bytes());
                 let (seen, _) = history.read(term.output_snapshot(), None, None);
                 parser.advance(&mut term, write.as_bytes());
                 let (mut seen, out) = history.read(term.output_snapshot(), Some(seen), None);
-                assert_eq!(out, NewOutput::Lines(vec![read.into()]));
+                assert_eq!(
+                    out,
+                    NewOutput::Lines(read.lines().map(str::to_owned).collect())
+                );
                 parser.advance(&mut term, then.as_bytes());
                 if refresh {
                     (seen, _) = history.read(term.output_snapshot(), Some(seen), None);
@@ -3102,7 +3126,7 @@ mod tests {
                 assert_eq!(
                     out,
                     NewOutput::Lines(vec![expected.into()]),
-                    "{write:?} {then:?} {refresh}"
+                    "{write:?} {then:?} {finish:?} {refresh}"
                 );
             }
         }

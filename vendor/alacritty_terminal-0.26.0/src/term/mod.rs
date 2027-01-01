@@ -2252,19 +2252,9 @@ impl<T> Term<T> {
         erased
     }
 
+    #[cold]
     fn record_cell_edit(&mut self, line: Line, columns: Range<Column>, shift: i32) {
-        if self.grid.tracks_output() {
-            self.record_changed_cells(line, columns, shift, self.grid[line].output_length());
-        }
-    }
-
-    fn record_changed_cells(
-        &mut self,
-        line: Line,
-        columns: Range<Column>,
-        shift: i32,
-        length: Column,
-    ) {
+        let length = self.grid.edited_length(line, columns.clone());
         if length <= columns.start {
             self.grid.record_erase(line..line + 1, length.0);
         } else {
@@ -2272,19 +2262,18 @@ impl<T> Term<T> {
         }
     }
 
-    // `columns` are now blank, and `revision` is from before the erase.
-    fn record_erased_cells(
+    // Only `columns` have changed since `revision`, with different text from `edit` on.
+    #[cold]
+    fn record_written_cells(
         &mut self,
         line: Line,
         columns: Range<Column>,
+        edit: Option<Column>,
         revision: u64,
-        changed: bool,
     ) {
-        if let Some(length) = self
-            .grid
-            .erased_length(line, columns.clone(), revision, changed)
-        {
-            self.record_changed_cells(line, columns, 0, length);
+        self.grid.text_changed(line, columns.clone(), revision);
+        if let Some(start) = edit {
+            self.record_cell_edit(line, start..columns.end, 0);
         }
     }
 
@@ -2365,7 +2354,7 @@ impl<T> Term<T> {
             Self::fill_blanks(inserted, bg, track);
         }
         self.repair_wide_cells(line);
-        if changed {
+        if track && changed {
             self.record_cell_edit(line, source..Column(columns), count as i32);
         }
     }
@@ -2408,7 +2397,7 @@ impl<T> Term<T> {
 
         Self::fill_blanks(&mut row[columns - count..], bg, track);
         self.repair_wide_cells(line);
-        if changed {
+        if track && changed {
             self.record_cell_edit(line, Column(start)..Column(columns), -(count as i32));
         }
     }
@@ -2444,7 +2433,7 @@ impl<T> Term<T> {
         if changed && start == 0 && end == self.columns() {
             self.grid.record_erase(line..line + 1, 0);
         } else if track {
-            self.record_erased_cells(line, start..end, revision, changed);
+            self.record_written_cells(line, start..end, changed.then_some(start), revision);
         }
     }
 
@@ -3667,8 +3656,8 @@ impl<T: EventListener> Handler for Term<T> {
             let point = self.grid.cursor.point;
             let cell = &self.grid[point];
             if cell.c == ' ' {
-                if self.grid.tracks_output() && !cell.zerowidth().unwrap_or_default().is_empty() {
-                    self.grid.record_write(point.line);
+                if self.grid.tracks_output() {
+                    self.grid.printing_tab(point);
                 }
                 self.grid.row_mut_unobserved(point.line)[point.column].c = c;
             }

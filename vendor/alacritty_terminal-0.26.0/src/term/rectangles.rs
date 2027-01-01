@@ -191,15 +191,18 @@ impl<T: EventListener> Term<T> {
         let wrap = self.grid[line][last].flags.contains(Flags::WRAPLINE);
         let whole = self.whole_glyphs(line, columns.clone());
         let track = self.grid.tracks_output();
-        let mut blank = Cell::from(self.grid.cursor.template.bg);
-        blank.flags.insert(Flags::DRAWN);
+        let bg = self.grid.cursor.template.bg;
+        let blank = || Cell {
+            flags: Flags::DRAWN,
+            ..Cell::from(bg)
+        };
         let mut row = self.grid.row_mut_unobserved(line);
         let mut run = None;
         if track {
             for i in whole.start.0..whole.end.0 {
                 let col = Column(i);
                 let mut cell = if !columns.contains(&col) {
-                    blank.clone()
+                    blank()
                 } else if let [fill] = source {
                     fill.clone()
                 } else {
@@ -221,8 +224,8 @@ impl<T: EventListener> Term<T> {
             }
         } else {
             if whole != columns {
-                row[whole.start..columns.start].fill(blank.clone());
-                row[columns.end..whole.end].fill(blank);
+                row[whole.start..columns.start].fill(blank());
+                row[columns.end..whole.end].fill(blank());
             }
             if let [fill] = source {
                 row[columns].fill(fill.clone());
@@ -235,19 +238,7 @@ impl<T: EventListener> Term<T> {
             .flags
             .set(Flags::PARTIAL_WRAPLINE, partial_wrap);
         if track {
-            let edit = run.unwrap_or(whole.end)..whole.end;
-            let blank = |cell: &Cell| cell.c == ' ' && cell.is_output_blank();
-            if source.iter().all(blank) {
-                self.record_erased_cells(line, edit, revision, run.is_some());
-            } else if run.is_some() {
-                let row = &self.grid[line];
-                // Text in the edited cells decides this without measuring the row.
-                let mut length = row.output_length_before(edit.end, Column(0)..edit.start);
-                if length <= edit.start {
-                    length = row.output_length();
-                }
-                self.record_changed_cells(line, edit, 0, length);
-            }
+            self.record_written_cells(line, whole, run, revision);
         }
     }
 
@@ -319,7 +310,8 @@ impl<T: EventListener> Term<T> {
                 .flags
                 .set(Flags::PARTIAL_WRAPLINE, partial_wrap);
             if track {
-                self.record_erased_cells(line, run..Column(end), revision, changed);
+                let columns = Column(start)..Column(end);
+                self.record_written_cells(line, columns, changed.then_some(run), revision);
             }
         }
         self.mark_fully_damaged();

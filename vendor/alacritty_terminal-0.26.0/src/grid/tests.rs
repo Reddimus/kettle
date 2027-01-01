@@ -71,7 +71,7 @@ fn repeated_edits_do_not_copy_the_saved_row() {
 }
 
 #[test]
-fn sparse_erases_skip_the_gap_before_the_last_write() {
+fn repeated_edits_do_not_rescan_the_row() {
     use crate::term::cell::SCANNED_CELLS;
 
     let width = 1024;
@@ -83,6 +83,11 @@ fn sparse_erases_skip_the_gap_before_the_last_write() {
         ("", "\rx\x1b[1;1;1;1$z"),
         ("", "\rx\x1b[1;1;1;1${"),
         ("", "\x1b[88;1;1;1;1$x\x1b[89;1;1;1;1$x"),
+        ("", "\x1b[512Gx\x1b[1023Gy\x08\x1b[X\x1b[512G\x1b[X"),
+        ("", "\x1b[88;1;1;1;1$x\x1b[1;1;1;1$z"),
+        ("x", "\x1b[1;1;1;1;1;1;9$v\x1b[1;9;1;9$z"),
+        ("", "\t\rx\r\x1b[X"),
+        ("", "\x1b[1;1023Hab\x08\x1b[X\x1b[2Hz"),
     ] {
         let mut term = Term::new(Default::default(), &TermSize::new(width, 4), VoidListener);
         let mut parser: Processor = Processor::new();
@@ -92,7 +97,49 @@ fn sparse_erases_skip_the_gap_before_the_last_write() {
         SCANNED_CELLS.set(0);
         parser.advance(&mut term, edit.repeat(width).as_bytes());
         let scanned = SCANNED_CELLS.get();
-        assert!(scanned <= 3 * width, "{edit:?}: {scanned} cells");
+        assert!(scanned <= 2 * width, "{edit:?}: {scanned} cells");
+    }
+}
+
+#[test]
+fn edits_keep_the_measured_length_exact() {
+    let mut state = 0x2545_f491_4f6c_dd1d_u64;
+    let mut next = move |bound: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % bound as u64) as usize
+    };
+    for width in [3, 70, 4200] {
+        let mut term = Term::new(Default::default(), &TermSize::new(width, 3), VoidListener);
+        let mut parser: Processor = Processor::new();
+        term.output_snapshot()
+            .read(false, 1, |_| PreviousRow::default(), |_, _| {});
+        for _ in 0..5_000 {
+            let (left, right) = (1 + next(width), 1 + next(width));
+            let edit = [
+                "b c ",
+                "\u{754c}",
+                "\u{2764}\u{fe0f}",
+                "\u{301}",
+                "\t",
+                "\x08",
+                "\x1b[2X",
+                "\x1b[K",
+                "\x1b[P",
+                "\x1b[@",
+                &format!("\x1b[1;{left}H"),
+                &format!("\x1b[1;{left};1;{right}$z"),
+                &format!("\x1b[1;{left};1;{right}${{"),
+                &format!("\x1b[88;1;{left};1;{right}$x"),
+                &format!("\x1b[1;{left};1;{right};1;1;{}$v", 1 + next(width)),
+            ][next(15)]
+            .to_owned();
+            parser.advance(&mut term, edit.as_bytes());
+            // An empty edit always needs the whole row's length.
+            let length = term.grid_mut().edited_length(Line(0), Column(0)..Column(0));
+            assert_eq!(length, term.grid()[Line(0)].output_length(), "{edit:?}");
+        }
     }
 }
 
