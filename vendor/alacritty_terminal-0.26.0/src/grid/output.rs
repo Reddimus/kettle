@@ -507,7 +507,8 @@ impl<T> ObservedOutput<T> {
         }
     }
 
-    pub(super) fn previous_mut(&mut self, row: u64) -> Option<&mut PreviousRow> {
+    /// Return the saved row after applying any pending layout changes.
+    pub fn previous_mut(&mut self, row: u64) -> Option<&mut PreviousRow> {
         self.apply();
         if let Some(i) = self.distant_index(row) {
             Some(&mut self.distant[i].1)
@@ -2265,9 +2266,14 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         };
         // An evicted start can leave the end of this line outside the saved window.
         let mut tail = distance.as_ref().zip(edge.filter(|&r| r >= floor));
-        if let Some((i, row)) =
-            anchor.filter(|_| reader >= floor && !align_tail || tail.is_none() || replacement)
-        {
+        if let Some((i, row)) = anchor.filter(|&(_, row)| {
+            let aligned = if replacement {
+                row != self.history_origin || row >= first_complete
+            } else {
+                reader >= floor && !align_tail
+            };
+            aligned || tail.is_none()
+        }) {
             // A replacement can span thousands of wraps. Locate its end
             // before reading any row ends for the saved window.
             let shape = &output.replacement_shape;
@@ -2398,11 +2404,15 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                 {
                     // The intermediate layout starts at the first wrap, which
                     // can precede the original reader in scrollback.
+                    let mut replacements = output.replacements.drain(..).peekable();
                     while output.reader > starts[current - 1]
                         && let Some(above) = output.above.pop_back()
                     {
-                        output.rows.push_front(above);
                         output.reader -= 1;
+                        let row = replacements
+                            .next_if(|(row, _)| *row == output.reader)
+                            .map_or(above, |(_, current)| current);
+                        output.rows.push_front(row);
                     }
                     end = if next < old { u64::MAX } else { output.reader };
                     before = starts;
@@ -2478,16 +2488,15 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             window.apply();
             for first in clipped {
                 // Trailing blank rows have no saved hashes, but still separate logical lines.
-                let count = first.saturating_sub(window.reader) as usize;
-                debug_assert!(count <= OUTPUT_READ_ROWS);
-                if let Some(start) = (0..count)
+                debug_assert!(first <= window.saved_rows().end);
+                if let Some(start) = (window.saved_above().start..first)
                     .rev()
-                    .find(|&i| boundary(window.reader + i as u64).is_some())
+                    .find(|&row| boundary(row).is_some())
                 {
-                    for i in start..count {
+                    for row in start..first {
                         saved
-                            .entry(window.reader + i as u64)
-                            .or_insert_with(|| window.rows.get(i).cloned().unwrap_or_default());
+                            .entry(row)
+                            .or_insert_with(|| window.previous(row).cloned().unwrap_or_default());
                     }
                 }
             }
@@ -2596,6 +2605,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
     ) {
         let mut output = self.output.take().unwrap();
         output.apply();
+        output.replacements.clear();
         if self.columns == 1 {
             output.collapse_wide();
         }

@@ -128,7 +128,10 @@ fn unread_from(old: &PreviousRow, cells: &Row<Cell>, archived: bool) -> (usize, 
         })
         .count();
     // A resize can put the matching middle of a reply on a row of its own.
-    let from = if matching == n && (old.reply_end == 0 || old.boundary.is_some()) {
+    let pending = old.reply_end != 0
+        && !old.margin_stop
+        && (old.boundary.is_none() || old.continues_reply && matching < len);
+    let from = if matching == n && !pending {
         n
     } else if let Some(at) = old.boundary
         && matching >= at
@@ -413,8 +416,9 @@ fn read_output(
     grid: &Grid<Cell>,
     seen: Option<OutputCursor>,
     input: Option<u64>,
-    prior: Option<&ObservedOutput>,
+    saved: Option<&mut ObservedOutput>,
 ) -> (OutputCursor, NewOutput) {
+    let prior = saved.as_deref();
     let origin = grid.history_origin();
     let history = grid.history_size() as u64;
     let now = OutputCursor {
@@ -551,15 +555,16 @@ fn read_output(
             let (from, unchanged) = unread_from(old, cells, archived);
             // After a wide glyph is blanked, the matching prefix belongs
             // to the reply only if a later wrap contains a replacement.
-            if from == end
+            if unchanged
                 && text.is_empty()
                 && old.wrapped
-                && old.boundary == Some(0)
-                && reply == end
+                && let Some(at) = old.boundary
+                && reply > 0
+                && reply == old.hashes.len()
                 && !old.margin_stop
             {
                 prefix_only = true;
-                0
+                at
             } else {
                 prefix_only &= unchanged;
                 from
@@ -587,6 +592,14 @@ fn read_output(
         ControlFlow::<()>::Continue(())
     };
     let _ = ranges(first, now.row).try_for_each(|rows| grid.visit_rows(rows, &mut collect));
+    // The next refresh starts on the continuation, without the matching prefix.
+    if prefix_only
+        && continuation == Some(now.row)
+        && let Some(next) = saved.and_then(|rows| rows.previous_mut(now.row))
+        && next.continues_reply
+    {
+        next.boundary.get_or_insert(0);
+    }
     finish(&mut text, prefix_only);
     (now, NewOutput::Lines(lines))
 }
@@ -2818,6 +2831,7 @@ mod tests {
     #[test]
     fn short_replies_keep_their_end_through_repaints_and_reflow() {
         for (width, initial, write, after, finish, expected) in [
+            (4, "abcd ", "\x1b[1;1;1;1$z\x1b[1;4;1;4$z\r\n", 2, "", ""),
             (4, "abcd123", "\x1b[1;4;1;4$z\r123\r\n", 4, "", ""),
             (4, "abcd123", "\x1b[1;1;1;4$z\r123\r\n", 4, "", ""),
             (4, "1234界OK\x1b[H", "\r\nA\r\n", 4, "", "A"),
@@ -2834,6 +2848,10 @@ mod tests {
             (8, "abc界OK", "\rabc  \r\n", 8, "", ""),
             (8, "abc界", "\rabc  \r\n", 2, "", ""),
             (8, "abc界", "\rabc  ", 2, "\r\n", ""),
+            (4, "a界世\x1b[H", "a  世\r\n", 4, "", ""),
+            (5, "a界OK", "\ra 世\r\n", 3, "", "a 世"),
+            (4, "1234A界", "\rA Z\r\n", 3, "", "A Z"),
+            (8, "a世界OK", "\ra世 ", 2, "Z\r\n", "a世 Z"),
             (8, "abc界OK", "\rabc ", 3, "Z\r\n", "abc Z"),
             (8, "Lies\x1b[H", " \r", 80, "Nie\r\n", "Nie"),
             (8, "abc界OK", "\rabc Z\r\n", 8, "", "abc Z"),
@@ -2875,6 +2893,22 @@ mod tests {
                 NewOutput::Lines(expected.lines().map(str::to_owned).collect()),
                 "{write:?} {after} {finish:?}"
             );
+        }
+    }
+
+    #[test]
+    fn a_refresh_after_blanking_a_wide_character_keeps_only_real_replies() {
+        for (finish, expected) in [("\r\n", vec![]), ("Z\r\n", vec!["OK  Z".into()])] {
+            let (mut term, mut parser, mut history) = output_reader(16, 4);
+            parser.advance(&mut term, "status: OK界".as_bytes());
+            let (seen, _) = history.read(term.output_snapshot(), None, None);
+            parser.advance(&mut term, b"\rstatus: OK  ");
+            term.resize(TermSize::new(8, 4));
+            let (seen, out) = history.read(term.output_snapshot(), Some(seen), None);
+            assert_eq!(out, NewOutput::Lines(vec![]));
+            parser.advance(&mut term, finish.as_bytes());
+            let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+            assert_eq!(out, NewOutput::Lines(expected));
         }
     }
 
@@ -3109,6 +3143,7 @@ mod tests {
     fn widening_keeps_every_clipped_edit_without_repeating_unchanged_rows() {
         let two = format!("\x1b[2H{}old\r\n{}\x1b[H", "a".repeat(401), "b".repeat(556));
         let wrapped = format!("xxxxxxxx\r\n{}\x1b[2H", "b".repeat(832));
+        let inside = "x".repeat(808) + "\x1b[2H";
         let edits = "\x1b[102;2HNEW\x1b[200HX\x1b[H";
         let edit = "\x1b[200HX\x1b[2H";
         let both = NewOutput::Lines(vec!["aNEW".into(), "b".repeat(88) + "Xbbbbbbbbbbb"]);
@@ -3117,6 +3152,7 @@ mod tests {
             (&two, edits, &[100][..], "\x1b[13H", &both),
             (&wrapped, edit, &[100], "\x1b[11H", &one),
             (&wrapped, edit, &[3, 100], "\x1b[11H", &one),
+            (&inside, "", &[100], "\x1b[11H", &NewOutput::Lines(vec![])),
         ] {
             let (mut term, mut parser, mut history) = output_reader(4, 300);
             parser.advance(&mut term, text.as_bytes());
@@ -4632,6 +4668,25 @@ mod tests {
             term.resize(TermSize::new(1, 2));
             let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
             assert_eq!(out, NewOutput::Lines(vec![expected.into()]), "{limit}");
+        }
+    }
+
+    #[test]
+    fn narrowing_keeps_the_tail_of_a_replaced_line_silent() {
+        for (limit, intermediate) in [(225, 20), (200, 10), (30, 10)] {
+            let (mut term, mut parser, mut history) = output_reader(20, 30);
+            term.grid_mut().update_history(limit);
+            let initial = format!("old\r\n{}\x1b[2H", "0123456789".repeat(50));
+            parser.advance(&mut term, initial.as_bytes());
+            let (seen, _) = history.read(term.output_snapshot(), None, None);
+            parser.advance(&mut term, b"\x1b[Hxxxxxxxxxxxxxxxxxxxx0\x1b[2H");
+            let (seen, out) = history.read(term.output_snapshot(), Some(seen), None);
+            assert_eq!(out, NewOutput::Lines(vec![]));
+            parser.advance(&mut term, b"\x1b[26;20H\r\n");
+            term.resize(TermSize::new(intermediate, 30));
+            term.resize(TermSize::new(2, 30));
+            let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+            assert_eq!(out, NewOutput::Lines(vec![]));
         }
     }
 

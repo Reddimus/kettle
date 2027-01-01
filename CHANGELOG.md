@@ -21,10 +21,11 @@ condensed to user-visible changes; for the full original notes, run
   separate from unchanged status lines, clipped text and command echoes.
   Wrapped words stay together in one-column panes. Short replies stay intact
   across wraps and resizes, including rewrites that split a wide character.
-  Erasing a wide character with spaces leaves the unchanged prefix silent.
-  Editing a rectangle at the right margin no longer repeats the next row.
-  Repeated resizes keep unread edits separate from long stretches of
-  unchanged text, even when the start of a line leaves scrollback.
+  Erasing a wide character with spaces keeps unchanged text silent even
+  when the pane narrows before the newline. Erasing separate rectangles
+  no longer repeats text between them or on the next row. Resizing keeps
+  unread edits separate from unchanged text when the cursor is inside a
+  long wrapped line or its start leaves scrollback.
   Blank padding no longer inflates burst counts, which include
   edits near the bottom of tall panes. Replacing a wide character after focus
   returns no longer hides the next character. Narrowing a pane with scrollback
