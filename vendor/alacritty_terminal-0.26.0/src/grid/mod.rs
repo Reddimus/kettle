@@ -1373,9 +1373,11 @@ impl Grid<Cell> {
         let output = self.output.as_mut().unwrap();
         let past = point.column.0 + text.len();
         // The matching start of a rewrite can arrive in a separate batch.
-        let next = past + usize::from(flags.contains(Flags::WIDE_CHAR));
-        output.rewrite = (point.column == 0 || output.rewrite == Some((row, point.column.0)))
-            .then_some((row, next));
+        let next = (past + usize::from(flags.contains(Flags::WIDE_CHAR))) as u32;
+        let previous = output.rewrite.filter(|&(at, ..)| at == row);
+        let rewrite =
+            point.column == 0 || previous.is_some_and(|(_, col, _)| col as usize == point.column.0);
+        output.rewrite = rewrite.then_some((row, next, next));
         let mut redraw = row < self.after_break && !output.redrawing(row);
         // At column zero, even an append can change how a continuation joins.
         if point.column.0 != 0
@@ -1494,6 +1496,9 @@ impl Grid<Cell> {
             }
             let overwrite =
                 !old.is_output_blank() && !flags.contains(Flags::LEADING_WIDE_CHAR_SPACER);
+            let split_wide = old.flags.contains(Flags::WIDE_CHAR)
+                && !flags.contains(Flags::WIDE_CHAR)
+                && i + 1 < self.columns;
             // A canceled width change must restore the neighbor seen in the background.
             if let Some(prior) = pending {
                 self.output.as_mut().unwrap().repaint = Some(prior);
@@ -1509,9 +1514,14 @@ impl Grid<Cell> {
             }
             if edit {
                 let start = i.saturating_sub(usize::from(spacer));
-                self.record_edit(point.line, Column(start)..Column(i + 1), 0);
+                let end = i + 1 + usize::from(split_wide);
+                self.record_edit(point.line, Column(start)..Column(end), 0);
             } else if overwrite {
-                self.output.as_mut().unwrap().overwrite(row, i);
+                let output = self.output.as_mut().unwrap();
+                output.overwrite(row, i);
+                if split_wide {
+                    output.overwrite(row, i + 1);
+                }
             }
             if flags.contains(Flags::WIDE_CHAR)
                 && i + 1 < self.columns
@@ -1521,7 +1531,14 @@ impl Grid<Cell> {
             }
         }
         if !changed {
-            self.preserve_reflow();
+            // Repainting an identical prefix does not shorten the reply.
+            if rewrite
+                && let Some((_, _, end)) = previous
+                && next < end
+            {
+                self.output.as_mut().unwrap().rewrite = Some((row, next, end));
+            }
+            self.preserve_reflow(flags.contains(Flags::WIDE_CHAR));
         }
         flags | completed
     }

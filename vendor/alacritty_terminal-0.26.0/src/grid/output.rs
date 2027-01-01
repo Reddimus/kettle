@@ -36,7 +36,7 @@ impl OutputSnapshot<'_> {
         if !focused
             || output
                 .rewrite
-                .is_some_and(|(row, col)| row != reader || column != 0 && column != col)
+                .is_some_and(|(row, col, _)| row != reader || column != 0 && column != col as usize)
         {
             output.rewrite = None;
         }
@@ -287,6 +287,7 @@ impl PreviousRow {
                 self.boundary = self.boundary.map(shift);
                 self.joined = shift(self.joined);
                 self.continuation = shift(self.continuation as usize) as u32;
+                self.reply_end = shift(self.reply_end);
             } else {
                 self.hashes[kept] = hash;
                 kept += 1;
@@ -306,6 +307,7 @@ impl PreviousRow {
         self.joined = self.joined.min(len);
         self.continuation = self.continuation.min(len as u32);
         self.boundary = self.boundary.map(|at| at.min(len));
+        self.reply_end = self.reply_end.min(cells);
     }
 
     /// Keep the earliest change after trimming an erased suffix.
@@ -437,7 +439,8 @@ pub struct ObservedOutput<T = Cell> {
     replacement_glyphs: u32,
     pub(super) repaint: Option<Box<super::Repaint>>,
     pub(super) displaced_blank: bool,
-    pub(super) rewrite: Option<(u64, usize)>,
+    // Row, next column and reply end. Repainting a prefix can leave the cursor before the end.
+    pub(super) rewrite: Option<(u64, u32, u32)>,
     // Rows past a discarded command must stay unread across refreshes.
     bottom_capped: bool,
     reflowed: bool,
@@ -498,7 +501,7 @@ impl<T> ObservedOutput<T> {
     // Unlike an erase, a replacement does not split the word at this column.
     pub(super) fn overwrite(&mut self, row: u64, column: usize) {
         let blank = self.blank;
-        let rewrite = self.rewrite.is_some_and(|(at, _)| at == row);
+        let rewrite = self.rewrite.is_some_and(|(at, ..)| at == row);
         if let Some(old) = self.previous_mut(row)
             && let Some(hash) = old.hashes.get_mut(column)
         {
@@ -704,16 +707,23 @@ impl<T> ObservedOutput<T> {
             && !self.distant_row(row)
     }
 
-    #[cold]
-    pub(super) fn complete_through(&mut self, row: u64) {
-        if let Some((at, end)) = self.rewrite
+    fn save_reply(&mut self, row: u64) {
+        if let Some((at, _, end)) = self.rewrite
             && at == row
-            && !matches!(self.pending, Some(OutputChange::Reflow { .. }))
+            && (!matches!(self.pending, Some(OutputChange::Reflow { .. }))
+                || self.previous(row).is_some_and(|old| old.reply_end != 0))
             && let Some(old) = self.previous_mut(row)
             && old.boundary == Some(0)
         {
-            old.reply_end = end;
+            old.reply_end = end as usize;
+        } else {
+            self.rewrite = None;
         }
+    }
+
+    #[cold]
+    pub(super) fn complete_through(&mut self, row: u64) {
+        self.save_reply(row);
         if let Some(repaint) = &mut self.repaint
             && row >= repaint.point.line
         {
@@ -769,7 +779,8 @@ impl<T> ObservedOutput<T> {
     where
         T: GridCell,
     {
-        self.rewrite = None;
+        // Only a rewrite at the reader can be a reply still waiting for its newline.
+        self.save_reply(self.reader);
         let origin = grid.history_origin;
         let top = grid.document_row(Line(0));
         // A wide repaint at column zero can turn the preceding row's
@@ -783,8 +794,6 @@ impl<T> ObservedOutput<T> {
         };
         if let Some(OutputChange::Reflow {
             row,
-            from,
-            ends,
             origin: before,
             revision: last,
             ..
@@ -792,9 +801,6 @@ impl<T> ObservedOutput<T> {
             && *last == revision
             && *before == origin
             && *row >= origin
-            && !(*from..)
-                .zip(ends)
-                .any(|(at, end)| end.leading_spacer && became_blank(at))
         {
             return *row;
         }
@@ -891,6 +897,16 @@ impl<T> ObservedOutput<T> {
             self.rows
                 .drain(..((origin - self.reader) as usize).min(self.rows.len()));
             self.reader = origin;
+        }
+    }
+
+    // An earlier reflow still needs both cells at its original width.
+    fn collapse_wide(&mut self) {
+        for old in self.above.iter_mut().chain(&mut self.rows) {
+            old.collapse_wide(self.blank);
+        }
+        for (_, old) in &mut self.replacements {
+            old.collapse_wide(self.blank);
         }
     }
 
@@ -1002,6 +1018,7 @@ impl<T> ObservedOutput<T> {
             let mut column = None;
             let mut joined = 0usize;
             let mut continuation = 0;
+            let mut reply_end = 0;
             let starts_at_reader = previous == mark;
             let mut edited = false;
             let mut crossed = false;
@@ -1039,6 +1056,9 @@ impl<T> ObservedOutput<T> {
                             continuation = saved.len() + part.continuation as usize;
                         }
                     }
+                    if part.reply_end != 0 {
+                        reply_end = saved.len() + part.reply_end;
+                    }
                     saved.extend(part.hashes);
                     connected = part.wrapped;
                 }
@@ -1061,6 +1081,7 @@ impl<T> ObservedOutput<T> {
                 mem::take(&mut skipped_cells).min(joined)
             };
             joined -= skip;
+            reply_end = reply_end.saturating_sub(skip);
             column = column.and_then(|at| at.checked_sub(skip));
             let mut hashes = saved.drain(..).skip(skip);
             let mut original = original.into_iter().skip(skip);
@@ -1075,7 +1096,7 @@ impl<T> ObservedOutput<T> {
                     boundary: column.filter(|at| *at < width),
                     joined: joined.min(width),
                     continuation: continuation.min(width) as u32,
-                    reply_end: 0,
+                    reply_end: reply_end.min(width),
                     edited,
                     crossed,
                     margin_only,
@@ -1103,6 +1124,7 @@ impl<T> ObservedOutput<T> {
                 column = column.and_then(|at| at.checked_sub(width));
                 joined = joined.saturating_sub(width);
                 continuation = continuation.saturating_sub(width);
+                reply_end = reply_end.saturating_sub(width);
             }
         }
     }
@@ -1556,17 +1578,24 @@ impl Grid<Cell> {
 impl<T: GridCell + Default + PartialEq> Grid<T> {
     // Repainting a wide glyph or a combining sequence advances the grid
     // revision several times even when the text stays the same.
-    pub(super) fn preserve_reflow(&mut self) {
+    pub(super) fn preserve_reflow(&mut self, wide_repaint: bool) {
         let before = self.revision();
+        let point = self.cursor.point;
+        // A wide repaint can remove or restore the preceding spacer. Check
+        // that wrap at this width before coalescing another resize.
+        let check_spacer = wide_repaint
+            && point.column == 0
+            && point.line != self.topmost_line()
+            && self.row_end(point.line - 1).leading_spacer;
         if let Some(output) = &mut self.output
             && let Some(OutputChange::Reflow {
                 revision,
                 reprinted,
                 ..
             }) = &mut output.pending
-            && *revision == before
+            && (*revision == before || check_spacer)
         {
-            *reprinted = true;
+            *reprinted = !check_spacer;
         }
     }
 
@@ -1690,16 +1719,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         if base_cells.saturating_add(minimum) >= needed {
             return;
         }
-        let hot = self.ring_top_line();
-        let mut cells = base_cells;
-        if lines.start < hot
-            && let Some(store) = self.raw.cold()
-        {
-            cells += store.wrapped_cells_from(self.raw.cold_id(lines.start));
-        }
-        for (_, end) in self.row_ends(lines.start.max(hot)..lines.end) {
-            cells += self.columns - usize::from(end.leading_spacer);
-        }
+        let mut cells = base_cells + self.wrapped_cells(lines);
         let first = output.reader.saturating_sub(output.above.len() as u64);
         let mut replacements = output.replacements.iter_mut().rev().peekable();
         let rows = output.above.iter_mut().chain(&mut output.rows);
@@ -1715,6 +1735,23 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                 old.hashes.len()
             };
         }
+    }
+
+    fn wrapped_cells(&self, lines: Range<Line>) -> usize {
+        let hot = self.ring_top_line();
+        let mut cells = 0;
+        if lines.start < hot
+            && let Some(store) = self.raw.cold()
+        {
+            cells = store.wrapped_cells_from(self.raw.cold_id(lines.start));
+            if lines.end < hot {
+                cells -= store.wrapped_cells_from(self.raw.cold_id(lines.end));
+            }
+        }
+        for (_, end) in self.row_ends(lines.start.max(hot)..lines.end) {
+            cells += self.columns - usize::from(end.leading_spacer);
+        }
+        cells
     }
 
     // A partial scroll or reflow can mix finished and unfinished text on one row.
@@ -1914,7 +1951,11 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             self.output_rows(clamped, evicted, Some((old, reader)))
         };
         let remap = |i: usize| after.get((i + new).checked_sub(old)?).copied();
-        let boundary = |row| remap(before.binary_search(&row).ok()?);
+        let boundary = |row| {
+            let at = remap(before.binary_search(&row).ok()?)?;
+            // A clipped line starts before the first retained row. Only its tail can align it.
+            Some(if row == mark { at.min(reader) } else { at })
+        };
         // A shortened command can leave untouched rows in the middle of
         // a soft wrap. Keep them inside the same logical line.
         let containing = |row| before.partition_point(|&start| start <= row).checked_sub(1);
@@ -1968,16 +2009,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         } else {
             remap_end(self.after_break).unwrap_or(self.history_origin)
         };
-        let output = self.output.as_mut().unwrap();
-        if self.columns == 1 {
-            for old in output.above.iter_mut().chain(&mut output.rows) {
-                old.collapse_wide(output.blank);
-            }
-            for (_, old) in output.distant.iter_mut().chain(&mut output.replacements) {
-                old.collapse_wide(output.blank);
-            }
-        }
-        if !output.distant.is_empty() {
+        if !self.output.as_ref().unwrap().distant.is_empty() {
             self.reflow_distant(boundary);
         }
         let top = self.document_row(Line(0));
@@ -2124,6 +2156,9 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             } else {
                 output.apply();
             }
+            if self.columns == 1 {
+                output.collapse_wide();
+            }
             // Coalesced resizes still use the original reader and line starts.
             let entering = has_more
                 .then(|| before.partition_point(|&start| start <= output.reader + limit))
@@ -2255,6 +2290,11 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                 }
             }
         }
+        if self.columns == 1 {
+            for old in saved.values_mut() {
+                old.collapse_wide(output.blank);
+            }
+        }
         let mut group = ObservedOutput::<T>::default();
         let top = self.document_row(Line(0));
         let mut remaining = OUTPUT_READ_ROWS;
@@ -2316,6 +2356,9 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
     ) {
         let mut output = self.output.take().unwrap();
         output.apply();
+        if self.columns == 1 {
+            output.collapse_wide();
+        }
         let top = self.document_row(Line(0));
         let line_of = |row: u64| Line((row as i64 - top as i64) as i32);
         let end = cursor.min(
@@ -2345,6 +2388,11 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                 offset += self.columns - usize::from(end.leading_spacer);
                 last -= 1;
             }
+            if reader < floor && offset < distance && last > floor {
+                // The surviving wrap can extend beyond the saved rows.
+                offset += self.wrapped_cells(line_of(floor)..line_of(last));
+                last = floor;
+            }
             if last == floor && offset < distance {
                 // The surviving tail starts inside a saved row.
                 edge = floor;
@@ -2352,12 +2400,28 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                 output.rows.drain(..skip as usize);
                 output.reader += skip;
                 let mut lost = distance - offset;
+                // An overwrite leaves a blank hash. Skip only full rows before
+                // the first possible edit if it would fall outside the window.
+                if let Some(old) = output.rows.front()
+                    && old.edited
+                    && !old.wrapped
+                    && old.boundary.is_none()
+                    && old.hashes.len() == distance
+                    && let Some(at) = old.hashes[lost..]
+                        .iter()
+                        .position(|&hash| hash == output.blank)
+                    && at / self.columns >= OUTPUT_READ_ROWS
+                {
+                    edge += (at / self.columns) as u64;
+                    lost += self.wrapped_cells(line_of(floor)..line_of(edge));
+                }
                 for old in &mut output.rows {
                     let count = lost.min(old.hashes.len());
                     old.hashes.drain(..count);
                     old.boundary = old.boundary.and_then(|at| at.checked_sub(count));
                     old.joined = old.joined.saturating_sub(count);
                     old.continuation = old.continuation.saturating_sub(count as u32);
+                    old.reply_end = old.reply_end.saturating_sub(count);
                     lost -= count;
                     if lost == 0 || !old.wrapped {
                         break;
@@ -2383,6 +2447,9 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         prefix.resize(width, PreviousRow::UNTRACKED);
         prefix.reverse();
         saved.boundary = saved.boundary.map(|at| at + width);
+        if saved.reply_end != 0 {
+            saved.reply_end += width;
+        }
         saved.joined += width;
         prefix.append(&mut saved.hashes);
         saved.hashes = prefix;

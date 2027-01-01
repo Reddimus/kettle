@@ -19,8 +19,9 @@ condensed to user-visible changes; for the full original notes, run
   arrive separately after a pane gains focus. Restoring a word after an
   overwrite announces it once. Scrolling and resizing keep unread edits
   separate from unchanged status lines, clipped text and command echoes.
-  Screen readers read wrapped words together in one-column panes and no longer
-  repeat text after a wide character when the pane widens.
+  Screen readers read wrapped words together in one-column panes. Resizing
+  keeps short replies separate from old text, even after a wide character
+  is overwritten.
   Burst counts include edits near the bottom of tall panes. Replacing a wide
   character after focus returns no longer hides the next character from the
   screen reader. Narrowing a pane with scrollback disabled no longer risks a crash.
