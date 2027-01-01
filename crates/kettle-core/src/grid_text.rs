@@ -127,10 +127,12 @@ fn unread_from(old: &PreviousRow, cells: &Row<Cell>, archived: bool) -> (usize, 
             new == **old || new == blank || **old == PreviousRow::UNTRACKED
         })
         .count();
-    // A resize can put the matching middle of a reply on a row of its own.
-    let pending = old.reply_end != 0
-        && !old.margin_stop
-        && (old.boundary.is_none() || old.continues_reply && matching < len);
+    let unchanged = matching == len;
+    // A reply can extend past blanked cells. A later cursor jump can also
+    // append text beyond a shorter reply, leaving its prefix unchanged.
+    let extends_prefix = !unchanged && (old.continues_reply || old.reply_end > matching);
+    let pending =
+        old.reply_end != 0 && !old.margin_stop && (old.boundary.is_none() || extends_prefix);
     let from = if matching == n && !pending {
         n
     } else if let Some(at) = old.boundary
@@ -142,7 +144,7 @@ fn unread_from(old: &PreviousRow, cells: &Row<Cell>, archived: bool) -> (usize, 
     } else {
         0
     };
-    (from, matching == len)
+    (from, unchanged)
 }
 
 fn already_read(old: Option<&PreviousRow>, cells: &Row<Cell>, archived: bool, echo: usize) -> bool {
@@ -537,7 +539,9 @@ fn read_output(
         let row = (origin + history).saturating_add_signed(i64::from(line.0));
         let archived = archived(row);
         let old = previous(row);
-        if continuation != Some(row) || !join_wraps && !old.is_some_and(|old| old.continues_reply) {
+        let follows_wrap = continuation == Some(row);
+        let continues_reply = follows_wrap && old.is_some_and(|old| old.continues_reply);
+        if !(continues_reply || join_wraps && follows_wrap) {
             finish(&mut text, prefix_only);
             prefix_only = false;
         }
@@ -567,7 +571,12 @@ fn read_output(
                 at
             } else {
                 prefix_only &= unchanged;
-                from
+                if continues_reply {
+                    // An erase can set the boundary after letters in this reply.
+                    old.joined
+                } else {
+                    from
+                }
             }
         } else if untouched(row) {
             // A longer jump can leave a short unread tail beyond the saved
@@ -2846,6 +2855,8 @@ mod tests {
             (8, "abc界OK", "\r世pQ\r\n", 1, "", "pQ"),
             (8, "abc界OK", "\rabcZ\r\n", 8, "", "abcZ"),
             (8, "abc界OK", "\rabc  \r\n", 8, "", ""),
+            (8, "abc界\x1b[H", "abc  Z\r\n", 8, "", "abc  Z"),
+            (4, "1234A界", "\rA  Z\r\n", 8, "", "A  Z"),
             (8, "abc界", "\rabc  \r\n", 2, "", ""),
             (8, "abc界", "\rabc  ", 2, "\r\n", ""),
             (4, "a界世\x1b[H", "a  世\r\n", 4, "", ""),
@@ -2865,6 +2876,11 @@ mod tests {
             (3, "12界\x1b[H", " \rab界世\r\n", 2, "", "ab界世"),
             (4, "1234Lies!\x1b[H", "\r\nNiesabc\r\n", 4, "", "Nies\nabc"),
             (4, "123界78\x1b[H", " \rabcde\r\n", 4, "", "abcde"),
+            (4, "\r\nmail\x1b[H", "1234ma\x1b[K\r\n", 4, "", "1234ma"),
+            (4, "\r\nmail\x1b[H", "1234ma  \r\n", 4, "", "1234ma"),
+            (4, "\r\nmail\x1b[H", "1234m il\r\n", 4, "", "1234m il"),
+            (4, "\r\nmail\x1b[H", "1234ma o\r\n", 4, "", "1234ma o"),
+            (4, "a界xhi\x1b[H", "a  xh\x1b[KZ\r\n", 4, "", "a  xhZ"),
             (4, "ab\r\nmail\x1b[H", " \r1234ma\r\n", 4, "", "1234ma"),
             (4, "a\r\nmail\x1b[H", " \r1234fa\r\n", 4, "", "1234fa"),
             (80, "Lies\r", " \rNie", 1, "s\r\n", "Nies"),
@@ -4673,18 +4689,28 @@ mod tests {
 
     #[test]
     fn narrowing_keeps_the_tail_of_a_replaced_line_silent() {
-        for (limit, intermediate) in [(225, 20), (200, 10), (30, 10)] {
-            let (mut term, mut parser, mut history) = output_reader(20, 30);
+        let past_tail = "\x1b[26;20H\r\n";
+        for (width, height, digit_groups, limit, intermediate, jump) in [
+            (20, 30, 50, 225, 20, past_tail),
+            (20, 30, 50, 200, 10, past_tail),
+            (20, 30, 50, 30, 10, past_tail),
+            (210, 2, 20, 0, 210, "\x1b[2;200H"),
+        ] {
+            let (mut term, mut parser, mut history) = output_reader(width, height);
             term.grid_mut().update_history(limit);
-            let initial = format!("old\r\n{}\x1b[2H", "0123456789".repeat(50));
+            let initial = format!("old\r\n{}\x1b[2H", "0123456789".repeat(digit_groups));
             parser.advance(&mut term, initial.as_bytes());
             let (seen, _) = history.read(term.output_snapshot(), None, None);
-            parser.advance(&mut term, b"\x1b[Hxxxxxxxxxxxxxxxxxxxx0\x1b[2H");
+            let replacement = format!("\x1b[H{}0\x1b[2H", "x".repeat(width));
+            parser.advance(&mut term, replacement.as_bytes());
             let (seen, out) = history.read(term.output_snapshot(), Some(seen), None);
             assert_eq!(out, NewOutput::Lines(vec![]));
-            parser.advance(&mut term, b"\x1b[26;20H\r\n");
-            term.resize(TermSize::new(intermediate, 30));
-            term.resize(TermSize::new(2, 30));
+            parser.advance(&mut term, jump.as_bytes());
+            term.resize(TermSize::new(intermediate, height));
+            term.resize(TermSize::new(2, height));
+            let (seen, out) = history.read(term.output_snapshot(), Some(seen), None);
+            assert_eq!(out, NewOutput::Lines(vec![]));
+            parser.advance(&mut term, b"\r\n");
             let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
             assert_eq!(out, NewOutput::Lines(vec![]));
         }

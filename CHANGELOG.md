@@ -19,13 +19,11 @@ condensed to user-visible changes; for the full original notes, run
   arrive separately after a pane gains focus. Restoring a word after an
   overwrite announces it once. Scrolling and resizing keep unread edits
   separate from unchanged status lines, clipped text and command echoes.
-  Wrapped words stay together in one-column panes. Short replies stay intact
-  across wraps and resizes, including rewrites that split a wide character.
-  Erasing a wide character with spaces keeps unchanged text silent even
-  when the pane narrows before the newline. Erasing separate rectangles
-  no longer repeats text between them or on the next row. Resizing keeps
-  unread edits separate from unchanged text when the cursor is inside a
-  long wrapped line or its start leaves scrollback.
+  Wrapped words stay together in one-column panes. Short replies keep
+  their first letters across wraps and resizes, even when a program erases
+  part of a line or writes over a wide character. Blanking a wide character
+  or separate rectangles leaves unchanged text silent. Narrowing a pane
+  no longer repeats the end of a long line when its start leaves scrollback.
   Blank padding no longer inflates burst counts, which include
   edits near the bottom of tall panes. Replacing a wide character after focus
   returns no longer hides the next character. Narrowing a pane with scrollback

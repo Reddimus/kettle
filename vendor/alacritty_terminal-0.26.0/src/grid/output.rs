@@ -2268,7 +2268,10 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         let mut tail = distance.as_ref().zip(edge.filter(|&r| r >= floor));
         if let Some((i, row)) = anchor.filter(|&(_, row)| {
             let aligned = if replacement {
-                row != self.history_origin || row >= first_complete
+                // A full eviction buffer can start in the middle of a wrap.
+                (row != self.history_origin || row >= first_complete)
+                    && (evicted.len() < OUTPUT_READ_ROWS
+                        || row > self.history_origin - evicted.len() as u64)
             } else {
                 reader >= floor && !align_tail
             };
