@@ -9,7 +9,7 @@ deferred, and what closes it.
   unmaintained notices RUSTSEC-2026-0370/0371/0372 for `zvariant`,
   `zvariant_derive` and `zbus_names`, which zbus 5 pulls in.
   `scripts/check-dbus-scope.py` guards their exact reverse graph, registry
-  sources and the [patched zbus 5](../vendor/README.md#zbus-5192) used by
+  sources and the [patched zbus 5](../vendor/README.md#zbus-5193) used by
   Kettle, `accesskit_unix` and `atspi`. The vendor-validation and fuzz graphs
   have no waiver. Moving Kettle alone would leave all three crates. Close
   when an `accesskit_unix` release builds on zbus 6: move it and Kettle's zbus
