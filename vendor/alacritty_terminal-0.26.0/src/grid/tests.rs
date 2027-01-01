@@ -34,11 +34,11 @@ fn submitting_without_a_reader_skips_row_flags_and_command_tracking() {
 }
 
 #[test]
-fn alternating_spaces_and_letters_do_not_copy_the_saved_row() {
-    for width in [512, 4096] {
+fn repeated_edits_do_not_copy_the_saved_row() {
+    let check = |width, initial: String, batch: Vec<u8>| {
         let mut term = Term::new(Default::default(), &TermSize::new(width, 4), VoidListener);
         let mut parser: Processor = Processor::new();
-        parser.advance(&mut term, ("a".repeat(width) + "\r").as_bytes());
+        parser.advance(&mut term, initial.as_bytes());
         let capture = |cells: &Row<Cell>| PreviousRow {
             hashes: cells.into_iter().map(|c| u64::from(c.c)).collect(),
             ..PreviousRow::default()
@@ -47,11 +47,20 @@ fn alternating_spaces_and_letters_do_not_copy_the_saved_row() {
             .read(false, u64::from(' '), capture, |grid, output| {
                 output.rows.push_back(capture(&grid[Line(0)]));
             });
-        let batch = b" b".repeat(width / 2);
         let (_, bytes) = cold::alloc_count::allocated_bytes(|| parser.advance(&mut term, &batch));
         assert!(
             bytes < width * size_of::<u64>(),
             "{width} columns, {bytes} bytes"
+        );
+    };
+    for width in [512, 4096] {
+        let row = "a".repeat(width);
+        check(width, row.clone() + "\r", b" b".repeat(width / 2));
+        check(width, "a".repeat(width - 1), b"\x08\x1b[Xb".repeat(width));
+        check(
+            width,
+            row + &format!("Z\x1b[1;{width}H"),
+            b"\x08\x1b[X".repeat(width),
         );
     }
 }

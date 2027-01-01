@@ -2858,6 +2858,11 @@ mod tests {
 
     #[test]
     fn short_replies_keep_their_end_through_repaints_and_reflow() {
+        let mail = "12xx\r\nmail\x1b[H";
+        let wider = "12345678mail\r\n";
+        let insert = "\x1b[L\x1b[2;3Hcdmail\r\n";
+        let delete = "\x1b[B\x1b[M\x1b[1;3Hcdmail\r\n";
+        let repaint = "\x1b[Xabcdefghij\r\t\r\n";
         for (width, initial, write, after, finish, expected) in [
             (4, "abcd ", "\x1b[1;1;1;1$z\x1b[1;4;1;4$z\r\n", 2, "", ""),
             (4, "abcd123", "\x1b[1;4;1;4$z\r123\r\n", 4, "", ""),
@@ -2899,6 +2904,13 @@ mod tests {
             (4, "a", "\r\x1b[Xxx\r\x1b[X\rabcde\r\n", 4, "", "abcde"),
             (4, "12\r\nma\x1b[H", "1234mail\r\n", 4, "", "34mail"),
             (4, "12\r\nmail\x1b[H", "1234mail\r\n", 4, "", "34mail"),
+            (4, mail, "12\x1b[K34mail\r\n", 4, "", "34mail"),
+            (4, mail, "12  \x1b[3G34mail\r\n", 4, "", "34mail"),
+            (4, mail, "\x1b[2K1234mail\r\n", 4, "", "1234mail"),
+            (4, "12\r\nmail\x1b[H", "", 8, wider, "345678mail"),
+            (4, "\r\nmail\x1b[H", "", 8, wider, "12345678mail"),
+            (4, "ab\r\nmail\x1b[H", insert, 4, "", "cdmail"),
+            (4, "ab\r\n\r\nmail\x1b[H", delete, 4, "", "cdmail"),
             (4, "12\r\nmail\x1b[H", "1234fa", 8, "\r\n", "34fa"),
             (4, "12\r\nmail\x1b[H", "1234ma\x1b[K\r\n", 4, "", "34ma"),
             (4, "Lo d\r\nin\x1b[H", "Loading\r\n", 4, "", "Loading"),
@@ -2907,6 +2919,8 @@ mod tests {
             (4, "12\r\nmail\x1b[H", "12  mail\r\n", 4, "", ""),
             (4, "abcdmail\x1b[1;3H", "cdmail\r\n", 4, "", ""),
             (12, "\r\nma\x1b[H", "\tbcdemail\r\n", 12, "", "bcdemail"),
+            (12, "abcdefghijkl\r", repaint, 12, "", "abcdefghij"),
+            (12, "abcd12345678\r", "\x1b[XA\t\r\n", 12, "", "A"),
             (
                 12,
                 "\r\nma\x1b[H",
@@ -2971,11 +2985,32 @@ mod tests {
     }
 
     #[test]
+    fn erasing_a_distant_continuation_starts_a_separate_reply() {
+        let (mut term, mut parser, mut history) = output_reader(4, 205);
+        parser.advance(&mut term, b"\x1b[203;1H12\r\nmail\x1b[203;1H");
+        let (seen, _) = history.read(term.output_snapshot(), None, None);
+        parser.advance(&mut term, b"1234x");
+        let (seen, _) = history.read(term.output_snapshot(), Some(seen), None);
+        parser.advance(&mut term, b"\x1b[H");
+        let (seen, _) = history.read(term.output_snapshot(), Some(seen), None);
+        parser.advance(&mut term, b"\x1b[203;1HAB\x1b[204;1H\x1b[2KZZ\r\n");
+        let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+        assert_eq!(out, NewOutput::Lines(vec!["AB34".into(), "ZZ".into()]));
+    }
+
+    #[test]
     fn a_refresh_keeps_the_start_of_an_edited_continuation() {
         let mail = "\r\nmail\x1b[H";
         let wide = "a界xhi\x1b[H";
         for (initial, first, before, last, after) in [
             ("12\r\nmail\x1b[H", "1234m", "34", "a\x1b[K\r\n", "ma"),
+            (
+                "old\r\nmail\x1b[H",
+                "\x1b[2K1234m",
+                "1234",
+                "a\x1b[K\r\n",
+                "ma",
+            ),
             ("\r\nmailXXXX\x1b[H", "1234m", "1234", "\r\n", "m"),
             ("\r\nmailXXXX\x1b[H", "1234m", "1234", "\x1b[X\r\n", "m il"),
             ("\r\nmailXXXX\x1b[H", "1234m", "1234", "\x1b[Xo\r\n", "moil"),

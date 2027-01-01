@@ -124,7 +124,7 @@ impl OutputRow {
 
     // Only edited columns need an explicit mapping. Unchanged cells
     // before and after them still belong to this row.
-    fn edit(&mut self, columns: Range<usize>) -> &mut [(u64, usize)] {
+    fn edit(&mut self, columns: Range<usize>) -> Range<usize> {
         let original = |i| {
             if i < self.keep {
                 (self.source, i)
@@ -141,7 +141,7 @@ impl OutputRow {
         }
         let end = self.edited + self.columns.len();
         self.columns.extend((end..columns.end).map(original));
-        &mut self.columns.make_contiguous()[columns.start - self.edited..columns.end - self.edited]
+        columns.start - self.edited..columns.end - self.edited
     }
 
     /// Follow a pending row that a line deletion moved above the reader.
@@ -156,17 +156,23 @@ impl OutputRow {
         if self.columns.is_empty() && self.keep <= cols.start {
             return;
         }
-        let cells = self.edit(cols);
+        let range = self.edit(cols);
+        if shift == 0 {
+            // Backward erases can prepend one cell at a time, even after a scroll.
+            for cell in self.columns.range_mut(range) {
+                *cell = Self::BLANK;
+            }
+            return;
+        }
+        let cells = &mut self.columns.make_contiguous()[range];
         let count = (shift.unsigned_abs() as usize).min(cells.len());
         if shift > 0 {
             cells.rotate_right(count);
             cells[..count].fill(OutputRow::BLANK);
-        } else if shift < 0 {
+        } else {
             cells.rotate_left(count);
             let from = cells.len() - count;
             cells[from..].fill(OutputRow::BLANK);
-        } else {
-            cells.fill(OutputRow::BLANK);
         }
     }
 
@@ -298,6 +304,16 @@ impl PreviousRow {
             .map(|at| at.min(keep))
     }
 
+    fn erase_suffix(&mut self, keep: usize) {
+        self.boundary = self.erase_boundary(keep);
+        self.hashes.truncate(keep);
+        self.joined = self.joined.min(keep);
+        self.wrapped = false;
+        self.margin_stop = false;
+        self.continues_reply &= keep != 0;
+        self.reply_end = self.reply_end.min(keep);
+    }
+
     fn collapse_wide(&mut self, blank: u64) {
         let mut kept = 0;
         for i in 0..self.hashes.len() {
@@ -354,7 +370,8 @@ impl PreviousRow {
 #[derive(Clone, Debug)]
 enum OutputChange {
     // A letter after a space flushes the edit. Keep the first run inline.
-    Blanks(u64, Range<usize>, Vec<Range<usize>>),
+    Blanks(u64, Range<usize>, Vec<Range<usize>>, bool),
+    Erase(u64, usize),
     Rows(u64, VecDeque<OutputRow>),
     Reflow {
         revision: u64,
@@ -487,8 +504,18 @@ pub(super) fn merge_range(ranges: &mut Vec<Range<u64>>, rows: Range<u64>) {
 }
 
 impl Grid<Cell> {
-    // Consecutive erases can only shrink the text. Any other grid mutation
-    // invalidates the bound, including a write between two backspaces.
+    // The caller writes this run through row_mut_unobserved next. Further
+    // mutations (including wide-cell repairs) invalidate the bound as usual.
+    pub(super) fn printing(&mut self, line: Line, end: Column) {
+        let output = self.output.as_mut().unwrap();
+        if let Some((revision, at, bound)) = output.erased
+            && revision == self.revision.0
+            && at == line
+        {
+            output.erased = Some((revision.wrapping_add(1), line, bound.max(end)));
+        }
+    }
+
     pub(crate) fn erased_length(
         &mut self,
         line: Line,
@@ -760,6 +787,10 @@ impl<T> ObservedOutput<T> {
             && !self.distant_row(row)
     }
 
+    pub(super) fn may_have_text(&self, row: u64) -> bool {
+        self.pending.is_some() || self.previous(row).is_some_and(|old| !old.hashes.is_empty())
+    }
+
     fn wrapped_reply(&self, row: u64) -> Option<&PreviousRow> {
         self.previous(row.checked_sub(1)?).filter(|prev| {
             prev.wrapped
@@ -772,16 +803,18 @@ impl<T> ObservedOutput<T> {
     pub(super) fn save_reply(&mut self, row: u64, wrap: Option<&[Cell]>) {
         if let Some((at, _, end)) = self.rewrite
             && at == row
-            && (!matches!(self.pending, Some(OutputChange::Reflow { .. }))
+            && (wrap.is_some() && row >= self.saved_above().end
+                || !matches!(self.pending, Some(OutputChange::Reflow { .. }))
                 || self.rows.iter().any(|old| old.reply_end != 0))
         {
             self.apply();
             let blank = self.blank;
             let previous = self.wrapped_reply(row);
             let continued = previous.is_some();
-            let append =
-                previous.is_some_and(|prev| prev.boundary.is_some_and(|at| at > 0) && !prev.edited);
-            let has_next = self.previous(row + 1).is_some();
+            let append = previous.is_some_and(|prev| prev.boundary.is_some() && !prev.edited);
+            let next = self.previous(row + 1);
+            let has_next = next.is_some();
+            let next_text = next.is_some_and(|old| !old.hashes.is_empty());
             // A rewrite at the reader can run past the last saved row.
             let extend =
                 previous.is_some_and(|prev| row == self.reader + 1 || prev.continues_reply);
@@ -796,9 +829,9 @@ impl<T> ObservedOutput<T> {
                 && let Some(old) = self.previous_mut(row)
                 && (old.boundary == Some(0) && !old.hashes.is_empty()
                     || wrap.is_some_and(|cells| {
-                        old.edited
-                            || old.boundary.is_none()
-                                && (old.hashes.is_empty() || has_next)
+                        old.edited && !old.hashes.is_empty()
+                            || (next_text
+                                || old.boundary.is_none() && (old.hashes.is_empty() || has_next))
                                 && cells
                                     .iter()
                                     .skip(old.hashes.len())
@@ -814,7 +847,7 @@ impl<T> ObservedOutput<T> {
                         old.boundary = Some(if old.edited {
                             old.joined
                         } else {
-                            old.hashes.len()
+                            old.boundary.unwrap_or(old.hashes.len())
                         });
                     }
                     old.hashes.resize(end, blank);
@@ -1047,7 +1080,14 @@ impl<T> ObservedOutput<T> {
     // so an erase always addresses the layout it was issued in.
     pub(super) fn apply(&mut self) {
         match self.pending.take() {
-            Some(OutputChange::Blanks(row, first, rest)) => {
+            Some(OutputChange::Erase(row, keep)) => {
+                if let Some(old) = self.saved_mut(row) {
+                    old.erase_suffix(keep);
+                    old.continuation = 0;
+                    old.margin_only = false;
+                }
+            }
+            Some(OutputChange::Blanks(row, first, rest, keep_wrap)) => {
                 let blank = self.blank;
                 if let Some(old) = self.saved_mut(row) {
                     let len = old.hashes.len();
@@ -1057,7 +1097,11 @@ impl<T> ObservedOutput<T> {
                         span.end = span.end.max(cols.end);
                         old.hashes[cols.start.min(len)..cols.end.min(len)].fill(blank);
                     }
-                    old.wrapped &= len == 1 && span.start == 0 || span.end < len;
+                    if keep_wrap {
+                        old.edit_margin(span.start, span.end, blank);
+                    } else {
+                        old.wrapped &= len == 1 && span.start == 0 || span.end < len;
+                    }
                     old.continuation = 0;
                     old.margin_stop &= old.wrapped;
                     old.margin_only = false;
@@ -1353,11 +1397,16 @@ impl<T> Grid<T> {
         let change = output
             .pending
             .get_or_insert_with(|| OutputChange::Rows(start, VecDeque::new()));
-        if let OutputChange::Blanks(row, first, rest) = change {
+        if let OutputChange::Blanks(row, first, rest, keep_wrap) = change {
             let mut line = OutputRow::unchanged(*row);
+            line.keep_wrap = *keep_wrap;
             for cols in std::iter::once(first.clone()).chain(rest.drain(..)) {
                 line.shift(cols, 0);
             }
+            *change = OutputChange::Rows(*row, VecDeque::from([line]));
+        } else if let OutputChange::Erase(row, keep) = change {
+            let mut line = OutputRow::unchanged(*row);
+            line.keep = *keep;
             *change = OutputChange::Rows(*row, VecDeque::from([line]));
         }
         let OutputChange::Rows(first, rows) = change else {
@@ -1608,7 +1657,8 @@ impl Grid<Cell> {
             }
         }
         let mut origin = OutputRow::unchanged(0);
-        for (col, slot) in cols.clone().zip(origin.edit(cols.clone())) {
+        let range = origin.edit(cols.clone());
+        for (col, slot) in cols.clone().zip(origin.columns.range_mut(range)) {
             *slot = (1, col);
         }
         let mut moved = PreviousRow::remap(&origin, 0, &mut old, output.blank);
@@ -1681,6 +1731,7 @@ impl<T> Grid<T> {
                 }
                 let end = cols.end.min(old.hashes.len());
                 old.wrapped &= keep_wrap || end < old.hashes.len();
+                old.margin_stop &= old.wrapped;
                 old.hashes[cols.start.min(end)..end].fill(output.blank);
                 old.edited_from(cols.start, output.blank);
                 return;
@@ -1696,15 +1747,15 @@ impl<T> Grid<T> {
             );
             return;
         }
-        if shift == 0 && !keep_wrap && output.saved_rows().contains(&row) {
+        if shift == 0 && output.saved_rows().contains(&row) {
             match &mut output.pending {
                 None => {
                     output.touch(row..row + 1);
-                    output.pending = Some(OutputChange::Blanks(row, cols, Vec::new()));
+                    output.pending = Some(OutputChange::Blanks(row, cols, Vec::new(), keep_wrap));
                     return;
                 }
-                Some(OutputChange::Blanks(at, first, rest))
-                    if *at == row && rest.len() < self.columns =>
+                Some(OutputChange::Blanks(at, first, rest, wrapped))
+                    if *at == row && *wrapped == keep_wrap && rest.len() < self.columns =>
                 {
                     let last = rest.last_mut().unwrap_or(first);
                     if last.end == cols.start {
@@ -1749,10 +1800,21 @@ impl<T> Grid<T> {
             }
             for (row, old) in &mut output.distant {
                 if rows.contains(row) {
-                    old.boundary = old.erase_boundary(keep);
-                    old.hashes.truncate(keep);
-                    old.wrapped = false;
-                    old.joined = old.joined.min(keep);
+                    old.erase_suffix(keep);
+                }
+            }
+            if rows.end == rows.start + 1 && output.saved_rows().contains(&rows.start) {
+                match &mut output.pending {
+                    None if rows.start < output.reader + output.rows.len() as u64 => {
+                        output.touch(rows.clone());
+                        output.pending = Some(OutputChange::Erase(rows.start, keep));
+                        return;
+                    }
+                    Some(OutputChange::Erase(row, end)) if *row == rows.start => {
+                        *end = (*end).min(keep);
+                        return;
+                    }
+                    _ => {}
                 }
             }
         }

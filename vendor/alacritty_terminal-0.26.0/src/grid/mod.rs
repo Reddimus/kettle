@@ -458,10 +458,20 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
 
 impl Grid<Cell> {
     #[cold]
-    pub(crate) fn record_tab(&mut self) {
+    pub(crate) fn record_tab(&mut self, start: Column) {
         let row = self.cursor_row();
-        let next = self.cursor.point.column.0 as u32;
-        self.output.as_mut().unwrap().rewrite = Some((row, next, next));
+        let point = self.cursor.point;
+        let output = self.output.as_mut().unwrap();
+        let previous = output.rewrite.filter(|&(at, ..)| at == row);
+        if (start == 0 || previous.is_some_and(|(_, col, _)| col as usize == start.0))
+            && self.raw[point.line][start..point.column]
+                .iter()
+                .all(Cell::is_output_blank)
+        {
+            let next = point.column.0 as u32;
+            let end = previous.map_or(next, |(_, _, end)| end.max(next));
+            output.rewrite = Some((row, next, end));
+        }
     }
 
     #[cold]
@@ -1364,10 +1374,11 @@ impl Grid<Cell> {
         text: impl ExactSizeIterator<Item = char>,
         flags: Flags,
     ) -> Flags {
+        let point = self.cursor.point;
+        self.printing(point.line, point.column + text.len());
         if flags.contains(Flags::WIDE_CHAR_SPACER) {
             return flags;
         }
-        let point = self.cursor.point;
         // VS15 can restore a space even when the base changed. Check before
         // the first write turns the previous wide glyph's spacer into a blank.
         if flags.contains(Flags::WIDE_CHAR | Flags::GRAPHEME) {
@@ -1392,11 +1403,8 @@ impl Grid<Cell> {
         let next = (past + usize::from(flags.contains(Flags::WIDE_CHAR))) as u32;
         let previous = output.rewrite.filter(|&(at, ..)| at == row);
         let rewrite = point.column == 0
-            || next as usize == self.columns
-                && output
-                    .previous(row + 1)
-                    .is_some_and(|old| !old.hashes.is_empty())
-            || previous.is_some_and(|(_, col, _)| col as usize == point.column.0);
+            || previous.is_some_and(|(_, col, _)| col as usize == point.column.0)
+            || next as usize == self.columns && output.may_have_text(row + 1);
         output.rewrite = rewrite.then_some((row, next, next));
         let mut redraw = row < self.after_break && !output.redrawing(row);
         // At column zero, even an append can change how a continuation joins.

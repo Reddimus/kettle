@@ -3669,7 +3669,7 @@ impl<T: EventListener> Handler for Term<T> {
                 }
             }
             if self.grid.tracks_output() {
-                self.grid.record_tab();
+                self.grid.record_tab(point.column);
             }
         }
     }
