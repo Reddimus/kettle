@@ -783,15 +783,19 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         let excess = cold
             .saturating_add(reversed.len() as u64)
             .saturating_sub(limit);
-        let from_cold = self
-            .raw
-            .cold_mut()
-            .map_or(0, |store| store.evict_front(excess));
+        let from_cold = excess.min(cold);
         let from_hot = usize::try_from(excess - from_cold).unwrap_or(reversed.len());
         let keep = reversed.len().saturating_sub(from_hot);
-        if reflow && self.output.is_some() {
+        if reflow && self.output.is_some() && excess > 0 {
             // A narrowed row can straddle the eviction boundary. Keep its
             // wrap positions until the reader has been mapped into the new grid.
+            if from_hot < OUTPUT_READ_ROWS
+                && let Some(store) = self.raw.cold()
+            {
+                let count = from_cold.min((OUTPUT_READ_ROWS - from_hot) as u64);
+                let end = store.base() + from_cold;
+                evicted.extend((end - count..end).map(|id| store.row_end(id)));
+            }
             evicted.extend(
                 reversed[keep..]
                     .iter()
@@ -799,6 +803,9 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                     .rev()
                     .map(|row| RowEnd::of(row, Column(columns - 1))),
             );
+        }
+        if let Some(store) = self.raw.cold_mut() {
+            store.evict_front(excess);
         }
         reversed.truncate(keep);
         self.forget_oldest_rows(excess);

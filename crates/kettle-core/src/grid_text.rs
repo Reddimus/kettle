@@ -1571,6 +1571,33 @@ mod tests {
     }
 
     #[test]
+    fn rectangle_edits_at_the_margin_keep_wrapped_text_silent() {
+        for (edit, width, expected) in [
+            ("1;4;1;4$z", 8, ""),
+            ("1;4;1;4${", 8, ""),
+            ("88;1;4;1;4$x", 2, "X"),
+            ("88;1;4;1;4$x", 8, "X"),
+            ("2;1;2;1;1;1;4;1$v", 2, "1"),
+        ] {
+            let (mut term, mut parser, mut history) = output_reader(4, 4);
+            parser.advance(&mut term, b"abcd1234\x1b[H");
+            let (seen, _) = history.read(term.output_snapshot(), None, None);
+            parser.advance(&mut term, format!("\x1b[{edit}\x1b[2;5H\r\n").as_bytes());
+            term.resize(TermSize::new(width, 4));
+            let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+            assert_eq!(
+                out,
+                NewOutput::Lines(expected.lines().map(String::from).collect()),
+                "{edit}"
+            );
+        }
+        let out = after_distant_reflow(4, 206, "abcd1234", "\x1b[1;4;1;4$z", 8, "\x1b[H");
+        assert_eq!(out, NewOutput::Lines(vec![]));
+        let out = after_distant_reflow(4, 206, "abc界12", "\x1b[88;1;4;1;4$x", 8, "\x1b[H");
+        assert_eq!(out, NewOutput::Lines(vec!["X".into()]));
+    }
+
+    #[test]
     fn matching_margin_scrolls_move_the_read_prefix_with_the_text() {
         let matching = "1111\r\n1111      foo bar baz\x1b[2;15H";
         let finish_edit = "\x1b[2;18H\r\n";
@@ -2743,6 +2770,14 @@ mod tests {
             (8, "界OK\x1b[H", "A\r\n", 1, "", "A"),
             (80, "界OK", "\rA\r\n", 80, "", "A"),
             (8, "A界OK", "\r世\r\n", 8, "", "世"),
+            (8, "xA界OK", "\rq世\r\n", 8, "", "q世"),
+            (8, "xA界OK", "\rx世\r\n", 2, "", "x世"),
+            (8, "xA界OK", "\rq世\r\n", 1, "", "q"),
+            (8, "x界OK", "\rqA\r\n", 8, "", "qA"),
+            (8, "abc界OK", "\r世pQ\r\n", 8, "", "世pQ"),
+            (8, "abc界OK", "\r世pQ\r\n", 1, "", "pQ"),
+            (8, "abc界OK", "\rabcZ\r\n", 8, "", "abcZ"),
+            (8, "abc界OK", "\ra\x1b[4GZ\r\n", 8, "", "abcZ OK"),
             (8, "A界OK\x1b[H", " \r世\r\n", 8, "", "世"),
             (8, "12345678A界OK\x1b[2;1H", "世\r\n", 8, "", "世"),
             (4, "123界OK\x1b[H", " \rabc界\r\n", 4, "", "abc界"),
@@ -4547,6 +4582,7 @@ mod tests {
             (516, 210, 516, home, "2;515H", "aa"),
             (516, 210, 516, "", "2;515H", "aa"),
             (516, 600, 516, "", "2;515H", "aa"),
+            (516, 600, 516 * 202, "\x1b[2H", "3;515H", "aa"),
             (402, 405, 402, home, "399G", "aa"),
             (190, 205, 380, "\x1b[2H", "187G", "aa"),
             (516, 210, 2, home, "515G", "aa"),
@@ -4581,6 +4617,56 @@ mod tests {
     }
 
     #[test]
+    fn narrowing_keeps_an_edit_seen_before_the_line_break() {
+        let (mut term, mut parser, mut history) = output_reader(800, 3);
+        parser.advance(&mut term, ("x".repeat(800) + "yz\x1b[H").as_bytes());
+        let (seen, _) = history.read(term.output_snapshot(), None, None);
+        parser.advance(&mut term, b"\x1b[3Gaa\r");
+        let (seen, _) = history.read(term.output_snapshot(), Some(seen), None);
+        parser.advance(&mut term, b"\n");
+        term.resize(TermSize::new(2, 3));
+        let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+        assert_eq!(out, NewOutput::Lines(vec!["aa".into()]));
+    }
+
+    #[test]
+    fn widening_keeps_edits_at_both_ends_of_a_long_wide_wrap() {
+        for (prefix, wraps, last, expected) in [
+            (201, 200, "x", "X\nx"),
+            (201, 200, "", "X"),
+            (200, 200, "", "X"),
+            (200, 399, "x", "X\nx"),
+        ] {
+            let height = wraps + 1;
+            let text = "aaa".repeat(prefix) + &"a界".repeat(wraps) + "z\x1b[H";
+            let (mut term, mut parser, mut history) = output_reader(3, height);
+            parser.advance(&mut term, text.as_bytes());
+            let (seen, _) = history.read(term.output_snapshot(), None, None);
+            parser.advance(&mut term, format!("X\x1b[{height}H{last}\r\n").as_bytes());
+            term.resize(TermSize::new(4, height));
+            let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+            let lines = expected.lines().map(str::to_owned).collect();
+            assert_eq!(out, NewOutput::Lines(lines), "{prefix} {wraps} {last:?}");
+        }
+    }
+
+    #[test]
+    fn narrowing_across_a_cold_history_cut_keeps_the_edit_aligned() {
+        let (mut term, mut parser, mut history) = output_reader(4, 6);
+        term.grid_mut().update_history(403);
+        let text = "p\r\n".repeat(100) + &"a".repeat(400) + &"x".repeat(20) + "\x1b[2H";
+        parser.advance(&mut term, text.as_bytes());
+        let (seen, _) = history.read(term.output_snapshot(), None, None);
+        let edit = format!("z\x1b[6;4H\r\n{}\x1b[H", "q\r\n".repeat(203));
+        parser.advance(&mut term, edit.as_bytes());
+        term.resize(TermSize::new(2, 6));
+        let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+        let mut lines = vec!["q".into(); 199];
+        lines[0] = "z".into();
+        assert_eq!(out, NewOutput::Lines(lines));
+    }
+
+    #[test]
     fn a_clipped_burst_does_not_count_the_gap_before_it() {
         let (mut term, mut parser, mut history) = output_reader(1098, 2);
         term.grid_mut().update_history(500);
@@ -4599,6 +4685,15 @@ mod tests {
         let line = |space: &str, count| "a".repeat(96) + space + &"b".repeat(count);
         for (limit, width, text, edit, after, expected) in [
             (201, 500, line("", 404), "97G", 2, &["aa"][..]),
+            (1000, 1602, "b".into(), "1601G", 2, &["aa"]),
+            (
+                1000,
+                1602,
+                " b".repeat(801),
+                "11G\x1b[K\x1b[1601G",
+                2,
+                &["aa"],
+            ),
             (202, 502, line("", 406), "97G", 2, &["aa"]),
             (500, 1098, line("", 1002), "1097G", 2, &["aa"]),
             (500, 1098, line(" ", 1001), "1097G", 2, &["aa"]),

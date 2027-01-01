@@ -1015,7 +1015,7 @@ impl<T> Grid<T> {
             }
         }
         if repaint.edit {
-            self.record_row_edit(row, column.0..column.0 + 1, 0);
+            self.record_row_edit(row, column.0..column.0 + 1, 0, false);
         }
     }
 
@@ -1525,10 +1525,11 @@ impl Grid<Cell> {
                 && i + 2 < self.columns;
             let overwrite_next =
                 split_wide || split_next || next.is_some_and(|cell| !cell.matches_text(' ', &[]));
-            if edit || i == 0 && (split_wide || split_next) {
+            let split_reply = rewrite && (split_wide || split_next);
+            if edit && !split_reply {
                 let start = i.saturating_sub(usize::from(spacer));
                 let end = i + 1 + usize::from(overwrite_next) + usize::from(split_next);
-                self.record_edit(point.line, Column(start)..Column(end), 0);
+                self.record_row_edit(row, start..end, 0, false);
             } else {
                 let output = self.output.as_mut().unwrap();
                 if overwrite {
@@ -1539,6 +1540,20 @@ impl Grid<Cell> {
                 }
                 if split_next {
                     output.overwrite(row, i + 2);
+                }
+                if split_reply && let Some(old) = output.previous_mut(row) {
+                    old.boundary = Some(0);
+                    old.joined = 0;
+                    // A matching prefix can reflow onto a row of its own.
+                    output.overwrite(row, 0);
+                }
+                if rewrite
+                    && flags.contains(Flags::WIDE_CHAR)
+                    && let Some(old) = output.previous_mut(row)
+                    && let Some(spacer) = old.hashes.get_mut(i + 1)
+                {
+                    // One-column reflow drops the new glyph's spacer.
+                    *spacer = PreviousRow::WIDE_SPACER;
                 }
             }
         }
