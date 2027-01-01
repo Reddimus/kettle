@@ -65,6 +65,8 @@ condensed to user-visible changes; for the full original notes, run
 - Linux keeps its D-Bus connections when a message uses an unfamiliar
   header field or flag. Accessibility connections now grow their receive
   buffers as data arrives.
+- Updated `zbus` (vendored 5.19.3 and registry 6.12.0) to fix a D-Bus
+  object-tree locking deadlock (`RUSTSEC-2026-0752`).
 - Windows releases clipboard memory on failed copies and retries smaller
   writes when a ConPTY pipe has little space left.
 - On macOS, Kettle retries a transient PTY allocation failure when several

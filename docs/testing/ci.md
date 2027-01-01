@@ -203,7 +203,7 @@ The product command explicitly ignores `RUSTSEC-2026-0253` under the scope guard
 It also ignores the maintenance-only notices `RUSTSEC-2026-0370`,
 `RUSTSEC-2026-0371` and `RUSTSEC-2026-0372` for the exact reviewed D-Bus graph.
 `scripts/check-dbus-scope.py` verifies exact package versions, registry
-sources, the [patched zbus 5](../../vendor/README.md#zbus-5192) path and every
+sources, the [patched zbus 5](../../vendor/README.md#zbus-5193) path and every
 reverse dependency across all targets. Linux tests cover header extensions.
 Cargo audit checks registry releases but skips local paths. All other
 advisories and warnings reported by `cargo audit --deny warnings` fail the
