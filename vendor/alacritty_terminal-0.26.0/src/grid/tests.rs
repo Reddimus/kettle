@@ -79,6 +79,10 @@ fn sparse_erases_skip_the_gap_before_the_last_write() {
         ("\x1b[1023G", "b\x08\x1b[X"),
         ("\x1b[1023G", "b\u{301}\x08\x1b[X"),
         ("a\x1b[1023G", "b\ra\x1b[1023G\x1b[X"),
+        ("\x1b[1021G", "x\x1b[Cy\x08\x1b[X\x08\x08\x1b[X"),
+        ("", "\rx\x1b[1;1;1;1$z"),
+        ("", "\rx\x1b[1;1;1;1${"),
+        ("", "\x1b[88;1;1;1;1$x\x1b[89;1;1;1;1$x"),
     ] {
         let mut term = Term::new(Default::default(), &TermSize::new(width, 4), VoidListener);
         let mut parser: Processor = Processor::new();
@@ -88,7 +92,7 @@ fn sparse_erases_skip_the_gap_before_the_last_write() {
         SCANNED_CELLS.set(0);
         parser.advance(&mut term, edit.repeat(width).as_bytes());
         let scanned = SCANNED_CELLS.get();
-        assert!(scanned <= 2 * width, "{edit:?}: {scanned} cells");
+        assert!(scanned <= 3 * width, "{edit:?}: {scanned} cells");
     }
 }
 

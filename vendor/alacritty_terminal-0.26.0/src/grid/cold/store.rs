@@ -6,8 +6,8 @@
 //! ([`ColdStore::push_row`]); a full block seals. Every cold row has an id:
 //! the oldest live row is [`ColdStore::base`], the newest
 //! [`ColdStore::end`] - 1, and a hot row that leaves the ring next takes
-//! `end`. Ids only grow, except that a column change
-//! ([`ColdStore::reflow`]) numbers the rows again from `base`.
+//! `end`. Ids only grow, except that a column change numbers the rows again
+//! from `base`.
 //!
 //! Sealed blocks are immutable and shared between clones. Beside each encoded
 //! block the store keeps its live record range, non-natural line states
@@ -16,11 +16,11 @@
 //! block holding its last live record, so each block's `start..start + rows`
 //! forms a monotonic `u64` prefix sum over cold rows at the active width.
 //!
-//! A column change ([`ColdStore::reflow`]) recounts every regular cold line
-//! from layout frames alone without decoding cells or building rows for
-//! ordinary lines. Only the open newest line's carry (the blocks its carried
-//! cells actually overlap) and irregular runs (plus the line after each run,
-//! kept as materialized rows thereafter) decode cells.
+//! A column change recounts every regular cold line from layout frames alone
+//! without decoding cells or building rows for ordinary lines. Only the open
+//! newest line's carry (the blocks its carried cells actually overlap) and
+//! irregular runs (plus the line after each run, kept as materialized rows
+//! thereafter) decode cells.
 //!
 //! Reads come in three kinds. The view window holds copies of the rows near
 //! the viewport, refreshed by every `&mut` path that moves the view or the

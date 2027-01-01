@@ -36,10 +36,13 @@ impl OutputSnapshot<'_> {
         let moved = output
             .rewrite
             .is_some_and(|write| write.row != reader || column > write.next as usize);
+        // Text pushed down by a redraw of an earlier row is an edit in place.
+        let redrawn =
+            reader > grid.history_origin && grid.row_end(grid.cursor.point.line - 1).wraps;
         if focused
-            && !output.save_wrapped_reply(reader)
-            && reader > output.reader
-            && output.wrapped_reply(reader).is_some()
+            && !output.save_other_reply(reader)
+            && (reader > output.reader && output.wrapped_reply(reader).is_some()
+                || moved && (!redrawn || output.continues_reply(reader)))
         {
             // A refresh replaces the preceding row with the text just read.
             output.save_reply(reader, None);
@@ -522,7 +525,10 @@ impl Grid<Cell> {
             && bound.line == line
         {
             if start > bound.end {
-                bound.gap = bound.end..start;
+                // Keep the wider of two gaps, so erasing both writes skips it.
+                if start - bound.end >= bound.gap.end - bound.gap.start {
+                    bound.gap = bound.end..start;
+                }
             } else if end > bound.gap.start {
                 bound.gap.end = bound.gap.end.min(start).max(bound.gap.start);
             }
@@ -835,6 +841,11 @@ impl<T> ObservedOutput<T> {
         })
     }
 
+    fn continues_reply(&self, row: u64) -> bool {
+        self.wrapped_reply(row).is_some()
+            || self.previous(row).is_some_and(|old| old.continues_reply)
+    }
+
     pub(super) fn save_reply(&mut self, row: u64, wrap: Option<&[Cell]>) {
         if let Some(write) = self.rewrite
             && write.row == row
@@ -897,6 +908,12 @@ impl<T> ObservedOutput<T> {
                 }
                 old.continues_reply |= extend || continued && !old.hashes.is_empty();
                 if end != 0 {
+                    // After narrowing, the reply can run past the end of this row.
+                    let end = if old.wrapped {
+                        end.min(old.hashes.len())
+                    } else {
+                        end
+                    };
                     old.reply_end = if old.continues_reply && old.wrapped {
                         old.reply_end.max(end)
                     } else {
@@ -913,20 +930,47 @@ impl<T> ObservedOutput<T> {
         self.rewrite = None;
     }
 
-    // Keep an unfinished wrapped reply when the cursor is on another row.
-    pub(super) fn save_wrapped_reply(&mut self, row: u64) -> bool {
+    // Keep an unfinished reply when the cursor is on another row.
+    fn save_other_reply(&mut self, row: u64) -> bool {
         let pending = self
             .rewrite
-            .filter(|write| write.row != row && self.wrapped_reply(write.row).is_some());
+            .filter(|write| write.row != row && self.continues_reply(write.row));
         if let Some(write) = pending {
             self.save_reply(write.row, None);
         }
         pending.is_some()
     }
 
+    // The cursor can return to an unfinished reply after another write or a refresh.
+    pub(super) fn resume_rewrite(&mut self, row: u64, column: Column) -> Option<Rewrite> {
+        self.save_other_reply(row);
+        let current = self.rewrite.filter(|write| write.row == row);
+        let unfinished = |old: &PreviousRow| old.reply_end != 0;
+        let moved = matches!(self.pending, Some(OutputChange::Rows(..)));
+        if current.is_some()
+            || !self.previous(row).is_some_and(unfinished)
+                && !(moved && self.rows.iter().any(unfinished))
+        {
+            return current;
+        }
+        let old = self.previous_mut(row)?;
+        if column.0 > old.reply_end && !old.continues_reply {
+            // Typing past a gap is an edit in place, which reads the whole row.
+            old.reply_end = 0;
+        }
+        let ends_here = !old.wrapped || old.reply_end < old.hashes.len();
+        let end = old.reply_end as u32;
+        (end != 0 && ends_here).then_some(Rewrite {
+            row,
+            next: end,
+            end,
+            start: old.joined as i32,
+        })
+    }
+
     #[cold]
     pub(super) fn complete_through(&mut self, row: u64) {
-        if !self.save_wrapped_reply(row) {
+        if !self.save_other_reply(row) {
             self.save_reply(row, None);
         }
         if let Some(repaint) = &mut self.repaint
@@ -985,7 +1029,7 @@ impl<T> ObservedOutput<T> {
         T: GridCell + Default + PartialEq,
     {
         let cursor = grid.cursor_row();
-        self.save_wrapped_reply(cursor);
+        self.save_other_reply(cursor);
         if cursor >= self.saved_above().end {
             self.save_reply(cursor, None);
             // Reflow measures the rest of the reply from the cursor.
@@ -1309,6 +1353,10 @@ impl<T> ObservedOutput<T> {
                         if reply.is_empty() {
                             reply.start = saved.len() + part.joined;
                             continued = part.continues_reply;
+                            // A refresh can read the rows above an unfinished reply.
+                            if continued && !edited {
+                                joined = reply.start;
+                            }
                         }
                         reply.end = saved.len() + part.reply_end;
                         margin_stop = part.margin_stop;

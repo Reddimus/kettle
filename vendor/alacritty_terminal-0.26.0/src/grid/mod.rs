@@ -472,8 +472,7 @@ impl Grid<Cell> {
         let row = self.cursor_row();
         let point = self.cursor.point;
         let output = self.output.as_mut().unwrap();
-        output.save_wrapped_reply(row);
-        let previous = output.rewrite.filter(|write| write.row == row);
+        let previous = output.resume_rewrite(row, start);
         if (start == 0 || previous.is_some_and(|write| start.0 <= write.next as usize))
             && self.raw[point.line][start..point.column]
                 .iter()
@@ -1424,8 +1423,7 @@ impl Grid<Cell> {
         let past = point.column.0 + text.len();
         // The matching start of a rewrite can arrive in a separate batch.
         let next = (past + usize::from(flags.contains(Flags::WIDE_CHAR))) as u32;
-        output.save_wrapped_reply(row);
-        let previous = output.rewrite.filter(|write| write.row == row);
+        let previous = output.resume_rewrite(row, point.column);
         let continued =
             previous.filter(|write| point.column != 0 && point.column.0 <= write.next as usize);
         let start = continued.map_or(point.column.0 as i32, |write| write.start);

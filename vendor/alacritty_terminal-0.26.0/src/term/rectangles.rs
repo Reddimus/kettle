@@ -181,6 +181,7 @@ impl<T: EventListener> Term<T> {
     }
 
     fn write_rect_row(&mut self, line: Line, columns: Range<Column>, source: &[Cell]) {
+        let revision = self.grid.revision();
         let partial = self.horizontal_region().end - 1;
         let last = self.last_column();
         let partial_wrap = self.grid[line][partial]
@@ -233,8 +234,20 @@ impl<T: EventListener> Term<T> {
         row[partial]
             .flags
             .set(Flags::PARTIAL_WRAPLINE, partial_wrap);
-        if let Some(start) = run {
-            self.record_cell_edit(line, start..whole.end, 0);
+        if track {
+            let edit = run.unwrap_or(whole.end)..whole.end;
+            let blank = |cell: &Cell| cell.c == ' ' && cell.is_output_blank();
+            if source.iter().all(blank) {
+                self.record_erased_cells(line, edit, revision, run.is_some());
+            } else if run.is_some() {
+                let row = &self.grid[line];
+                // Text in the edited cells decides this without measuring the row.
+                let mut length = row.output_length_before(edit.end, Column(0)..edit.start);
+                if length <= edit.start {
+                    length = row.output_length();
+                }
+                self.record_changed_cells(line, edit, 0, length);
+            }
         }
     }
 
@@ -253,6 +266,7 @@ impl<T: EventListener> Term<T> {
                 self.write_rect_row(line, area.columns.clone(), std::slice::from_ref(&blank));
                 continue;
             }
+            let revision = self.grid.revision();
             let partial_wrap = self.grid[line][partial_column]
                 .flags
                 .contains(Flags::PARTIAL_WRAPLINE);
@@ -301,12 +315,12 @@ impl<T: EventListener> Term<T> {
                 }
                 cells[Column(col)] = blank;
             }
-            if changed {
-                self.record_cell_edit(line, run..Column(end), 0);
-            }
-            self.grid.row_mut_unobserved(line)[partial_column]
+            cells[partial_column]
                 .flags
                 .set(Flags::PARTIAL_WRAPLINE, partial_wrap);
+            if track {
+                self.record_erased_cells(line, run..Column(end), revision, changed);
+            }
         }
         self.mark_fully_damaged();
     }

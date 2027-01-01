@@ -1832,7 +1832,7 @@ fn bench_1m_grid_width_change_decode_causes() {
     );
 }
 
-/// Cold pass alone (`ColdStore::reflow` at 120 -> 77) at 1M and 10M lines
+/// Cold pass alone (`ColdStore::reflow_anchors` at 120 -> 77) at 1M and 10M lines
 /// across all six section 7.3 corpora (10M uses ten distinct copies of the
 /// 1M-line blocks so they do not share cache lines).
 #[test]

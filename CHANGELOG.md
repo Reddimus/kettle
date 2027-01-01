@@ -19,9 +19,9 @@ condensed to user-visible changes; for the full original notes, run
   arrive separately after a pane gains focus. Restoring a word after an
   overwrite announces it once. Scrolling and resizing keep unread edits
   separate from unchanged status lines, clipped text and command echoes.
-  Wrapped words stay together in one-column panes. Short replies keep
-  their first letters across wraps, refreshes and resizes, even when a
-  program moves the cursor, overwrites text, replaces a wide character or
+  Wrapped words stay together in one-column panes. Short replies stay
+  whole across wraps, refreshes and resizes, even when a program
+  moves the cursor, overwrites text, replaces a wide character or
   clears part of a line with spaces or an erase command. Blanking a wide
   character or separate rectangles leaves unchanged text silent.
   Narrowing a pane no longer repeats the end of a long line when its start

@@ -2272,6 +2272,22 @@ impl<T> Term<T> {
         }
     }
 
+    // `columns` are now blank, and `revision` is from before the erase.
+    fn record_erased_cells(
+        &mut self,
+        line: Line,
+        columns: Range<Column>,
+        revision: u64,
+        changed: bool,
+    ) {
+        if let Some(length) = self
+            .grid
+            .erased_length(line, columns.clone(), revision, changed)
+        {
+            self.record_changed_cells(line, columns, 0, length);
+        }
+    }
+
     // Erasing or shifting a run of blanks changes only its attributes.
     fn erase_or_shift_row(&mut self, line: Line, columns: Range<Column>) -> (&mut Row<Cell>, bool) {
         let changed = !self.grid.tracks_output()
@@ -2427,10 +2443,8 @@ impl<T> Term<T> {
         }
         if changed && start == 0 && end == self.columns() {
             self.grid.record_erase(line..line + 1, 0);
-        } else if track
-            && let Some(length) = self.grid.erased_length(line, start..end, revision, changed)
-        {
-            self.record_changed_cells(line, start..end, 0, length);
+        } else if track {
+            self.record_erased_cells(line, start..end, revision, changed);
         }
     }
 
