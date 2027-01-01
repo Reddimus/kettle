@@ -3000,35 +3000,44 @@ impl ColdStore {
         })
     }
 
-    // The last soft wrap can span many blocks. Resolve each encoded part
-    // once, even when the retained prefix starts partway through it.
-    pub(in crate::grid) fn wrapped_cells_from(&self, mut id: u64) -> usize {
+    // Count only the requested wraps. An irregular block can precede
+    // arbitrarily many unrelated encoded lines.
+    pub(in crate::grid) fn wrapped_cells(&self, ids: Range<u64>) -> usize {
         let width = self.width as u32;
         let mut cells = 0;
-        while id < self.end {
+        let mut id = ids.start.max(self.base);
+        while id < ids.end {
             let Some((at, parsed)) = self.locate_encoded(id) else {
-                // A materialized irregular line stays raw through its end.
-                let _ = self.visit(id..self.end, false, |_, row| {
+                let Some((_, _, block_end)) = self.block_of(id) else {
+                    break;
+                };
+                let end = ids.end.min(block_end);
+                let _ = self.visit(id..end, false, |_, row| {
                     let last = row[Column(self.width - 1)].flags;
                     cells += (self.width
                         - usize::from(last.contains(Flags::LEADING_WIDE_CHAR_SPACER)))
                         as u64;
                     ControlFlow::<()>::Continue(())
                 });
-                break;
+                id = end;
+                continue;
             };
             let Some(line) = self.resolve_line(at.block, at.rec) else {
                 break;
             };
-            let count = parsed.rows(at.rec) - at.row;
+            let count = (parsed.rows(at.rec) - at.row).min(ids.end - id);
             if line.irregular && !line.split_open && line.st.written && width == line.shape.w0 {
                 // Stray wide flags do not move a written row boundary.
                 let first = line.st.h + at.row * self.width as u64;
-                cells += count * self.width as u64;
-                for run in line.shape.lead_runs() {
-                    let before = first.saturating_sub(run.written).div_ceil(run.step);
-                    cells -= run.count.saturating_sub(before);
-                }
+                let written = count * self.width as u64;
+                let leads = line.shape.lead_runs();
+                let before = |pos| {
+                    let n = leads.partition_point(|run| run.written < pos);
+                    leads[..n].last().map_or(0, |run| {
+                        run.before + (pos - run.written).div_ceil(run.step).min(run.count)
+                    })
+                };
+                cells += written - (before(first + written) - before(first));
             } else {
                 let mut rows = line.shape.rows(line.st.h, width);
                 rows.skip_rows(at.row);

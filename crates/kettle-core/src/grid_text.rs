@@ -1640,6 +1640,25 @@ mod tests {
     }
 
     #[test]
+    fn editing_inside_a_rectangle_keeps_its_stop_at_the_margin() {
+        for (edit, width, finish) in [
+            ("\x1b[2G\x1b[X", 8, "\r\n"),
+            ("\x1b[2G ", 4, "\x1b[2;1Hmail\r\n"),
+        ] {
+            let (mut term, mut parser, mut history) = output_reader(4, 4);
+            parser.advance(&mut term, b"abcdmail\x1b[H");
+            let (seen, _) = history.read(term.output_snapshot(), None, None);
+            parser.advance(&mut term, b"\x1b[88;1;4;1;4$x");
+            let (seen, _) = history.read(term.output_snapshot(), Some(seen), None);
+            parser.advance(&mut term, edit.as_bytes());
+            term.resize(TermSize::new(width, 4));
+            parser.advance(&mut term, finish.as_bytes());
+            let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+            assert_eq!(out, NewOutput::Lines(vec!["cX".into()]), "{edit:?}");
+        }
+    }
+
+    #[test]
     fn shifting_inside_margins_preserves_a_distant_wide_wrap() {
         for shift in ["P", "@"] {
             let edit = format!("\x1b[?69h\x1b[1;3s\x1b[H\x1b[1{shift}\x1b[999B");
@@ -2877,6 +2896,25 @@ mod tests {
             (4, "1234Lies!\x1b[H", "\r\nNiesabc\r\n", 4, "", "Nies\nabc"),
             (4, "123界78\x1b[H", " \rabcde\r\n", 4, "", "abcde"),
             (4, "old\r\nma\x1b[H", "1234mail\r\n", 4, "", "1234mail"),
+            (4, "a", "\r\x1b[Xxx\r\x1b[X\rabcde\r\n", 4, "", "abcde"),
+            (4, "12\r\nma\x1b[H", "1234mail\r\n", 4, "", "34mail"),
+            (4, "12\r\nmail\x1b[H", "1234mail\r\n", 4, "", "34mail"),
+            (4, "12\r\nmail\x1b[H", "1234fa", 8, "\r\n", "34fa"),
+            (4, "12\r\nmail\x1b[H", "1234ma\x1b[K\r\n", 4, "", "34ma"),
+            (4, "Lo d\r\nin\x1b[H", "Loading\r\n", 4, "", "Loading"),
+            (4, "ab\r\nma\x1b[1;3H", "cdmail\r\n", 4, "", "cdmail"),
+            (4, "ab  \r\nmail\x1b[1;3H", "cdmail\r\n", 4, "", "cdmail"),
+            (4, "12\r\nmail\x1b[H", "12  mail\r\n", 4, "", ""),
+            (4, "abcdmail\x1b[1;3H", "cdmail\r\n", 4, "", ""),
+            (12, "\r\nma\x1b[H", "\tbcdemail\r\n", 12, "", "bcdemail"),
+            (
+                12,
+                "\r\nma\x1b[H",
+                "a\tbcdemail\r\n",
+                12,
+                "",
+                "a\t      bcdemail",
+            ),
             (4, "old\r\nmail\x1b[H", "1234ma\x1b[K\r\n", 4, "", "1234ma"),
             (4, "aqqq\r\nmail\x1b[H", "a bxma\x1b[K\r\n", 4, "", "a bxma"),
             (4, "1234\r\nmail\x1b[H", "1234ma\x1b[K\r\n", 4, "", ""),
@@ -2937,6 +2975,10 @@ mod tests {
         let mail = "\r\nmail\x1b[H";
         let wide = "a界xhi\x1b[H";
         for (initial, first, before, last, after) in [
+            ("12\r\nmail\x1b[H", "1234m", "34", "a\x1b[K\r\n", "ma"),
+            ("\r\nmailXXXX\x1b[H", "1234m", "1234", "\r\n", "m"),
+            ("\r\nmailXXXX\x1b[H", "1234m", "1234", "\x1b[X\r\n", "m il"),
+            ("\r\nmailXXXX\x1b[H", "1234m", "1234", "\x1b[Xo\r\n", "moil"),
             (mail, "1234m", "1234", "a\x1b[K\r\n", "ma"),
             (mail, "1234m", "1234", "a  \r\n", "ma"),
             (mail, "1234m", "1234", " il\r\n", "m il"),

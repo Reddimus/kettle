@@ -454,15 +454,29 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             submitted
         }
     }
+}
+
+impl Grid<Cell> {
+    #[cold]
+    pub(crate) fn record_tab(&mut self) {
+        let row = self.cursor_row();
+        let next = self.cursor.point.column.0 as u32;
+        self.output.as_mut().unwrap().rewrite = Some((row, next, next));
+    }
 
     #[cold]
     pub(crate) fn record_wrap(&mut self, from: u64) {
         let next = self.cursor_row();
         let line = self.cursor.point.line - 1i32;
-        let leading_spacer = line >= self.topmost_line() && self.row_end(line).leading_spacer;
+        let wrap = if line >= self.ring_top_line() {
+            let width = self.columns - usize::from(self.row_end(line).leading_spacer);
+            self.raw[line].stored().get(..width)
+        } else {
+            None
+        };
         let output = self.output.as_mut().unwrap();
         if output.rewrite.is_some_and(|(at, ..)| at == from) {
-            output.save_reply(from, Some(self.columns - usize::from(leading_spacer)));
+            output.save_reply(from, wrap);
             output.rewrite = Some((next, 0, 0));
         }
         if let Some(range) = output
@@ -482,7 +496,9 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             self.forget_command(next..next + 1);
         }
     }
+}
 
+impl<T: GridCell + Default + PartialEq> Grid<T> {
     #[inline(always)]
     pub(crate) fn record_move(&mut self, from: Line) {
         if self.cursor.point.line > from {
@@ -1335,15 +1351,9 @@ impl Grid<Cell> {
     }
 
     #[cold]
-    pub(crate) fn can_batch_ascii(&self, count: usize) -> bool {
+    pub(crate) fn can_batch_ascii(&self) -> bool {
         // A width change can temporarily displace a completed cell.
-        let point = self.cursor.point;
-        let row = &self.raw[point.line];
         self.output.as_ref().unwrap().repaint.is_none()
-            && (point.column.0 >= row.occ
-                || !row[point.column..point.column + count]
-                    .iter()
-                    .any(|cell| cell.flags.contains(Flags::COMPLETED_OUTPUT)))
     }
 
     // Spaces over text act like an erase even if a new word replaces them
@@ -1381,8 +1391,12 @@ impl Grid<Cell> {
         // The matching start of a rewrite can arrive in a separate batch.
         let next = (past + usize::from(flags.contains(Flags::WIDE_CHAR))) as u32;
         let previous = output.rewrite.filter(|&(at, ..)| at == row);
-        let rewrite =
-            point.column == 0 || previous.is_some_and(|(_, col, _)| col as usize == point.column.0);
+        let rewrite = point.column == 0
+            || next as usize == self.columns
+                && output
+                    .previous(row + 1)
+                    .is_some_and(|old| !old.hashes.is_empty())
+            || previous.is_some_and(|(_, col, _)| col as usize == point.column.0);
         output.rewrite = rewrite.then_some((row, next, next));
         let mut redraw = row < self.after_break && !output.redrawing(row);
         // At column zero, even an append can change how a continuation joins.
@@ -1501,8 +1515,8 @@ impl Grid<Cell> {
                 output.repaint = Some(Box::new(repaint));
                 continue;
             }
-            let overwrite =
-                !old.is_output_blank() && !flags.contains(Flags::LEADING_WIDE_CHAR_SPACER);
+            let overwrite = (i < end || !old.is_output_blank())
+                && !flags.contains(Flags::LEADING_WIDE_CHAR_SPACER);
             let split_wide = old.flags.contains(Flags::WIDE_CHAR)
                 && !flags.contains(Flags::WIDE_CHAR)
                 && i + 1 < self.columns;

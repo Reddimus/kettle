@@ -625,7 +625,11 @@ impl grid::Row<Cell> {
     /// Columns the output reader follows, including both cells of a wide
     /// character but excluding the padding before a wide character wraps.
     pub fn output_length(&self) -> Column {
-        let length = self.line_length();
+        self.output_length_before(Column(self.len()))
+    }
+
+    pub(crate) fn output_length_before(&self, end: Column) -> Column {
+        let length = self.line_length_before(end);
         if length < self.len() && self[length].flags.contains(Flags::WIDE_CHAR_SPACER) {
             length + 1
         } else if length > 0
@@ -638,21 +642,26 @@ impl grid::Row<Cell> {
             length
         }
     }
-}
 
-impl LineLength for grid::Row<Cell> {
-    fn line_length(&self) -> Column {
+    fn line_length_before(&self, end: Column) -> Column {
         if self[Column(self.len() - 1)].flags.contains(Flags::WRAPLINE) {
             return Column(self.len());
         }
 
-        // Iterate the row rather than slice it: a history row may be compact.
-        self.into_iter()
+        self.stored()
+            .iter()
+            .take(end.0)
             .rposition(|cell| {
                 cell.c != ' '
                     || cell.extra.as_ref().map(|extra| extra.zerowidth.is_empty()) == Some(false)
             })
             .map_or(Column(0), |index| Column(index + 1))
+    }
+}
+
+impl LineLength for grid::Row<Cell> {
+    fn line_length(&self) -> Column {
+        self.line_length_before(Column(self.len()))
     }
 }
 

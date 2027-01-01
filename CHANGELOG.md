@@ -10,8 +10,6 @@ condensed to user-visible changes; for the full original notes, run
 ### Changed
 
 - Long runs of colored terminal output need fewer temporary allocations.
-- With a screen reader active, rewriting a line with alternating spaces and
-  letters no longer copies the entire line for each space.
 - Kitty image uploads allocate less memory for continuation chunks.
 
 ### Fixed
