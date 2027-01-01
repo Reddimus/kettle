@@ -1544,8 +1544,10 @@ impl Grid<Cell> {
                 if split_reply && let Some(old) = output.previous_mut(row) {
                     old.boundary = Some(0);
                     old.joined = 0;
-                    // A matching prefix can reflow onto a row of its own.
-                    output.overwrite(row, 0);
+                    // Only a replacement needs the matching prefix after reflow.
+                    if c != ' ' {
+                        output.overwrite(row, 0);
+                    }
                 }
                 if rewrite
                     && flags.contains(Flags::WIDE_CHAR)

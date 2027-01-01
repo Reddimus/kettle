@@ -194,6 +194,8 @@ pub struct PreviousRow {
     pub continuation: u32,
     /// A short reply can leave the end of an old continuation on screen.
     pub reply_end: usize,
+    /// A rectangle stops at the margin without starting a reply on the next row.
+    pub margin_stop: bool,
     /// The writer continued this reply after the wrap.
     pub continues_reply: bool,
     pub wrapped: bool,
@@ -234,13 +236,9 @@ impl PreviousRow {
                 hashes: row.hashes[..origin.keep.min(row.hashes.len())].to_vec(),
                 boundary: row.erase_boundary(origin.keep),
                 joined: row.joined.min(origin.keep),
-                continuation: 0,
-                reply_end: 0,
-                continues_reply: false,
-                wrapped: false,
                 edited: row.edited,
                 crossed: row.crossed,
-                margin_only: false,
+                ..Self::default()
             };
         }
         if origin.keep == 0 && origin.columns.is_empty() {
@@ -275,12 +273,9 @@ impl PreviousRow {
             wrapped,
             boundary: prior.and_then(|row| row.boundary),
             joined: prior.map_or(0, |row| row.joined),
-            continuation: 0,
-            reply_end: 0,
-            continues_reply: false,
             edited: prior.is_some_and(|row| row.edited),
             crossed: prior.is_some_and(|row| row.crossed),
-            margin_only: false,
+            ..Self::default()
         };
         if origin.keep_wrap {
             row.edit_margin(origin.edited, origin.edited + origin.columns.len(), blank);
@@ -296,6 +291,7 @@ impl PreviousRow {
             self.hashes.resize(end, blank);
             self.joined = self.boundary.unwrap_or(from).min(from);
             self.reply_end = end;
+            self.margin_stop = true;
         }
     }
 
@@ -737,7 +733,10 @@ impl<T> ObservedOutput<T> {
 
     fn wrapped_reply(&self, row: u64) -> Option<&PreviousRow> {
         self.previous(row.checked_sub(1)?).filter(|prev| {
-            prev.wrapped && prev.reply_end != 0 && prev.reply_end == prev.hashes.len()
+            prev.wrapped
+                && !prev.margin_stop
+                && prev.reply_end != 0
+                && prev.reply_end == prev.hashes.len()
         })
     }
 
@@ -780,6 +779,7 @@ impl<T> ObservedOutput<T> {
                 old.continues_reply |= extend || continued && !old.hashes.is_empty();
                 if end != 0 {
                     old.reply_end = end;
+                    old.margin_stop = false;
                 }
                 return;
             }
@@ -1095,6 +1095,7 @@ impl<T> ObservedOutput<T> {
             let mut joined = 0usize;
             let mut continuation = 0;
             let mut reply = 0..0;
+            let mut margin_stop = false;
             let mut continued = false;
             let starts_at_reader = previous == mark;
             let mut edited = false;
@@ -1139,6 +1140,7 @@ impl<T> ObservedOutput<T> {
                             continued = part.continues_reply;
                         }
                         reply.end = saved.len() + part.reply_end;
+                        margin_stop = part.margin_stop;
                     }
                     saved.extend(part.hashes);
                     connected = part.wrapped;
@@ -1183,6 +1185,7 @@ impl<T> ObservedOutput<T> {
                     } else {
                         reply.end.min(width)
                     },
+                    margin_stop,
                     continues_reply: continued && reply.start < width && reply.end != 0,
                     edited,
                     crossed,
@@ -1211,7 +1214,7 @@ impl<T> ObservedOutput<T> {
                 column = column.and_then(|at| at.checked_sub(width));
                 joined = joined.saturating_sub(width);
                 continuation = continuation.saturating_sub(width);
-                continued |= reply.start < width && reply.end > width;
+                continued |= !margin_stop && reply.start < width && reply.end > width;
                 reply.start = reply.start.saturating_sub(width);
                 reply.end = reply.end.saturating_sub(width);
             }
@@ -1602,6 +1605,7 @@ impl<T> Grid<T> {
                 return;
             }
             let mut line = OutputRow::unchanged(row);
+            line.keep_wrap = keep_wrap;
             line.shift(cols, shift);
             *old = PreviousRow::remap(
                 &line,
@@ -1944,8 +1948,30 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         let top = self.document_row(Line(0));
         let bottom = top + self.screen_lines() as u64;
         let mut output = self.output.take().unwrap();
-        // Save the continuation in order before duplicates can fill the distant rows.
         let edge = output.saved_rows().end;
+        // A focused read clears the changes but leaves edits below the cursor
+        // unread. Recheck them before reflow can push them out of the window.
+        let mut changed = output.changed().unwrap_or(output.reader..output.reader);
+        if scan {
+            changed.start = changed.start.min(output.reader);
+            changed.end = edge;
+        }
+        let first = self.history_origin.max(output.saved_above().start);
+        let end = edge.min(output.bottom).max(output.reader).min(bottom);
+        // Reflow restores a wrapped prefix from the saved rows. Duplicating
+        // it here can cost the last row of the same line.
+        let continued = edge < bottom
+            && output.untouched(edge)
+            && output.rows.len() == OUTPUT_READ_ROWS
+            && output.rows.iter().all(|old| old.wrapped);
+        for row in changed.start.max(first)..changed.end.min(end) {
+            if row < output.reader && output.distant_full() || row >= output.reader && continued {
+                continue;
+            }
+            let line = Line((row as i64 - top as i64) as i32);
+            self.with_row(line, |cells| output.keep_edit(row, cells, output.reader));
+        }
+        // Save edits before filling the remaining slots with unchanged continuations.
         if self.history_origin < edge {
             for row in edge..bottom {
                 let line = Line((row as i64 - top as i64) as i32);
@@ -1957,25 +1983,6 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                     output.save_distant(row, self.with_row(line, output.capture.unwrap()), edge);
                 }
             }
-        }
-        // A focused read clears the changes but leaves edits below the cursor
-        // unread. Recheck them before reflow can push them out of the window.
-        let mut changed = output.changed().unwrap_or(output.reader..output.reader);
-        if scan {
-            changed.start = changed.start.min(output.reader);
-            changed.end = edge;
-        }
-        let first = self.history_origin.max(output.saved_above().start);
-        let end = edge.min(output.bottom).max(output.reader).min(bottom);
-        // An edit in a saved wrap must not evict the start of its continuation.
-        let continued =
-            output.rows.len() == OUTPUT_READ_ROWS && output.rows.iter().all(|old| old.wrapped);
-        for row in changed.start.max(first)..changed.end.min(end) {
-            if (row < output.reader || continued) && output.distant_full() {
-                continue;
-            }
-            let line = Line((row as i64 - top as i64) as i32);
-            self.with_row(line, |cells| output.keep_edit(row, cells, output.reader));
         }
         let mut i = 0;
         while i < output.distant.len() && !output.distant_full() {
@@ -2245,6 +2252,17 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                 .min(output.bottom);
         }
         output.remap_evicted(top..top + self.lines as u64, remap_range);
+        let current = match &output.pending {
+            Some(OutputChange::Reflow {
+                revision: last,
+                row: previous,
+                starts,
+                ..
+            }) if *last == revision && *previous == mark => {
+                Some(starts.partition_point(|&start| start <= output.reader))
+            }
+            _ => None,
+        };
         // An evicted start can leave the end of this line outside the saved window.
         let mut tail = distance.as_ref().zip(edge.filter(|&r| r >= floor));
         if let Some((i, row)) =
@@ -2271,17 +2289,6 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             let skipped_cells = shape.boundary(0, from - row, width) as usize;
             // A later scroll may carry a row above the reader past it.
             // Include complete logical lines that fit the window in both layouts.
-            let current = match &output.pending {
-                Some(OutputChange::Reflow {
-                    revision: last,
-                    row: previous,
-                    starts,
-                    ..
-                }) if *last == revision && *previous == mark => {
-                    Some(starts.partition_point(|&start| start <= output.reader))
-                }
-                _ => None,
-            };
             let mut first = i;
             while first > 0
                 && !was_clipped
@@ -2379,8 +2386,31 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                     .map(|(line, _)| (saved_line, self.document_row(line)));
             }
             if tail.is_some() || (mark < cursor && reader >= floor && reader <= mapped) {
-                before.drain(..next);
-                self.reflow_tail(before, cursor, floor, tail, (reader, column), &edits);
+                let output = self.output.as_mut().unwrap();
+                let mut end = cursor;
+                let mut past = next;
+                if let Some(current) = current
+                    && let Some(OutputChange::Reflow {
+                        starts,
+                        edits: original,
+                        ..
+                    }) = output.pending.take()
+                {
+                    // The intermediate layout starts at the first wrap, which
+                    // can precede the original reader in scrollback.
+                    while output.reader > starts[current - 1]
+                        && let Some(above) = output.above.pop_back()
+                    {
+                        output.rows.push_front(above);
+                        output.reader -= 1;
+                    }
+                    end = if next < old { u64::MAX } else { output.reader };
+                    before = starts;
+                    past = current;
+                    edits = original;
+                }
+                before.drain(..past);
+                self.reflow_tail(before, end, floor, tail, (reader, column), &edits);
                 return;
             }
             let output = self.output.as_mut().unwrap();
@@ -2510,7 +2540,30 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                 .row_ends(line..)
                 .take(remaining + overlap + 1)
                 .map(|(_, end)| end);
+            // A gap before another edit on this line is not an untouched tail.
+            let partial = group.rows.back().is_some_and(|old| old.wrapped)
+                && boundary(at + group.rows.len() as u64).is_none()
+                && saved
+                    .first_key_value()
+                    .is_none_or(|(&next, _)| line_start(next) != Some(row));
             group.reflow((mark, row), &[at], self.columns, ends, &output.changes, 0);
+            if partial {
+                // A saved prefix makes an uncovered suffix look unread. Only
+                // edits and rows inside the reader's window need the suffix.
+                let covered = group.rows.iter().take_while(|old| old.wrapped).count();
+                group.rows.truncate((covered + 1).max(overlap));
+                for i in covered..group.rows.len() {
+                    let current = self.with_row(line + i, output.capture.unwrap());
+                    let old = &mut group.rows[i];
+                    if i >= overlap && current.matches_prefix(&old.hashes) {
+                        group.rows.pop_back();
+                        break;
+                    }
+                    old.hashes
+                        .extend(current.hashes.into_iter().skip(old.hashes.len()));
+                    old.wrapped = current.wrapped;
+                }
+            }
             // A partial margin prefix would make the rest look unread on widening.
             if group.rows.front().is_some_and(|old| old.margin_only)
                 && output.distant.len() + group.rows.len() > OUTPUT_READ_ROWS
@@ -2518,7 +2571,9 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                 group.rows.clear();
                 continue;
             }
-            let skip = overlap.min(group.rows.len().saturating_sub(remaining));
+            // A duplicate in the reader's window must not displace a later edit.
+            let space = remaining.saturating_sub(saved.len());
+            let skip = overlap.min(group.rows.len().saturating_sub(space));
             if group.rows.len() > remaining + skip {
                 output.evicted.insert(at);
             }
@@ -2562,6 +2617,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             for old in &output.rows {
                 let at = output.reader + skip;
                 if reader < floor
+                    || last >= reader + OUTPUT_READ_ROWS as u64
                     || at >= end
                     || !old.wrapped
                     || old.edited
