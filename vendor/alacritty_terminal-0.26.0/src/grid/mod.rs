@@ -457,7 +457,12 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
 
     #[cold]
     pub(crate) fn record_wrap(&mut self, from: u64) {
+        let next = self.cursor_row();
         let output = self.output.as_mut().unwrap();
+        if output.rewrite.is_some_and(|(at, ..)| at == from) {
+            output.save_reply(from, Some(self.columns));
+            output.rewrite = Some((next, 0, 0));
+        }
         if let Some(range) = output
             .redraws
             .iter_mut()
@@ -466,7 +471,6 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             range.end = range.end.max(from + 2);
         }
         if self.marked_line.open && self.marked_line.end == from {
-            let next = self.cursor_row();
             // Finish marking a row before it falls outside the echo window.
             if next > self.marked_line.start + OUTPUT_READ_ROWS as u64 {
                 let leaving = next - OUTPUT_READ_ROWS as u64 - 1;
@@ -1512,7 +1516,7 @@ impl Grid<Cell> {
                 self.output.as_mut().unwrap().redraw(row..row + 1);
                 redraw = false;
             }
-            if edit {
+            if edit || i == 0 && split_wide {
                 let start = i.saturating_sub(usize::from(spacer));
                 let end = i + 1 + usize::from(split_wide);
                 self.record_edit(point.line, Column(start)..Column(end), 0);
@@ -1523,11 +1527,16 @@ impl Grid<Cell> {
                     output.overwrite(row, i + 1);
                 }
             }
-            if flags.contains(Flags::WIDE_CHAR)
-                && i + 1 < self.columns
-                && !self.raw[point.line][Column(i + 1)].matches_text(' ', &[])
-            {
-                self.output.as_mut().unwrap().overwrite(row, i + 1);
+            if flags.contains(Flags::WIDE_CHAR) && i + 1 < self.columns {
+                let next = &self.raw[point.line][Column(i + 1)];
+                let split_next = next.flags.contains(Flags::WIDE_CHAR) && i + 2 < self.columns;
+                let output = self.output.as_mut().unwrap();
+                if !next.matches_text(' ', &[]) {
+                    output.overwrite(row, i + 1);
+                }
+                if split_next {
+                    output.overwrite(row, i + 2);
+                }
             }
         }
         if !changed {

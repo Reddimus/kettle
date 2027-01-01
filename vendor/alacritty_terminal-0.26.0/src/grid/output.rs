@@ -32,13 +32,19 @@ impl OutputSnapshot<'_> {
         let mut output = grid.output.take().unwrap_or_default();
         output.apply();
         let reader = grid.cursor_row();
-        let column = grid.cursor.point.column.0;
+        let column = grid.cursor.point.column.0 + usize::from(grid.cursor.input_needs_wrap);
         if !focused
             || output
                 .rewrite
                 .is_some_and(|(row, col, _)| row != reader || column != 0 && column != col as usize)
         {
             output.rewrite = None;
+        } else if output.rewrite.is_some()
+            && reader > output.reader
+            && output.continues_reply(reader)
+        {
+            // A refresh replaces the preceding row with the text just read.
+            output.save_reply(reader, None);
         }
         let end = grid.document_row(Line(grid.screen_lines() as i32));
         let edge = reader + OUTPUT_READ_ROWS as u64;
@@ -186,6 +192,8 @@ pub struct PreviousRow {
     pub continuation: u32,
     /// A short reply can leave the end of an old continuation on screen.
     pub reply_end: usize,
+    /// The writer continued this reply after the wrap.
+    pub continues_reply: bool,
     pub wrapped: bool,
     /// A rewrite still waiting to be read, even after a refresh.
     pub edited: bool,
@@ -226,6 +234,7 @@ impl PreviousRow {
                 joined: row.joined.min(origin.keep),
                 continuation: 0,
                 reply_end: 0,
+                continues_reply: false,
                 wrapped: false,
                 edited: row.edited,
                 crossed: row.crossed,
@@ -242,9 +251,11 @@ impl PreviousRow {
         let mut hashes = prior.map_or_else(Vec::new, |old| {
             old.hashes[..old.hashes.len().min(origin.keep)].to_vec()
         });
+        // In a one-column pane, clearing the first cell also clears the wrap.
         let wrapped = prior.is_some_and(|old| old.wrapped)
             && origin.keep == usize::MAX
-            && (origin.edited + origin.columns.len() < hashes.len()
+            && (hashes.len() == 1 && origin.edited == 0
+                || origin.edited + origin.columns.len() < hashes.len()
                 || origin.columns.back() == Some(&(origin.source, hashes.len().saturating_sub(1))));
         for (i, source) in (origin.edited..).zip(&origin.columns) {
             if let Some(hash) = lookup(source) {
@@ -263,6 +274,7 @@ impl PreviousRow {
             joined: prior.map_or(0, |row| row.joined),
             continuation: 0,
             reply_end: 0,
+            continues_reply: false,
             edited: prior.is_some_and(|row| row.edited),
             crossed: prior.is_some_and(|row| row.crossed),
             margin_only: false,
@@ -707,23 +719,45 @@ impl<T> ObservedOutput<T> {
             && !self.distant_row(row)
     }
 
-    fn save_reply(&mut self, row: u64) {
+    fn continues_reply(&self, row: u64) -> bool {
+        row > 0
+            && self.previous(row - 1).is_some_and(|prev| {
+                prev.wrapped && prev.reply_end != 0 && prev.reply_end == prev.hashes.len()
+            })
+    }
+
+    pub(super) fn save_reply(&mut self, row: u64, wrap: Option<usize>) {
         if let Some((at, _, end)) = self.rewrite
             && at == row
             && (!matches!(self.pending, Some(OutputChange::Reflow { .. }))
-                || self.previous(row).is_some_and(|old| old.reply_end != 0))
-            && let Some(old) = self.previous_mut(row)
-            && old.boundary == Some(0)
+                || self.rows.iter().any(|old| old.reply_end != 0))
         {
-            old.reply_end = end as usize;
-        } else {
-            self.rewrite = None;
+            self.apply();
+            let blank = self.blank;
+            let continued = self.continues_reply(row);
+            if let Some(old) = self.previous_mut(row)
+                && (old.boundary == Some(0) || continued || old.continues_reply)
+            {
+                let end = wrap.unwrap_or(end as usize);
+                // An erase can trim the entire row before the next wrap.
+                if wrap.is_some() && continued && old.hashes.is_empty() {
+                    old.hashes.resize(end, blank);
+                    old.wrapped = true;
+                    old.boundary = Some(0);
+                }
+                old.continues_reply |= continued && !old.hashes.is_empty();
+                if end != 0 {
+                    old.reply_end = end;
+                }
+                return;
+            }
         }
+        self.rewrite = None;
     }
 
     #[cold]
     pub(super) fn complete_through(&mut self, row: u64) {
-        self.save_reply(row);
+        self.save_reply(row, None);
         if let Some(repaint) = &mut self.repaint
             && row >= repaint.point.line
         {
@@ -777,10 +811,20 @@ impl<T> ObservedOutput<T> {
 
     pub(super) fn mark(&mut self, grid: &Grid<T>, revision: u64) -> u64
     where
-        T: GridCell,
+        T: GridCell + Default + PartialEq,
     {
-        // Only a rewrite at the reader can be a reply still waiting for its newline.
-        self.save_reply(self.reader);
+        let cursor = grid.cursor_row();
+        if cursor >= self.saved_above().end {
+            self.save_reply(cursor, None);
+            if let Some((_, next, _)) = &mut self.rewrite
+                && grid.cursor.point.column == 0
+                && !grid.cursor.input_needs_wrap
+            {
+                *next = 0;
+            }
+        } else {
+            self.rewrite = None;
+        }
         let origin = grid.history_origin;
         let top = grid.document_row(Line(0));
         // A wide repaint at column zero can turn the preceding row's
@@ -1018,7 +1062,8 @@ impl<T> ObservedOutput<T> {
             let mut column = None;
             let mut joined = 0usize;
             let mut continuation = 0;
-            let mut reply_end = 0;
+            let mut reply = 0..0;
+            let mut continued = false;
             let starts_at_reader = previous == mark;
             let mut edited = false;
             let mut crossed = false;
@@ -1041,7 +1086,7 @@ impl<T> ObservedOutput<T> {
                     }
                     crossed |= part.crossed;
                     margin_only &= part.margin_only;
-                    if !edited {
+                    if !edited && reply.is_empty() {
                         if let Some(at) = part.boundary {
                             column = Some(saved.len() + at);
                             edited = at < part.hashes.len();
@@ -1057,7 +1102,11 @@ impl<T> ObservedOutput<T> {
                         }
                     }
                     if part.reply_end != 0 {
-                        reply_end = saved.len() + part.reply_end;
+                        if reply.is_empty() {
+                            reply.start = saved.len() + part.joined;
+                            continued = part.continues_reply;
+                        }
+                        reply.end = saved.len() + part.reply_end;
                     }
                     saved.extend(part.hashes);
                     connected = part.wrapped;
@@ -1081,7 +1130,8 @@ impl<T> ObservedOutput<T> {
                 mem::take(&mut skipped_cells).min(joined)
             };
             joined -= skip;
-            reply_end = reply_end.saturating_sub(skip);
+            reply.start = reply.start.saturating_sub(skip);
+            reply.end = reply.end.saturating_sub(skip);
             column = column.and_then(|at| at.checked_sub(skip));
             let mut hashes = saved.drain(..).skip(skip);
             let mut original = original.into_iter().skip(skip);
@@ -1096,7 +1146,12 @@ impl<T> ObservedOutput<T> {
                     boundary: column.filter(|at| *at < width),
                     joined: joined.min(width),
                     continuation: continuation.min(width) as u32,
-                    reply_end: reply_end.min(width),
+                    reply_end: if reply.start >= width {
+                        0
+                    } else {
+                        reply.end.min(width)
+                    },
+                    continues_reply: continued && reply.start < width && reply.end != 0,
                     edited,
                     crossed,
                     margin_only,
@@ -1124,7 +1179,8 @@ impl<T> ObservedOutput<T> {
                 column = column.and_then(|at| at.checked_sub(width));
                 joined = joined.saturating_sub(width);
                 continuation = continuation.saturating_sub(width);
-                reply_end = reply_end.saturating_sub(width);
+                reply.start = reply.start.saturating_sub(width);
+                reply.end = reply.end.saturating_sub(width);
             }
         }
     }
@@ -2014,6 +2070,12 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         }
         let top = self.document_row(Line(0));
         let output = self.output.as_mut().unwrap();
+        if let Some((_, next, end)) = output.rewrite {
+            let column =
+                self.cursor.point.column.0 as u32 + u32::from(self.cursor.input_needs_wrap);
+            output.rewrite = (clamped == 0 && mapped >= self.history_origin && !after.is_empty())
+                .then_some((mapped, column, column + (end - next)));
+        }
         // Whole rows of a cold prefix have no per-cell completion flags.
         let prefix = completed.and_then(|end| {
             let &start = after.iter().rfind(|&&row| row <= end)?;
@@ -2400,21 +2462,6 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                 output.rows.drain(..skip as usize);
                 output.reader += skip;
                 let mut lost = distance - offset;
-                // An overwrite leaves a blank hash. Skip only full rows before
-                // the first possible edit if it would fall outside the window.
-                if let Some(old) = output.rows.front()
-                    && old.edited
-                    && !old.wrapped
-                    && old.boundary.is_none()
-                    && old.hashes.len() == distance
-                    && let Some(at) = old.hashes[lost..]
-                        .iter()
-                        .position(|&hash| hash == output.blank)
-                    && at / self.columns >= OUTPUT_READ_ROWS
-                {
-                    edge += (at / self.columns) as u64;
-                    lost += self.wrapped_cells(line_of(floor)..line_of(edge));
-                }
                 for old in &mut output.rows {
                     let count = lost.min(old.hashes.len());
                     old.hashes.drain(..count);
@@ -2453,6 +2500,61 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         saved.joined += width;
         prefix.append(&mut saved.hashes);
         saved.hashes = prefix;
+        // Check only possible edits past the saved rows. An original space
+        // has the same hash as an overwrite, and an erase can trim the hashes.
+        let limit = edge + OUTPUT_READ_ROWS as u64;
+        if let Some((_, last)) = tail
+            && last >= limit
+            && !saved.wrapped
+        {
+            let mut row = limit;
+            let mut at = self.wrapped_cells(line..line_of(row));
+            let mut continued = None;
+            while row <= last {
+                let hashes = saved.hashes.get(at..).unwrap_or_default();
+                if hashes.is_empty() {
+                    for missing in row..=last {
+                        output.evicted.insert(missing);
+                    }
+                    break;
+                }
+                let clean = hashes
+                    .iter()
+                    .take_while(|&&hash| hash != output.blank)
+                    .count();
+                if clean >= self.columns {
+                    let next = row + (clean / self.columns) as u64;
+                    if next > last {
+                        break;
+                    }
+                    at += self.wrapped_cells(line_of(row)..line_of(next));
+                    row = next;
+                    continue;
+                }
+                let end = self.row_end(line_of(row));
+                let width = self.columns - usize::from(end.leading_spacer);
+                let hashes = &hashes[..width.min(hashes.len())];
+                let current = self.with_row(line_of(row), output.capture.unwrap());
+                let joined = hashes
+                    .iter()
+                    .zip(&current.hashes)
+                    .take_while(|(a, b)| a == b)
+                    .count();
+                if joined < current.hashes.len() {
+                    let old = PreviousRow {
+                        hashes: hashes.to_vec(),
+                        wrapped: end.wraps,
+                        joined,
+                        continues_reply: joined == 0 && continued == Some(row),
+                        ..PreviousRow::default()
+                    };
+                    output.save_distant(row, old, limit);
+                    continued = (current.hashes.last() != hashes.last()).then_some(row + 1);
+                }
+                at += width;
+                row += 1;
+            }
+        }
         output.rows.push_front(saved);
         starts.insert(0, output.reader);
         let ends = self

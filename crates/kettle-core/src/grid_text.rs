@@ -529,11 +529,12 @@ fn read_output(
     let mut collect = |line: Line, cells: &Row<Cell>| {
         let row = (origin + history).saturating_add_signed(i64::from(line.0));
         let archived = archived(row);
-        if continuation != Some(row) {
+        let old = previous(row);
+        if continuation != Some(row) || !join_wraps && !old.is_some_and(|old| old.continues_reply) {
             finish(&mut text);
         }
         let mut end = cells.len();
-        let from = if let Some(old) = previous(row) {
+        let from = if let Some(old) = old {
             let reply = old.reply_end;
             if reply > 0
                 && reply < old.hashes.len()
@@ -562,7 +563,7 @@ fn read_output(
             text.push(ch);
             text.extend(marks);
         }
-        continuation = (join_wraps && from == 0 && wraps(cells)).then_some(row + 1);
+        continuation = ((!join_wraps || from == 0) && wraps(cells)).then_some(row + 1);
         ControlFlow::<()>::Continue(())
     };
     let _ = ranges(first, now.row).try_for_each(|rows| grid.visit_rows(rows, &mut collect));
@@ -2682,9 +2683,13 @@ mod tests {
 
     #[test]
     fn erasing_a_wide_glyph_keeps_its_suffix_silent_at_one_column() {
-        for (write, widths) in [(" ", &[][..]), ("\r \r", &[1, 8])] {
+        for (initial, write, widths) in [
+            ("界OK", " ", &[][..]),
+            ("界OK", "\r \r", &[1, 8]),
+            ("A界OK", "世\r  ", &[]),
+        ] {
             let (mut term, mut parser, mut history) = output_reader(8, 4);
-            parser.advance(&mut term, "界OK\x1b[H".as_bytes());
+            parser.advance(&mut term, format!("{initial}\x1b[H").as_bytes());
             let (seen, _) = history.read(term.output_snapshot(), None, None);
             parser.advance(&mut term, write.as_bytes());
             for &width in widths {
@@ -2736,6 +2741,13 @@ mod tests {
         for (width, initial, write, after, finish, expected) in [
             (4, "1234界OK\x1b[H", "\r\nA\r\n", 4, "", "A"),
             (8, "界OK\x1b[H", "A\r\n", 1, "", "A"),
+            (80, "界OK", "\rA\r\n", 80, "", "A"),
+            (8, "A界OK\x1b[H", " \r世\r\n", 8, "", "世"),
+            (8, "12345678A界OK\x1b[2;1H", "世\r\n", 8, "", "世"),
+            (80, "Lies\r", " \rNie", 1, "s\r\n", "Nies"),
+            (80, "Lies\r", " \rNi", 2, "e\r\n", "Nie"),
+            (4, "LiesMore\x1b[H", " \rNiesMo\r\n", 4, "", "NiesMo"),
+            (4, "LiesMore\x1b[H", " \rNiesMo\r\n", 8, "", "NiesMo"),
             (80, "Lies\r", " \rTies\rT\r\n", 80, "", "Ties"),
             (80, "Lies", "\r \rNi\r\n", 81, "", "Ni"),
             (80, "Lies", "\r \rNi\r\n", 1, "", "Ni"),
@@ -2756,6 +2768,38 @@ mod tests {
                 NewOutput::Lines(vec![expected.into()]),
                 "{write:?} {after} {finish:?}"
             );
+        }
+    }
+
+    #[test]
+    fn a_wrapped_reply_keeps_matching_letters_on_the_next_row() {
+        let mail = "x".repeat(80) + "\r\nmail";
+        for (width, height, initial, write, after, rest, last, expected) in [
+            (80, 5, mail.as_str(), "\r \rfa", 79, "il", 79, "fail"),
+            (1, 5, "Lies\x1b[H", " \rN", 1, "ies", 1, "Nies"),
+            (80, 4, "Lies\r", " \rNi", 2, "e", 80, "Nie"),
+        ] {
+            for refresh in [false, true] {
+                let (mut term, mut parser, mut history) = output_reader(width, height);
+                parser.advance(&mut term, initial.as_bytes());
+                let (mut seen, _) = history.read(term.output_snapshot(), None, None);
+                parser.advance(&mut term, write.as_bytes());
+                if refresh {
+                    let (now, out) = history.read(term.output_snapshot(), Some(seen), None);
+                    assert_eq!(out, NewOutput::Lines(vec![]));
+                    seen = now;
+                }
+                term.resize(TermSize::new(after, height));
+                parser.advance(&mut term, rest.as_bytes());
+                term.resize(TermSize::new(last, height));
+                parser.advance(&mut term, b"\r\n");
+                let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+                assert_eq!(
+                    out,
+                    NewOutput::Lines(vec![expected.into()]),
+                    "{write:?} {refresh}"
+                );
+            }
         }
     }
 
@@ -4486,16 +4530,33 @@ mod tests {
 
     #[test]
     fn an_evicted_prefix_stays_aligned_beyond_the_saved_rows() {
-        for (limit, column) in [(201, 97), (202, 97), (500, 1097)] {
-            let text = "a".repeat(96) + &"b".repeat(2 * (limit + 1));
-            let (mut term, mut parser, mut history) = output_reader(text.len(), 2);
+        let line = |space: &str, count| "a".repeat(96) + space + &"b".repeat(count);
+        for (limit, width, text, edit, after, expected) in [
+            (201, 500, line("", 404), "97G", 2, &["aa"][..]),
+            (202, 502, line("", 406), "97G", 2, &["aa"]),
+            (500, 1098, line("", 1002), "1097G", 2, &["aa"]),
+            (500, 1098, line(" ", 1001), "1097G", 2, &["aa"]),
+            (201, 500, line(" ", 403), "499G", 2, &["aa"]),
+            (500, 1098, line("", 1002), "1097G\x1b[2X", 2, &["aa"]),
+            (800, 1702, "界".repeat(850) + "bb", "1701G", 3, &["aa"]),
+            (
+                500,
+                1098,
+                line("", 1002),
+                "97Gzz\x1b[1097G",
+                2,
+                &["zz", "aa"],
+            ),
+        ] {
+            let (mut term, mut parser, mut history) = output_reader(width, 2);
             term.grid_mut().update_history(limit);
             parser.advance(&mut term, (text + "\x1b[H").as_bytes());
             let (seen, _) = history.read(term.output_snapshot(), None, None);
-            parser.advance(&mut term, format!("\x1b[{column}Gaa\r\n").as_bytes());
-            term.resize(TermSize::new(2, 2));
+            parser.advance(&mut term, format!("\x1b[{edit}aa\r\n").as_bytes());
+            term.resize(TermSize::new(after, 2));
             let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
-            assert_eq!(out, NewOutput::Lines(vec!["aa".into()]), "{limit}");
+            let lines = expected.iter().map(|&s| s.to_owned()).collect();
+            assert_eq!(out, NewOutput::Lines(lines), "{limit} {edit:?}");
         }
     }
 
