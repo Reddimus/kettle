@@ -83,11 +83,12 @@ fn comparable_cell(cell: &Cell) -> (char, &[char]) {
 
 fn cell_hash(cell: &Cell) -> u64 {
     use std::hash::{DefaultHasher, Hash, Hasher};
-    let mut hash = DefaultHasher::new();
-    if !is_spacer(cell.flags) {
-        comparable_cell(cell).hash(&mut hash);
+    if is_spacer(cell.flags) {
+        return PreviousRow::WIDE_SPACER;
     }
-    hash.finish().max(1)
+    let mut hash = DefaultHasher::new();
+    comparable_cell(cell).hash(&mut hash);
+    hash.finish().max(PreviousRow::WIDE_SPACER + 1)
 }
 
 fn wraps(cells: &Row<Cell>) -> bool {
@@ -275,10 +276,7 @@ impl OutputHistory {
             repaint = start..start + width;
             if seen.is_none() {
                 let blank = cell_hash(&Cell::default());
-                let spacer = cell_hash(&Cell {
-                    flags: Flags::WIDE_CHAR_SPACER,
-                    ..Cell::default()
-                });
+                let spacer = PreviousRow::WIDE_SPACER;
                 let second = next.map_or(if wide(first) { spacer } else { blank }, cell_hash);
                 saved.observe_repaint(&[cell_hash(first), second, spacer][..width], grid.columns());
             }
@@ -533,7 +531,17 @@ fn read_output(
         if continuation != Some(row) {
             finish(&mut text);
         }
+        let mut end = cells.len();
         let from = if let Some(old) = previous(row) {
+            let reply = old.reply_end;
+            if reply > 0
+                && reply < old.hashes.len()
+                && prefixes(cells)
+                    .skip(reply)
+                    .eq(old.hashes[reply..].iter().copied())
+            {
+                end = reply;
+            }
             unread_from(old, cells, archived)
         } else if untouched(row) {
             // A longer jump can leave a short unread tail beyond the saved
@@ -545,7 +553,7 @@ fn read_output(
             0
         };
         let from = from.max(echo(row));
-        for cell in cells.into_iter().skip(from) {
+        for cell in cells.into_iter().take(end).skip(from) {
             if is_spacer(cell.flags) || discarded(cell, archived) {
                 continue;
             }
@@ -2579,6 +2587,22 @@ mod tests {
     }
 
     #[test]
+    fn cutting_a_wrap_above_the_reader_forgets_the_discarded_suffix() {
+        for letter in ["z", "a"] {
+            let (mut term, mut parser, mut history) = output_reader(10, 600);
+            parser.advance(&mut term, format!("{}\x1b[51H", "a".repeat(600)).as_bytes());
+            let (seen, _) = history.read(term.output_snapshot(), None, None);
+            parser.advance(&mut term, b"\x1b[H");
+            for (columns, rows) in [(2, 600), (2, 210), (500, 210)] {
+                term.resize(TermSize::new(columns, rows));
+            }
+            parser.advance(&mut term, format!("\x1b[1;421H{letter}\r\n").as_bytes());
+            let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+            assert_eq!(out, NewOutput::Lines(vec![letter.into()]));
+        }
+    }
+
+    #[test]
     fn cutting_a_joined_replacement_forgets_its_discarded_suffix() {
         for letter in ["z", "a"] {
             let (mut term, mut parser, mut history) = output_reader(4, 503);
@@ -2637,8 +2661,46 @@ mod tests {
     }
 
     #[test]
+    fn resizing_after_a_wide_spacer_disappears_keeps_the_suffix_silent() {
+        for (width, text, narrow, repaint, wide) in [
+            (8, "界OK", 1, "", 8),
+            (8, "1234567界OK", 8, "\r界OK", 16),
+            (16, "1234567界OK", 8, "\r界OK", 16),
+        ] {
+            let (mut term, mut parser, mut history) = output_reader(width, 4);
+            parser.advance(&mut term, text.as_bytes());
+            let (seen, _) = history.read(term.output_snapshot(), None, None);
+            term.resize(TermSize::new(narrow, 4));
+            parser.advance(&mut term, repaint.as_bytes());
+            term.resize(TermSize::new(wide, 4));
+            parser.advance(&mut term, b"\r\n");
+            let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+            assert_eq!(out, NewOutput::Lines(vec![]), "{width} {text}");
+        }
+    }
+
+    #[test]
+    fn a_short_reply_on_a_continuation_stops_at_the_last_typed_character() {
+        let (mut term, mut parser, mut history) = output_reader(4, 4);
+        parser.advance(&mut term, b"1234Lies\x1b[H");
+        let (seen, _) = history.read(term.output_snapshot(), None, None);
+        parser.advance(&mut term, b"\r\nNi\r");
+        let (seen, out) = history.read(term.output_snapshot(), Some(seen), None);
+        assert_eq!(out, NewOutput::Lines(vec![]));
+        parser.advance(&mut term, b"\n");
+        let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+        assert_eq!(out, NewOutput::Lines(vec!["Ni".into()]));
+    }
+
+    #[test]
     fn narrowing_a_wide_replacement_to_one_column_keeps_the_reply() {
-        for (count, widths) in [(150, &[1][..]), (196, &[2, 1])] {
+        for (count, widths, reply, expected) in [
+            (150, &[1][..], "\x1b[156HNEW\r\n", "NEW"),
+            (196, &[2, 1], "\x1b[202HNEW\r\n", "NEW"),
+            (150, &[1, 2], "\r\nN\r\n", "N"),
+            (201, &[3, 1, 2], "\r\nN\r\n", "N"),
+            (150, &[1, 300], "\x1b[2HNEW\r\n", "NEW"),
+        ] {
             let (mut term, mut parser, mut history) = output_reader(count * 2, 600);
             parser.advance(&mut term, b"old\r\nhello\r");
             let (seen, _) = history.read(term.output_snapshot(), None, None);
@@ -2650,9 +2712,9 @@ mod tests {
             for &width in widths {
                 term.resize(TermSize::new(width, 600));
             }
-            parser.advance(&mut term, format!("\x1b[{}HNEW\r\n", count + 6).as_bytes());
+            parser.advance(&mut term, reply.as_bytes());
             let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
-            assert_eq!(out, NewOutput::Lines(vec!["NEW".into()]));
+            assert_eq!(out, NewOutput::Lines(vec![expected.into()]), "{widths:?}");
         }
     }
 
@@ -4306,6 +4368,25 @@ mod tests {
         parser.advance(&mut term, b"\x1b[Hok\r\n");
         let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
         assert_eq!(out, NewOutput::Lines(vec!["ok".into()]));
+    }
+
+    #[test]
+    fn narrowing_an_evicted_line_reads_only_the_edit_in_its_tail() {
+        for (width, columns, initial, expected) in [
+            (12, 1, "界界界界bbbb".into(), vec!["a".into()]),
+            (402, 2, "a".repeat(398) + "bbbb", vec!["aa".into()]),
+            (406, 2, "a".repeat(402) + "bbbb", vec!["aa".into()]),
+            (410, 2, "a".repeat(406) + "bbbb" + &"y".repeat(410), vec![]),
+        ] {
+            let (mut term, mut parser, mut history) = output_reader(width, 2);
+            term.grid_mut().update_history(2);
+            parser.advance(&mut term, (initial + "\x1b[H").as_bytes());
+            let (seen, _) = history.read(term.output_snapshot(), None, None);
+            parser.advance(&mut term, format!("\x1b[{}Gaa\r\n", width - 3).as_bytes());
+            term.resize(TermSize::new(columns, 2));
+            let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+            assert_eq!(out, NewOutput::Lines(expected), "{width}");
+        }
     }
 
     #[test]

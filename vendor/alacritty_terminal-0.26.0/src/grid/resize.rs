@@ -116,7 +116,8 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                     }
                 }
             }
-            ((self.cursor_row(), mark), self.output_distance(mark), old)
+            let distance = self.output_distance(mark, columns);
+            ((self.cursor_row(), mark), distance, old)
         });
         let mut clamped = 0;
         let mut column = 0;
