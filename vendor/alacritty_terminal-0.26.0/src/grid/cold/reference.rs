@@ -1,9 +1,6 @@
-//! The grid's reflow loop for a run of history rows, ported verbatim from
-//! `grid/resize.rs` (`grow_columns` and `shrink_columns`, without the
-//! cursor, the view and the screen). Irregular lines are rewrapped with it,
-//! a run that reaches the open newest line hands the hot pass its carry
-//! ([`reflow_ref_open`]), and the tests check [`super::rewrap`] and it
-//! against the grid itself.
+//! The grid's reflow loop for history rows, without the cursor or viewport.
+//! The cold store uses `reflow` for irregular lines. Tests and fuzzers use
+//! [`reflow_ref`] and [`reflow_ref_open`] to check [`super::rewrap`].
 
 use std::cmp::min;
 use std::mem;

@@ -34,6 +34,29 @@ fn submitting_without_a_reader_skips_row_flags_and_command_tracking() {
 }
 
 #[test]
+fn alternating_spaces_and_letters_do_not_copy_the_saved_row() {
+    for width in [512, 4096] {
+        let mut term = Term::new(Default::default(), &TermSize::new(width, 4), VoidListener);
+        let mut parser: Processor = Processor::new();
+        parser.advance(&mut term, ("a".repeat(width) + "\r").as_bytes());
+        let capture = |cells: &Row<Cell>| PreviousRow {
+            hashes: cells.into_iter().map(|c| u64::from(c.c)).collect(),
+            ..PreviousRow::default()
+        };
+        term.output_snapshot()
+            .read(false, u64::from(' '), capture, |grid, output| {
+                output.rows.push_back(capture(&grid[Line(0)]));
+            });
+        let batch = b" b".repeat(width / 2);
+        let (_, bytes) = cold::alloc_count::allocated_bytes(|| parser.advance(&mut term, &batch));
+        assert!(
+            bytes < width * size_of::<u64>(),
+            "{width} columns, {bytes} bytes"
+        );
+    }
+}
+
+#[test]
 fn a_long_redraw_bounds_the_work_to_find_hard_breaks() {
     let mut term = Term::new(Default::default(), &TermSize::new(80, 4), VoidListener);
     let mut parser: Processor = Processor::new();

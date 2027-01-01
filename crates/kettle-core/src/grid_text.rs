@@ -607,7 +607,7 @@ fn read_output(
         && let Some(next) = saved.and_then(|rows| rows.previous_mut(now.row))
         && next.continues_reply
     {
-        next.boundary.get_or_insert(0);
+        next.boundary = Some(next.joined);
     }
     finish(&mut text, prefix_only);
     (now, NewOutput::Lines(lines))
@@ -2876,6 +2876,10 @@ mod tests {
             (3, "12界\x1b[H", " \rab界世\r\n", 2, "", "ab界世"),
             (4, "1234Lies!\x1b[H", "\r\nNiesabc\r\n", 4, "", "Nies\nabc"),
             (4, "123界78\x1b[H", " \rabcde\r\n", 4, "", "abcde"),
+            (4, "old\r\nma\x1b[H", "1234mail\r\n", 4, "", "1234mail"),
+            (4, "old\r\nmail\x1b[H", "1234ma\x1b[K\r\n", 4, "", "1234ma"),
+            (4, "aqqq\r\nmail\x1b[H", "a bxma\x1b[K\r\n", 4, "", "a bxma"),
+            (4, "1234\r\nmail\x1b[H", "1234ma\x1b[K\r\n", 4, "", ""),
             (4, "\r\nmail\x1b[H", "1234ma\x1b[K\r\n", 4, "", "1234ma"),
             (4, "\r\nmail\x1b[H", "1234ma  \r\n", 4, "", "1234ma"),
             (4, "\r\nmail\x1b[H", "1234m il\r\n", 4, "", "1234m il"),
@@ -2925,6 +2929,40 @@ mod tests {
             parser.advance(&mut term, finish.as_bytes());
             let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
             assert_eq!(out, NewOutput::Lines(expected));
+        }
+    }
+
+    #[test]
+    fn a_refresh_keeps_the_start_of_an_edited_continuation() {
+        let mail = "\r\nmail\x1b[H";
+        let wide = "a界xhi\x1b[H";
+        for (initial, first, before, last, after) in [
+            (mail, "1234m", "1234", "a\x1b[K\r\n", "ma"),
+            (mail, "1234m", "1234", "a  \r\n", "ma"),
+            (mail, "1234m", "1234", " il\r\n", "m il"),
+            (mail, "1234m", "1234", "a o\r\n", "ma o"),
+            (mail, "1234ma\x1b[K", "1234", "\r\n", "ma"),
+            (mail, "1234ma  ", "1234", "\r\n", "ma"),
+            (mail, "1234m il", "1234", "\r\n", "m il"),
+            (mail, "1234ma o", "1234", "\r\n", "ma o"),
+            (mail, "1234ma", "1234", "\x1b[P\x1b[2GZ\r\n", "mZ"),
+            (mail, "1234  ", "1234", "  \r\n", ""),
+            (wide, "a  xh\x1b[K", "", "Z\r\n", "hZ"),
+            (wide, "a  xh\x1b[K", "", "\r\n", ""),
+        ] {
+            let (mut term, mut parser, mut history) = output_reader(4, 4);
+            parser.advance(&mut term, initial.as_bytes());
+            let (mut seen, _) = history.read(term.output_snapshot(), None, None);
+            for (write, expected) in [(first, before), (last, after)] {
+                parser.advance(&mut term, write.as_bytes());
+                let (next, out) = history.read(term.output_snapshot(), Some(seen), None);
+                seen = next;
+                assert_eq!(
+                    out,
+                    NewOutput::Lines(expected.lines().map(str::to_owned).collect()),
+                    "{first:?} {last:?}"
+                );
+            }
         }
     }
 

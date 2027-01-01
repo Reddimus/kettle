@@ -224,59 +224,49 @@ impl PreviousRow {
 
     fn remap(origin: &OutputRow, first: u64, saved: &mut VecDeque<Self>, blank: u64) -> Self {
         let index = |row: u64| usize::try_from(row.checked_sub(first)?).ok();
-        if origin.edited == usize::MAX {
-            let Some(row) = index(origin.source).and_then(|i| saved.get_mut(i)) else {
-                return Self::default();
-            };
-            if origin.keep == usize::MAX {
-                return std::mem::take(row);
-            }
-            // Another row can still need the erased suffix after a margin scroll.
-            return Self {
-                hashes: row.hashes[..origin.keep.min(row.hashes.len())].to_vec(),
-                boundary: row.erase_boundary(origin.keep),
-                joined: row.joined.min(origin.keep),
-                edited: row.edited,
-                crossed: row.crossed,
-                ..Self::default()
-            };
+        let prior = index(origin.source).and_then(|i| saved.get_mut(i));
+        let erase_only = origin.edited == usize::MAX;
+        if erase_only && origin.keep == usize::MAX {
+            return prior.map(mem::take).unwrap_or_default();
         }
-        if origin.keep == 0 && origin.columns.is_empty() {
-            return Self::default();
+        // Another row can still need the erased suffix after a margin scroll.
+        let mut row = Self::default();
+        if let Some(old) = prior.filter(|_| erase_only || origin.keep != 0) {
+            row.hashes = old.hashes[..origin.keep.min(old.hashes.len())].to_vec();
+            row.joined = old.joined.min(origin.keep);
+            row.edited = old.edited;
+            row.crossed = old.crossed;
+            if origin.keep != 0 && !origin.keep_wrap {
+                row.continues_reply = old.continues_reply;
+                row.reply_end = old.reply_end.min(origin.keep);
+            }
+            row.boundary = if erase_only {
+                old.erase_boundary(origin.keep)
+            } else {
+                old.boundary
+            };
+            let len = row.hashes.len();
+            row.wrapped = old.wrapped
+                && origin.keep == usize::MAX
+                && (origin.keep_wrap
+                    || len == 1 && origin.edited == 0
+                    || origin.edited + origin.columns.len() < len
+                    || origin.columns.back() == Some(&(origin.source, len.saturating_sub(1))));
+        }
+        if erase_only {
+            return row;
         }
         let lookup = |&(row, col): &(u64, usize)| saved.get(index(row)?)?.hashes.get(col).copied();
-        let prior = index(origin.source)
-            .and_then(|i| saved.get(i))
-            .filter(|_| origin.keep != 0);
-        let mut hashes = prior.map_or_else(Vec::new, |old| {
-            old.hashes[..old.hashes.len().min(origin.keep)].to_vec()
-        });
-        // In a one-column pane, clearing the first cell also clears the wrap.
-        let wrapped = prior.is_some_and(|old| old.wrapped)
-            && origin.keep == usize::MAX
-            && (origin.keep_wrap
-                || hashes.len() == 1 && origin.edited == 0
-                || origin.edited + origin.columns.len() < hashes.len()
-                || origin.columns.back() == Some(&(origin.source, hashes.len().saturating_sub(1))));
         for (i, source) in (origin.edited..).zip(&origin.columns) {
             if let Some(hash) = lookup(source) {
-                if i >= hashes.len() {
-                    hashes.resize(i + 1, blank);
+                if i >= row.hashes.len() {
+                    row.hashes.resize(i + 1, blank);
                 }
-                hashes[i] = hash;
-            } else if let Some(hash) = hashes.get_mut(i) {
+                row.hashes[i] = hash;
+            } else if let Some(hash) = row.hashes.get_mut(i) {
                 *hash = blank;
             }
         }
-        let mut row = Self {
-            hashes,
-            wrapped,
-            boundary: prior.and_then(|row| row.boundary),
-            joined: prior.map_or(0, |row| row.joined),
-            edited: prior.is_some_and(|row| row.edited),
-            crossed: prior.is_some_and(|row| row.crossed),
-            ..Self::default()
-        };
         if origin.keep_wrap {
             row.edit_margin(origin.edited, origin.edited + origin.columns.len(), blank);
         }
@@ -296,6 +286,9 @@ impl PreviousRow {
     }
 
     fn erase_boundary(&self, keep: usize) -> Option<usize> {
+        if self.continues_reply && keep != 0 && self.boundary.is_none() {
+            return None;
+        }
         self.boundary
             .or((keep < self.hashes.len() || self.wrapped).then_some(keep))
             .map(|at| at.min(keep))
@@ -347,13 +340,17 @@ impl PreviousRow {
             .min(from)
             .min(self.hashes.len());
         // Only a full line erase leaves a boundary without a prefix.
-        self.boundary = (!self.hashes.is_empty()).then_some(at);
+        if !self.continues_reply || self.boundary.is_some() {
+            self.boundary = (!self.hashes.is_empty()).then_some(at);
+        }
         self.joined = self.joined.min(at);
     }
 }
 
 #[derive(Clone, Debug)]
 enum OutputChange {
+    // A letter after a space flushes the edit. Keep the first run inline.
+    Blanks(u64, Range<usize>, Vec<Range<usize>>),
     Rows(u64, VecDeque<OutputRow>),
     Reflow {
         revision: u64,
@@ -510,6 +507,10 @@ impl<T> ObservedOutput<T> {
     /// Return the saved row after applying any pending layout changes.
     pub fn previous_mut(&mut self, row: u64) -> Option<&mut PreviousRow> {
         self.apply();
+        self.saved_mut(row)
+    }
+
+    fn saved_mut(&mut self, row: u64) -> Option<&mut PreviousRow> {
         if let Some(i) = self.distant_index(row) {
             Some(&mut self.distant[i].1)
         } else if row < self.reader {
@@ -764,18 +765,22 @@ impl<T> ObservedOutput<T> {
             if row >= self.reader
                 && let Some(old) = self.previous_mut(row)
                 && (old.boundary == Some(0) && !old.hashes.is_empty()
-                    || wrap.is_some() && old.hashes.is_empty() && old.boundary.is_none()
+                    || wrap.is_some()
+                        && (old.edited || old.hashes.is_empty() && old.boundary.is_none())
                     || continued
                     || old.continues_reply)
             {
                 let end = wrap.unwrap_or(end as usize);
                 // A rewrite can reach the margin even when the old text did not.
                 if wrap.is_some() {
-                    if old.hashes.is_empty() {
-                        old.boundary = Some(0);
+                    if !old.continues_reply {
+                        old.boundary = Some(old.joined);
                     }
                     old.hashes.resize(end, blank);
                     old.wrapped = true;
+                }
+                if continued {
+                    old.boundary = None;
                 }
                 old.continues_reply |= extend || continued && !old.hashes.is_empty();
                 if end != 0 {
@@ -991,6 +996,23 @@ impl<T> ObservedOutput<T> {
     // so an erase always addresses the layout it was issued in.
     pub(super) fn apply(&mut self) {
         match self.pending.take() {
+            Some(OutputChange::Blanks(row, first, rest)) => {
+                let blank = self.blank;
+                if let Some(old) = self.saved_mut(row) {
+                    let len = old.hashes.len();
+                    let mut span = first.clone();
+                    for cols in std::iter::once(first).chain(rest) {
+                        span.start = span.start.min(cols.start);
+                        span.end = span.end.max(cols.end);
+                        old.hashes[cols.start.min(len)..cols.end.min(len)].fill(blank);
+                    }
+                    old.wrapped &= len == 1 && span.start == 0 || span.end < len;
+                    old.continuation = 0;
+                    old.margin_stop = false;
+                    old.margin_only = false;
+                    old.edited_from(span.start, blank);
+                }
+            }
             Some(OutputChange::Rows(start, rows)) => {
                 let first = self.reader.saturating_sub(self.above.len() as u64);
                 self.remap_rows(first, start, &rows);
@@ -1280,6 +1302,13 @@ impl<T> Grid<T> {
         let change = output
             .pending
             .get_or_insert_with(|| OutputChange::Rows(start, VecDeque::new()));
+        if let OutputChange::Blanks(row, first, rest) = change {
+            let mut line = OutputRow::unchanged(*row);
+            for cols in std::iter::once(first.clone()).chain(rest.drain(..)) {
+                line.shift(cols, 0);
+            }
+            *change = OutputChange::Rows(*row, VecDeque::from([line]));
+        }
         let OutputChange::Rows(first, rows) = change else {
             unreachable!()
         };
@@ -1589,10 +1618,10 @@ impl<T> Grid<T> {
         shift: i32,
         keep_wrap: bool,
     ) {
-        let update_wrap = keep_wrap || cols.end == self.columns;
-        if let Some(output) = &mut self.output
-            && let Some(i) = output.distant_index(row)
-        {
+        let Some(output) = &mut self.output else {
+            return;
+        };
+        if let Some(i) = output.distant_index(row) {
             let old = &mut output.distant[i].1;
             old.margin_only = false;
             if shift == 0 {
@@ -1614,7 +1643,31 @@ impl<T> Grid<T> {
                 &mut VecDeque::from([mem::take(old)]),
                 output.blank,
             );
-        } else if let [line] = self.output_rows_mut(row..row + 1, 0) {
+            return;
+        }
+        if shift == 0 && !keep_wrap && output.saved_rows().contains(&row) {
+            match &mut output.pending {
+                None => {
+                    output.touch(row..row + 1);
+                    output.pending = Some(OutputChange::Blanks(row, cols, Vec::new()));
+                    return;
+                }
+                Some(OutputChange::Blanks(at, first, rest))
+                    if *at == row && rest.len() < self.columns =>
+                {
+                    let last = rest.last_mut().unwrap_or(first);
+                    if last.end == cols.start {
+                        last.end = cols.end;
+                    } else {
+                        rest.push(cols);
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
+        let update_wrap = keep_wrap || cols.end == self.columns;
+        if let [line] = self.output_rows_mut(row..row + 1, 0) {
             if update_wrap {
                 line.keep_wrap = keep_wrap;
             }

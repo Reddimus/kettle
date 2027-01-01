@@ -10,6 +10,8 @@ condensed to user-visible changes; for the full original notes, run
 ### Changed
 
 - Long runs of colored terminal output need fewer temporary allocations.
+- With a screen reader active, rewriting a line with alternating spaces and
+  letters no longer copies the entire line for each space.
 - Kitty image uploads allocate less memory for continuation chunks.
 
 ### Fixed
@@ -20,10 +22,11 @@ condensed to user-visible changes; for the full original notes, run
   overwrite announces it once. Scrolling and resizing keep unread edits
   separate from unchanged status lines, clipped text and command echoes.
   Wrapped words stay together in one-column panes. Short replies keep
-  their first letters across wraps and resizes, even when a program erases
-  part of a line or writes over a wide character. Blanking a wide character
-  or separate rectangles leaves unchanged text silent. Narrowing a pane
-  no longer repeats the end of a long line when its start leaves scrollback.
+  their first letters across wraps, refreshes and resizes, even when a
+  program overwrites text, replaces a wide character or clears part of a
+  line with spaces or an erase command. Blanking a wide character or
+  separate rectangles leaves unchanged text silent. Narrowing a pane no
+  longer repeats the end of a long line when its start leaves scrollback.
   Blank padding no longer inflates burst counts, which include
   edits near the bottom of tall panes. Replacing a wide character after focus
   returns no longer hides the next character. Narrowing a pane with scrollback
