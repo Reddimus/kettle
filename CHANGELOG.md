@@ -21,10 +21,11 @@ condensed to user-visible changes; for the full original notes, run
   separate from unchanged status lines, clipped text and command echoes.
   Wrapped words stay together in one-column panes. Short replies keep
   their first letters across wraps, refreshes and resizes, even when a
-  program overwrites text, replaces a wide character or clears part of a
-  line with spaces or an erase command. Blanking a wide character or
-  separate rectangles leaves unchanged text silent. Narrowing a pane no
-  longer repeats the end of a long line when its start leaves scrollback.
+  program moves the cursor, overwrites text, replaces a wide character or
+  clears part of a line with spaces or an erase command. Blanking a wide
+  character or separate rectangles leaves unchanged text silent.
+  Narrowing a pane no longer repeats the end of a long line when its start
+  leaves scrollback.
   Burst counts skip blank padding in the rows checked and include
   edits near the bottom of tall panes. Replacing a wide character after focus
   returns no longer hides the next character. Narrowing a pane with scrollback

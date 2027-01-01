@@ -1873,7 +1873,7 @@ fn bench_cold_pass_1m_and_10m() {
         for _ in 0..3 {
             let mut s = store.clone();
             let t0 = Instant::now();
-            let _ = s.reflow(77, u64::MAX);
+            let _ = s.reflow_anchors(77, [u64::MAX; 4]);
             times_1m.push(t0.elapsed().as_secs_f64() * 1000.0);
             rows_1m = s.rows();
             ord_1m = s.stats().reflow_ordinary;
@@ -1883,7 +1883,7 @@ fn bench_cold_pass_1m_and_10m() {
 
         // Measure 10M cold pass (distinct physical block copies).
         let t0 = Instant::now();
-        let _ = store_10m.reflow(77, u64::MAX);
+        let _ = store_10m.reflow_anchors(77, [u64::MAX; 4]);
         let ms_10m = t0.elapsed().as_secs_f64() * 1000.0;
         let ord_10m = store_10m.stats().reflow_ordinary;
 

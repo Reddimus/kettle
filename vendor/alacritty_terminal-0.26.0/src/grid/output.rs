@@ -33,18 +33,19 @@ impl OutputSnapshot<'_> {
         output.apply();
         let reader = grid.cursor_row();
         let column = grid.cursor.point.column.0 + usize::from(grid.cursor.input_needs_wrap);
-        if !focused
-            || output
-                .rewrite
-                .is_some_and(|write| write.row != reader || column > write.next as usize)
-        {
-            output.rewrite = None;
-        } else if output.rewrite.is_some()
+        let moved = output
+            .rewrite
+            .is_some_and(|write| write.row != reader || column > write.next as usize);
+        if focused
+            && !output.save_wrapped_reply(reader)
             && reader > output.reader
             && output.wrapped_reply(reader).is_some()
         {
             // A refresh replaces the preceding row with the text just read.
             output.save_reply(reader, None);
+        }
+        if !focused || moved {
+            output.rewrite = None;
         }
         let end = grid.document_row(Line(grid.screen_lines() as i32));
         let edge = reader + OUTPUT_READ_ROWS as u64;
@@ -512,18 +513,17 @@ pub(super) fn merge_range(ranges: &mut Vec<Range<u64>>, rows: Range<u64>) {
 }
 
 impl Grid<Cell> {
-    // The caller writes this run through row_mut_unobserved next. Further
+    // The caller changes these cells next, advancing the revision once. Further
     // mutations (including wide-cell repairs) invalidate the bound as usual.
-    pub(super) fn printing(&mut self, line: Line, end: Column) {
+    pub(super) fn printing(&mut self, line: Line, Range { start, end }: Range<Column>) {
         let output = self.output.as_mut().unwrap();
         if let Some(bound) = &mut output.erased
             && bound.revision == self.revision.0
             && bound.line == line
         {
-            let start = self.cursor.point.column;
             if start > bound.end {
                 bound.gap = bound.end..start;
-            } else {
+            } else if end > bound.gap.start {
                 bound.gap.end = bound.gap.end.min(start).max(bound.gap.start);
             }
             bound.revision = bound.revision.wrapping_add(1);
@@ -534,6 +534,7 @@ impl Grid<Cell> {
     pub(crate) fn erased_length(
         &mut self,
         line: Line,
+        erased: Range<Column>,
         before: u64,
         changed: bool,
     ) -> Option<Column> {
@@ -543,6 +544,9 @@ impl Grid<Cell> {
             _ => (Column(self.columns), Column(0)..Column(0)),
         };
         if changed {
+            if erased.end >= end {
+                end = end.min(erased.start);
+            }
             end = self.raw[line].output_length_before(end, gap.clone());
             if end <= gap.end {
                 gap = Column(0)..Column(0);
@@ -606,7 +610,7 @@ impl<T> ObservedOutput<T> {
         let blank = self.blank;
         let rewrite = self
             .rewrite
-            .is_some_and(|write| write.row == row && write.from_start);
+            .is_some_and(|write| write.row == row && write.start <= 0);
         if let Some(old) = self.previous_mut(row)
             && let Some(hash) = old.hashes.get_mut(column)
         {
@@ -909,13 +913,22 @@ impl<T> ObservedOutput<T> {
         self.rewrite = None;
     }
 
-    #[cold]
-    pub(super) fn complete_through(&mut self, row: u64) {
-        // Moving back down can cross the row above an unfinished wrapped reply.
+    // Keep an unfinished wrapped reply when the cursor is on another row.
+    pub(super) fn save_wrapped_reply(&mut self, row: u64) -> bool {
         let pending = self
             .rewrite
             .filter(|write| write.row != row && self.wrapped_reply(write.row).is_some());
-        self.save_reply(pending.map_or(row, |write| write.row), None);
+        if let Some(write) = pending {
+            self.save_reply(write.row, None);
+        }
+        pending.is_some()
+    }
+
+    #[cold]
+    pub(super) fn complete_through(&mut self, row: u64) {
+        if !self.save_wrapped_reply(row) {
+            self.save_reply(row, None);
+        }
         if let Some(repaint) = &mut self.repaint
             && row >= repaint.point.line
         {
@@ -972,14 +985,19 @@ impl<T> ObservedOutput<T> {
         T: GridCell + Default + PartialEq,
     {
         let cursor = grid.cursor_row();
+        self.save_wrapped_reply(cursor);
         if cursor >= self.saved_above().end {
             self.save_reply(cursor, None);
-            if let Some(write) = &mut self.rewrite
-                && grid.cursor.point.column == 0
-                && !grid.cursor.input_needs_wrap
-            {
-                write.next = 0;
-            }
+            // Reflow measures the rest of the reply from the cursor.
+            let column =
+                grid.cursor.point.column.0 as u32 + u32::from(grid.cursor.input_needs_wrap);
+            self.rewrite = self
+                .rewrite
+                .filter(|write| column <= write.next)
+                .map(|write| Rewrite {
+                    next: column,
+                    ..write
+                });
         } else {
             self.rewrite = None;
         }
@@ -2409,7 +2427,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                     row: mapped,
                     next: column,
                     end: column + (write.end - write.next),
-                    from_start: write.from_start,
+                    start: write.start + column as i32 - write.next as i32,
                 });
         }
         // Whole rows of a cold prefix have no per-cell completion flags.

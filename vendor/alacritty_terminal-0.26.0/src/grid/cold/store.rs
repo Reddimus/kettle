@@ -1101,16 +1101,6 @@ impl Stats {
     }
 }
 
-/// What a column change did to the cold rows: the display-offset change from
-/// rows below the anchor, and the open newest line's carry into the hot pass.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Reflowed {
-    /// The change to the display offset from rows below the anchor.
-    pub offset: i64,
-    /// Cells (fewer than one row at the new width) to start the hot pass.
-    pub carry: Vec<Cell>,
-}
-
 /// The cold rows of a grid of [`Cell`]s. See the module documentation.
 pub struct ColdStore {
     caps: Caps,
@@ -4970,23 +4960,16 @@ impl ColdStore {
     // ------------------------------------------------------------ reflow
 
     /// Lazily recount every cold line for a column change from `self.width` to
-    /// `to` (both at least 2). Rows with an id at or past `below` are below
-    /// the anchor: [`Reflowed::offset`] is the change their rewrap makes to the
-    /// display offset, and [`Reflowed::carry`] holds the open newest line's
-    /// carry cells (fewer than `to`) to start the hot pass. Ids start again
-    /// from [`ColdStore::base`].
+    /// `to` (both at least 2). Each anchor in `below` (the viewport, the reader
+    /// and both ends of a command) gets the change the rewrap makes to the
+    /// number of rows with an id at or past it. Also returns the open newest
+    /// line's carry cells (fewer than `to`) to start the hot pass, and the
+    /// reader's new column. Ids start again from [`ColdStore::base`].
     ///
     /// Ordinary regular cold lines read layout frames only: no cells are
     /// decoded and no rows are built for them. Only the open line's carry
     /// (decoding only the blocks it overlaps) and irregular runs (plus the
     /// line after each run) decode cells.
-    pub fn reflow(&mut self, to: usize, below: u64) -> Reflowed {
-        let ([offset, ..], carry, _) =
-            self.reflow_anchors(to, [below, u64::MAX, u64::MAX, u64::MAX]);
-        Reflowed { offset, carry }
-    }
-
-    // Recount the viewport, reader and command boundaries in one pass over the layout records.
     pub(crate) fn reflow_anchors(
         &mut self,
         to: usize,

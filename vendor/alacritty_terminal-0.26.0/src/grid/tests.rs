@@ -75,15 +75,21 @@ fn sparse_erases_skip_the_gap_before_the_last_write() {
     use crate::term::cell::SCANNED_CELLS;
 
     let width = 1024;
-    let mut term = Term::new(Default::default(), &TermSize::new(width, 4), VoidListener);
-    let mut parser: Processor = Processor::new();
-    parser.advance(&mut term, b"\x1b[1023G");
-    term.output_snapshot()
-        .read(false, 1, |_| PreviousRow::default(), |_, _| {});
-    SCANNED_CELLS.set(0);
-    parser.advance(&mut term, &b"b\x08\x1b[X".repeat(width));
-    let scanned = SCANNED_CELLS.get();
-    assert!(scanned <= 2 * width, "{scanned} cells");
+    for (initial, edit) in [
+        ("\x1b[1023G", "b\x08\x1b[X"),
+        ("\x1b[1023G", "b\u{301}\x08\x1b[X"),
+        ("a\x1b[1023G", "b\ra\x1b[1023G\x1b[X"),
+    ] {
+        let mut term = Term::new(Default::default(), &TermSize::new(width, 4), VoidListener);
+        let mut parser: Processor = Processor::new();
+        parser.advance(&mut term, initial.as_bytes());
+        term.output_snapshot()
+            .read(false, 1, |_| PreviousRow::default(), |_, _| {});
+        SCANNED_CELLS.set(0);
+        parser.advance(&mut term, edit.repeat(width).as_bytes());
+        let scanned = SCANNED_CELLS.get();
+        assert!(scanned <= 2 * width, "{edit:?}: {scanned} cells");
+    }
 }
 
 #[test]

@@ -125,9 +125,9 @@ a local vendor pass covers only the current platform.
 The parser gate tests and lints `vte` with `ansi` and `alacritty_terminal`.
 Code that walks history reads rows through `grid/rows.rs`. Both
 `alacritty_terminal` (`term/reader_tests.rs`) and `kettle-core`
-(`reader_tests.rs`) compare each reader on random terminals with its version
-from before that change, kept in `term/search/legacy.rs` and in each
-`kettle-core` module's `legacy_readers.rs`.
+(`reader_tests.rs`) compare each reader except screen reader output on random
+terminals with its version from before that change, kept in
+`term/search/legacy.rs` and in each `kettle-core` module's `legacy_readers.rs`.
 `readers_do_not_index_rows` (with `kettle-ui`'s
 `ctl_and_hint_labels_do_not_index_rows`) fails if production code indexes a
 row again. Their ignored `reader_timings` tests time both versions:

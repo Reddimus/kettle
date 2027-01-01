@@ -22,11 +22,10 @@ pub(crate) fn is_spacer(flags: Flags) -> bool {
 }
 
 /// A place in a pane's output: a document row (monotonic, see
-/// `Grid::history_origin`) and a column on it.
+/// `Grid::history_origin`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct OutputCursor {
     row: u64,
-    column: usize,
 }
 
 impl OutputCursor {
@@ -46,11 +45,6 @@ pub enum NewOutput {
 
 /// Rows past which new output is counted rather than read.
 const OUTPUT_READ_ROWS: u64 = alacritty_terminal::grid::OUTPUT_READ_ROWS as u64;
-
-/// The document row the cursor is on.
-pub fn cursor_row(grid: &Grid<Cell>) -> u64 {
-    grid.cursor_row()
-}
 
 /// The last grid revision and viewport observed by this reader.
 #[derive(Clone, Debug, Default)]
@@ -186,10 +180,10 @@ impl OutputHistory {
         seen: Option<OutputCursor>,
         input: Option<u64>,
     ) -> (OutputCursor, NewOutput) {
-        let row = cursor_row(grid);
+        let row = grid.cursor_row();
         let line = grid.cursor.point.line;
         let key = (grid.revision(), row, seen.is_some());
-        let now = OutputCursor { row, column: 0 };
+        let now = OutputCursor { row };
         if self.last == Some(key) && saved.changed().is_none() {
             return (now, NewOutput::Lines(Vec::new()));
         }
@@ -198,7 +192,7 @@ impl OutputHistory {
             .saturating_sub(line.0 as usize)
             .min(OUTPUT_READ_ROWS as usize);
         let (back, output) = if seen.is_some() {
-            let (_, output) = read_output(grid, seen, input, Some(saved));
+            let output = read_output(grid, input, saved);
             let left = row.saturating_sub(saved.reader) as usize;
             saved.rows.drain(..left.min(saved.rows.len()));
             // A redraw can replace a completed row before the cursor returns
@@ -404,39 +398,18 @@ impl OutputHistory {
     }
 }
 
-/// Read the rest of the row at `seen` and each row the cursor has left since.
+/// Read the rest of the reader's row and each row the cursor has left since.
 /// Skip the current row and any input through the row where a command was submitted.
-pub fn new_output(
-    grid: &Grid<Cell>,
-    seen: Option<OutputCursor>,
-    input: Option<u64>,
-) -> (OutputCursor, NewOutput) {
-    read_output(grid, seen, input, None)
-}
-
-fn read_output(
-    grid: &Grid<Cell>,
-    seen: Option<OutputCursor>,
-    input: Option<u64>,
-    saved: Option<&mut ObservedOutput>,
-) -> (OutputCursor, NewOutput) {
-    let prior = saved.as_deref();
+fn read_output(grid: &Grid<Cell>, input: Option<u64>, saved: &mut ObservedOutput) -> NewOutput {
+    let prior = &*saved;
     let origin = grid.history_origin();
     let history = grid.history_size() as u64;
-    let now = OutputCursor {
-        row: cursor_row(grid),
-        column: grid.cursor.point.column.0,
-    };
-    let Some(seen) = seen else {
-        return (now, NewOutput::Lines(Vec::new()));
-    };
-    let mut first = match prior {
-        Some(saved) => input.map_or(saved.reader, |end| grid.first_output_row(end)),
-        None => seen.row.max(input.map_or(0, |row| row.saturating_add(1))),
-    }
-    .max(origin);
-    if first >= now.row {
-        return (now, NewOutput::Lines(Vec::new()));
+    let now = grid.cursor_row();
+    let mut first = input
+        .map_or(prior.reader, |end| grid.first_output_row(end))
+        .max(origin);
+    if first >= now {
+        return NewOutput::Lines(Vec::new());
     }
     let line_of = |row: u64| Line(((row - origin) as i64 - history as i64) as i32);
     // The first marked cell can stay cold across several resizes.
@@ -460,28 +433,23 @@ fn read_output(
     }
     let echo_row = first;
     let echo = |row| if row == echo_row { echo_end } else { 0 };
-    let previous = |row| prior?.previous(row);
-    let untouched =
-        |row| prior.is_some_and(|p| row >= p.reader + OUTPUT_READ_ROWS && p.untouched(row));
-    let archived =
-        |row| prior.is_some_and(|saved| saved.archived.iter().any(|lines| lines.contains(&row)));
+    let untouched = |row| row >= prior.reader + OUTPUT_READ_ROWS && prior.untouched(row);
+    let archived = |row| prior.archived.iter().any(|lines| lines.contains(&row));
     // A resize can leave the first reply inside the command and carry its
     // old suffix onto another row. Count just the rows with new output.
     let mut gap = 0..0;
     let mut edits = Vec::new();
     let mut stop = first;
-    let mut count = now.row - first;
-    if count > OUTPUT_READ_ROWS
-        && let Some(saved) = prior
-    {
+    let mut count = now - first;
+    if count > OUTPUT_READ_ROWS {
         let end = input.unwrap_or(first).max(first);
         // Shrinking a tall pane can move gaps between edits into history.
-        let limit = saved.tracked_rows().max(2 * OUTPUT_READ_ROWS);
-        stop = now.row.min(end.saturating_add(limit));
+        let limit = prior.tracked_rows().max(2 * OUTPUT_READ_ROWS);
+        stop = now.min(end.saturating_add(limit));
         // Narrowing can spread the old screen over thousands of rows.
-        if stop < now.row {
-            gap = saved.reflow_gap(end..now.row);
-            for &(row, _) in &saved.distant {
+        if stop < now {
+            gap = prior.reflow_gap(end..now);
+            for &(row, _) in &prior.distant {
                 if gap.contains(&row) {
                     edits.push(row);
                 }
@@ -489,7 +457,7 @@ fn read_output(
             edits.sort_unstable();
             count -= gap.end - gap.start - edits.len() as u64;
             if gap.start <= stop {
-                stop = now.row.min(stop + (gap.end - gap.start));
+                stop = now.min(stop + (gap.end - gap.start));
             }
         }
     }
@@ -505,7 +473,7 @@ fn read_output(
         let mut scan = ranges(first, stop);
         let mut compare = |line: Line, cells: &Row<Cell>| {
             let row = (origin + history).saturating_add_signed(i64::from(line.0));
-            let old = previous(row);
+            let old = prior.previous(row);
             if old.is_none() && untouched(row) || already_read(old, cells, archived(row), echo(row))
             {
                 count -= 1;
@@ -521,7 +489,7 @@ fn read_output(
         let _ = scan.try_for_each(|rows| grid.visit_rows(rows, &mut compare));
     }
     if count > OUTPUT_READ_ROWS {
-        return (now, NewOutput::Many(count));
+        return NewOutput::Many(count);
     }
     let (mut text, mut lines) = (String::new(), Vec::new());
     let mut prefix_only = false;
@@ -533,12 +501,12 @@ fn read_output(
         text.clear();
     };
     // A one-column pane would otherwise announce each letter separately.
-    let join_wraps = prior.is_some() && grid.columns() == 1;
+    let join_wraps = grid.columns() == 1;
     let mut continuation = None;
     let mut collect = |line: Line, cells: &Row<Cell>| {
         let row = (origin + history).saturating_add_signed(i64::from(line.0));
         let archived = archived(row);
-        let old = previous(row);
+        let old = prior.previous(row);
         let follows_wrap = continuation == Some(row);
         let continues_reply = follows_wrap && old.is_some_and(|old| old.continues_reply);
         if !(continues_reply || join_wraps && follows_wrap) {
@@ -582,8 +550,6 @@ fn read_output(
             // A longer jump can leave a short unread tail beyond the saved
             // rows. Only edits in that part of the old viewport are new.
             return ControlFlow::Continue(());
-        } else if prior.is_none() && row == seen.row {
-            seen.column
         } else {
             prefix_only = false;
             0
@@ -600,17 +566,17 @@ fn read_output(
         continuation = ((!join_wraps || from == 0) && wraps(cells)).then_some(row + 1);
         ControlFlow::<()>::Continue(())
     };
-    let _ = ranges(first, now.row).try_for_each(|rows| grid.visit_rows(rows, &mut collect));
+    let _ = ranges(first, now).try_for_each(|rows| grid.visit_rows(rows, &mut collect));
     // The next refresh starts on the continuation, without the matching prefix.
     if prefix_only
-        && continuation == Some(now.row)
-        && let Some(next) = saved.and_then(|rows| rows.previous_mut(now.row))
+        && continuation == Some(now)
+        && let Some(next) = saved.previous_mut(now)
         && next.continues_reply
     {
         next.boundary = Some(next.joined);
     }
     finish(&mut text, prefix_only);
-    (now, NewOutput::Lines(lines))
+    NewOutput::Lines(lines)
 }
 
 /// Rebuild row `line`'s text into `text` (cleared first), pushing to
@@ -1018,30 +984,30 @@ mod tests {
     /// count rather than the text of a flood.
     #[test]
     fn new_output_is_what_the_cursor_left_since_last_time() {
-        let mut term = Term::new(Config::default(), &TermSize::new(30, 5), VoidListener);
-        let mut parser: Processor = Processor::new();
+        let (mut term, mut parser, mut history) = output_reader(30, 5);
         let mut feed =
             |term: &mut Term<VoidListener>, bytes: &str| parser.advance(term, bytes.as_bytes());
 
         feed(&mut term, "$ ");
-        let (seen, output) = new_output(term.grid(), None, None);
+        let (_, output) = history.read(term.output_snapshot(), None, None);
         assert_eq!(output, NewOutput::Lines(vec![]));
         feed(&mut term, "echo hi");
-        let (seen, output) = new_output(term.grid(), Some(seen), None);
+        let (seen, output) = history.read(term.output_snapshot(), None, None);
         assert_eq!(output, NewOutput::Lines(vec![]), "typing on the prompt row");
         feed(&mut term, "\r\nhi\r\nthere\r\n$ ");
-        let (seen, output) = new_output(term.grid(), Some(seen), None);
+        let (seen, output) = history.read(term.output_snapshot(), Some(seen), None);
         assert_eq!(
             output,
             NewOutput::Lines(vec!["hi".into(), "there".into()]),
             "the output, not the command typed before Enter"
         );
-        let (seen, output) = new_output(term.grid(), Some(seen), None);
+        let (seen, output) = history.read(term.output_snapshot(), Some(seen), None);
         assert_eq!(output, NewOutput::Lines(vec![]), "heard once");
 
         // Scrolling past the screen keeps counting rows.
+        let input = term.mark_cursor_line();
         feed(&mut term, "\r\n1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n$ ");
-        let (seen, output) = new_output(term.grid(), Some(seen), None);
+        let (seen, output) = history.read(term.output_snapshot(), Some(seen), Some(input));
         assert_eq!(
             output,
             NewOutput::Lines((1..=6).map(|n| n.to_string()).collect())
@@ -1049,30 +1015,22 @@ mod tests {
 
         // Clearing moves the cursor up: nothing new.
         feed(&mut term, "\x1b[H\x1b[2J$ ");
-        let (seen, output) = new_output(term.grid(), Some(seen), None);
+        let (_, output) = history.read(term.output_snapshot(), Some(seen), None);
         assert_eq!(output, NewOutput::Lines(vec![]));
 
         // A command entered on a row that its last update caught half-typed:
-
         // the rest of that row is input, not output.
-
         feed(&mut term, "echo par");
-
-        let (seen, _) = new_output(term.grid(), Some(seen), None);
-
+        let (seen, _) = history.read(term.output_snapshot(), None, None);
         feed(&mut term, "tial");
-
-        let input = cursor_row(term.grid());
-
+        let input = term.mark_cursor_line();
         feed(&mut term, "\r\npartial\r\n$ ");
-
-        let (seen, output) = new_output(term.grid(), Some(seen), Some(input));
-
+        let (seen, output) = history.read(term.output_snapshot(), Some(seen), Some(input));
         assert_eq!(output, NewOutput::Lines(vec!["partial".into()]));
 
         let flood: String = (0..300).map(|n| format!("{n}\r\n")).collect();
         feed(&mut term, &flood);
-        let (_, output) = new_output(term.grid(), Some(seen), None);
+        let (_, output) = history.read(term.output_snapshot(), Some(seen), None);
         assert_eq!(output, NewOutput::Many(300));
     }
 
@@ -2859,6 +2817,10 @@ mod tests {
     #[test]
     fn short_replies_keep_their_end_through_repaints_and_reflow() {
         let mail = "12xx\r\nmail\x1b[H";
+        let partial = "12\r\nmail\x1b[H";
+        let above = "1234mail\x1b[A\x1b[2GX\x1b[B\r\n";
+        let tab = "123456789012ma \x08\til\r\n";
+        let tab_above = "        abcdmail\x1b[A\r\t\x1b[B\r\n";
         let wider = "12345678mail\r\n";
         let insert = "\x1b[L\x1b[2;3Hcdmail\r\n";
         let delete = "\x1b[B\x1b[M\x1b[1;3Hcdmail\r\n";
@@ -2925,6 +2887,16 @@ mod tests {
                 "",
                 "34mail",
             ),
+            (4, partial, above, 4, "", "1X34mail"),
+            (4, partial, "1234mail\x1b[A", 8, "\r\n", "34mail"),
+            (12, "\r\nmail\x1b[H", tab_above, 12, "", "abcdmail"),
+            (4, "\r\nmail\x1b[H", "1234mail\x08", 8, "\r\n", "1234mail"),
+            (4, "12\r\nm界\x1b[H", "1234m", 8, "X\r\n", "34mX"),
+            (4, "ab界x\x1b[H", "\x1b[4Gab\r\n", 4, "", "ab"),
+            (4, "ab界x\x1b[H", "\x1b[3G ", 8, "\r\n", ""),
+            (4, "abc界x\x1b[H", "\x1b[3G ", 8, "\r\n", ""),
+            (4, "abc界x\x1b[H", "\x1b[3G \x1b[3GZ", 8, "\r\n", "Z"),
+            (12, "\r\nma\x1b[H", tab, 12, "", "123456789012ma\t     il"),
             (4, mail, "12\x1b[K34mail\r\n", 4, "", "34mail"),
             (4, mail, "12  \x1b[3G34mail\r\n", 4, "", "34mail"),
             (4, mail, "\x1b[2K1234mail\r\n", 4, "", "1234mail"),
@@ -3022,11 +2994,15 @@ mod tests {
     #[test]
     fn a_refresh_keeps_the_start_of_an_edited_continuation() {
         let mail = "\r\nmail\x1b[H";
+        let partial = "12\r\nmail\x1b[H";
         let wide = "a界xhi\x1b[H";
         for (initial, first, before, last, after) in [
             ("12\r\nmail\x1b[H", "1234m", "34", "a\x1b[K\r\n", "ma"),
             ("\r\nma\x1b[H", "1234mai\x08", "1234", "ke\r\n", "make"),
             ("\r\nma\x1b[H", "1234ma\x08 ", "1234", "\x08\r\n", "m"),
+            (partial, "1234mail\x1b[A", "", "\x1b[B\r\n", "34mail"),
+            (mail, "1234m\x1b[3G", "1234", "\r\n", "m"),
+            ("abcdcdefx\x1b[H", "1234ma", "1234", " \r\n", "ma"),
             (
                 "12\r\nmail\x1b[H",
                 "1234mail\x1b[A\r\n",
@@ -3077,6 +3053,32 @@ mod tests {
                     "{first:?} {last:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn resizing_after_a_refresh_keeps_only_the_typed_continuation() {
+        let mail = "\r\nmail\x1b[H";
+        let wide = "ab界cd界x\x1b[H";
+        for (initial, write, read, then, widths, finish, expected) in [
+            (mail, "1234mai\x08", "1234", "", &[8][..], "\r\n", "mai"),
+            (mail, "1234m", "1234", "\x1b[2C", &[8], "\r\n", "m"),
+            ("\r\n1a\x1b[H", "abcd1", "abcd", "", &[8], "X\r\n", "1X"),
+            (wide, "1234ma", "1234", "", &[12, 4], " \r\n", "ma"),
+        ] {
+            let (mut term, mut parser, mut history) = output_reader(4, 4);
+            parser.advance(&mut term, initial.as_bytes());
+            let (seen, _) = history.read(term.output_snapshot(), None, None);
+            parser.advance(&mut term, write.as_bytes());
+            let (seen, out) = history.read(term.output_snapshot(), Some(seen), None);
+            assert_eq!(out, NewOutput::Lines(vec![read.into()]));
+            parser.advance(&mut term, then.as_bytes());
+            for &width in widths {
+                term.resize(TermSize::new(width, 4));
+            }
+            parser.advance(&mut term, finish.as_bytes());
+            let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+            assert_eq!(out, NewOutput::Lines(vec![expected.into()]), "{write:?}");
         }
     }
 

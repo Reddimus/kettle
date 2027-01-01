@@ -216,7 +216,8 @@ struct Rewrite {
     next: u32,
     // Repainting a prefix can leave the cursor before the end.
     end: u32,
-    from_start: bool,
+    // At or before column zero while the rewrite covers the start of the row.
+    start: i32,
 }
 
 #[derive(Clone, Debug)]
@@ -471,8 +472,9 @@ impl Grid<Cell> {
         let row = self.cursor_row();
         let point = self.cursor.point;
         let output = self.output.as_mut().unwrap();
+        output.save_wrapped_reply(row);
         let previous = output.rewrite.filter(|write| write.row == row);
-        if (start == 0 || previous.is_some_and(|write| write.next as usize == start.0))
+        if (start == 0 || previous.is_some_and(|write| start.0 <= write.next as usize))
             && self.raw[point.line][start..point.column]
                 .iter()
                 .all(Cell::is_output_blank)
@@ -482,7 +484,9 @@ impl Grid<Cell> {
                 row,
                 next,
                 end: previous.map_or(next, |write| write.end.max(next)),
-                from_start: start == 0 || previous.is_some_and(|write| write.from_start),
+                start: previous
+                    .filter(|_| start != 0)
+                    .map_or(0, |write| write.start),
             });
         }
     }
@@ -504,7 +508,7 @@ impl Grid<Cell> {
                 row: next,
                 next: 0,
                 end: 0,
-                from_start: true,
+                start: 0,
             });
         }
         if let Some(range) = output
@@ -1282,6 +1286,7 @@ impl Grid<Cell> {
     #[cold]
     fn edit_observed_marks(&mut self, point: Point, edit: impl FnOnce(&mut Cell)) {
         let here = Point::new(self.document_row(point.line), point.column);
+        self.printing(point.line, point.column..point.column + 1);
         let output = self.output.as_mut().unwrap();
         let Some(repaint) = output.repaint.as_mut().filter(|r| r.point == here) else {
             let cell = &mut self[point];
@@ -1393,7 +1398,7 @@ impl Grid<Cell> {
         flags: Flags,
     ) -> Flags {
         let point = self.cursor.point;
-        self.printing(point.line, point.column + text.len());
+        self.printing(point.line, point.column..point.column + text.len());
         if flags.contains(Flags::WIDE_CHAR_SPACER) {
             return flags;
         }
@@ -1419,10 +1424,11 @@ impl Grid<Cell> {
         let past = point.column.0 + text.len();
         // The matching start of a rewrite can arrive in a separate batch.
         let next = (past + usize::from(flags.contains(Flags::WIDE_CHAR))) as u32;
+        output.save_wrapped_reply(row);
         let previous = output.rewrite.filter(|write| write.row == row);
         let continued =
             previous.filter(|write| point.column != 0 && point.column.0 <= write.next as usize);
-        let from_start = point.column == 0 || continued.is_some_and(|write| write.from_start);
+        let start = continued.map_or(point.column.0 as i32, |write| write.start);
         let rewrite = point.column == 0
             || continued.is_some()
             || next as usize == self.columns && output.may_continue(row);
@@ -1430,7 +1436,7 @@ impl Grid<Cell> {
             row,
             next,
             end: continued.map_or(next, |write| write.end.max(next)),
-            from_start,
+            start,
         });
         let mut redraw = row < self.after_break && !output.redrawing(row);
         // At column zero, even an append can change how a continuation joins.
@@ -1573,11 +1579,16 @@ impl Grid<Cell> {
                 && i + 2 < self.columns;
             let overwrite_next =
                 split_wide || split_next || next.is_some_and(|cell| !cell.matches_text(' ', &[]));
-            let split_reply = from_start && (split_wide || split_next);
+            let split_reply = start <= 0 && (split_wide || split_next);
             if edit && !split_reply {
                 let start = i.saturating_sub(usize::from(spacer));
                 let end = i + 1 + usize::from(overwrite_next) + usize::from(split_next);
-                self.record_row_edit(row, start..end, 0, false);
+                // Replacing the last glyph leaves the wrap unless it writes the last column.
+                let wrap = self.row_end(point.line);
+                let keep_wrap = wrap.wraps
+                    && end + usize::from(wrap.leading_spacer) >= self.columns
+                    && i + 1 + usize::from(flags.contains(Flags::WIDE_CHAR)) < self.columns;
+                self.record_row_edit(row, start..end, 0, keep_wrap);
             } else {
                 let output = self.output.as_mut().unwrap();
                 if overwrite {
