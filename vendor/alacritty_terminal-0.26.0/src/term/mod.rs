@@ -2427,7 +2427,7 @@ impl<T> Term<T> {
         }
         if changed && start == 0 && end == self.columns() {
             self.grid.record_erase(line..line + 1, 0);
-        } else if let Some(length) = self.grid.erased_length(line, revision, changed) {
+        } else if track && let Some(length) = self.grid.erased_length(line, revision, changed) {
             self.record_changed_cells(line, start..end, 0, length);
         }
     }

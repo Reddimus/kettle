@@ -6,7 +6,7 @@ use std::ops::{ControlFlow, Range};
 
 use super::cold::codec::{K_NARROW, K_WIDE};
 use super::cold::shape::Shape;
-use super::{Dimensions, Grid, GridCell, OUTPUT_READ_ROWS, Row, RowEnd};
+use super::{Dimensions, Grid, GridCell, OUTPUT_READ_ROWS, Rewrite, Row, RowEnd};
 use crate::index::{Column, Line};
 use crate::term::cell::{Cell, Flags};
 
@@ -36,7 +36,7 @@ impl OutputSnapshot<'_> {
         if !focused
             || output
                 .rewrite
-                .is_some_and(|(row, col, _)| row != reader || column != 0 && column != col as usize)
+                .is_some_and(|write| write.row != reader || column > write.next as usize)
         {
             output.rewrite = None;
         } else if output.rewrite.is_some()
@@ -463,6 +463,15 @@ impl Evicted {
     }
 }
 
+#[derive(Clone, Debug)]
+struct ErasedLine {
+    revision: u64,
+    line: Line,
+    end: Column,
+    // A write beyond the old end leaves this interval blank.
+    gap: Range<Column>,
+}
+
 /// Saved row prefixes in the grid's current layout.
 #[derive(Clone, Debug, Default)]
 pub struct ObservedOutput<T = Cell> {
@@ -481,9 +490,8 @@ pub struct ObservedOutput<T = Cell> {
     replacement_glyphs: u32,
     pub(super) repaint: Option<Box<super::Repaint>>,
     pub(super) displaced_blank: bool,
-    // Row, next column and reply end. Repainting a prefix can leave the cursor before the end.
-    pub(super) rewrite: Option<(u64, u32, u32)>,
-    erased: Option<(u64, Line, Column)>,
+    pub(super) rewrite: Option<Rewrite>,
+    erased: Option<ErasedLine>,
     // Rows past a discarded command must stay unread across refreshes.
     bottom_capped: bool,
     reflowed: bool,
@@ -508,11 +516,18 @@ impl Grid<Cell> {
     // mutations (including wide-cell repairs) invalidate the bound as usual.
     pub(super) fn printing(&mut self, line: Line, end: Column) {
         let output = self.output.as_mut().unwrap();
-        if let Some((revision, at, bound)) = output.erased
-            && revision == self.revision.0
-            && at == line
+        if let Some(bound) = &mut output.erased
+            && bound.revision == self.revision.0
+            && bound.line == line
         {
-            output.erased = Some((revision.wrapping_add(1), line, bound.max(end)));
+            let start = self.cursor.point.column;
+            if start > bound.end {
+                bound.gap = bound.end..start;
+            } else {
+                bound.gap.end = bound.gap.end.min(start).max(bound.gap.start);
+            }
+            bound.revision = bound.revision.wrapping_add(1);
+            bound.end = bound.end.max(end);
         }
     }
 
@@ -522,15 +537,23 @@ impl Grid<Cell> {
         before: u64,
         changed: bool,
     ) -> Option<Column> {
-        let output = self.output.as_mut()?;
-        let mut end = match output.erased {
-            Some((revision, at, end)) if revision == before && at == line => end,
-            _ => Column(self.columns),
+        let output = self.output.as_mut().unwrap();
+        let (mut end, mut gap) = match output.erased.take() {
+            Some(bound) if bound.revision == before && bound.line == line => (bound.end, bound.gap),
+            _ => (Column(self.columns), Column(0)..Column(0)),
         };
         if changed {
-            end = self.raw[line].output_length_before(end);
+            end = self.raw[line].output_length_before(end, gap.clone());
+            if end <= gap.end {
+                gap = Column(0)..Column(0);
+            }
         }
-        output.erased = Some((self.revision.0, line, end));
+        output.erased = Some(ErasedLine {
+            revision: self.revision.0,
+            line,
+            end,
+            gap,
+        });
         changed.then_some(end)
     }
 }
@@ -581,7 +604,9 @@ impl<T> ObservedOutput<T> {
     // Unlike an erase, a replacement does not split the word at this column.
     pub(super) fn overwrite(&mut self, row: u64, column: usize) {
         let blank = self.blank;
-        let rewrite = self.rewrite.is_some_and(|(at, ..)| at == row);
+        let rewrite = self
+            .rewrite
+            .is_some_and(|write| write.row == row && write.from_start);
         if let Some(old) = self.previous_mut(row)
             && let Some(hash) = old.hashes.get_mut(column)
         {
@@ -787,8 +812,14 @@ impl<T> ObservedOutput<T> {
             && !self.distant_row(row)
     }
 
-    pub(super) fn may_have_text(&self, row: u64) -> bool {
-        self.pending.is_some() || self.previous(row).is_some_and(|old| !old.hashes.is_empty())
+    pub(super) fn may_continue(&self, row: u64) -> bool {
+        self.pending.is_some()
+            || self
+                .previous(row + 1)
+                .is_some_and(|old| !old.hashes.is_empty())
+            || self
+                .previous(row)
+                .is_some_and(|old| old.joined != 0 || old.continuation != 0)
     }
 
     fn wrapped_reply(&self, row: u64) -> Option<&PreviousRow> {
@@ -801,8 +832,8 @@ impl<T> ObservedOutput<T> {
     }
 
     pub(super) fn save_reply(&mut self, row: u64, wrap: Option<&[Cell]>) {
-        if let Some((at, _, end)) = self.rewrite
-            && at == row
+        if let Some(write) = self.rewrite
+            && write.row == row
             && (wrap.is_some() && row >= self.saved_above().end
                 || !matches!(self.pending, Some(OutputChange::Reflow { .. }))
                 || self.rows.iter().any(|old| old.reply_end != 0))
@@ -816,8 +847,9 @@ impl<T> ObservedOutput<T> {
             let has_next = next.is_some();
             let next_text = next.is_some_and(|old| !old.hashes.is_empty());
             // A rewrite at the reader can run past the last saved row.
-            let extend =
-                previous.is_some_and(|prev| row == self.reader + 1 || prev.continues_reply);
+            let extend = previous.is_some_and(|prev| {
+                row == self.reader + 1 || prev.continues_reply || prev.joined != 0
+            });
             if extend
                 && row == self.reader + self.rows.len() as u64
                 && self.rows.len() < OUTPUT_READ_ROWS
@@ -840,7 +872,7 @@ impl<T> ObservedOutput<T> {
                     || continued
                     || old.continues_reply)
             {
-                let end = wrap.map_or(end as usize, <[Cell]>::len);
+                let end = wrap.map_or(write.end as usize, <[Cell]>::len);
                 // A rewrite can reach the margin even when the old text did not.
                 if wrap.is_some() {
                     if !old.continues_reply {
@@ -879,7 +911,11 @@ impl<T> ObservedOutput<T> {
 
     #[cold]
     pub(super) fn complete_through(&mut self, row: u64) {
-        self.save_reply(row, None);
+        // Moving back down can cross the row above an unfinished wrapped reply.
+        let pending = self
+            .rewrite
+            .filter(|write| write.row != row && self.wrapped_reply(write.row).is_some());
+        self.save_reply(pending.map_or(row, |write| write.row), None);
         if let Some(repaint) = &mut self.repaint
             && row >= repaint.point.line
         {
@@ -938,11 +974,11 @@ impl<T> ObservedOutput<T> {
         let cursor = grid.cursor_row();
         if cursor >= self.saved_above().end {
             self.save_reply(cursor, None);
-            if let Some((_, next, _)) = &mut self.rewrite
+            if let Some(write) = &mut self.rewrite
                 && grid.cursor.point.column == 0
                 && !grid.cursor.input_needs_wrap
             {
-                *next = 0;
+                write.next = 0;
             }
         } else {
             self.rewrite = None;
@@ -1215,7 +1251,6 @@ impl<T> ObservedOutput<T> {
             let mut reply = 0..0;
             let mut margin_stop = false;
             let mut continued = false;
-            let starts_at_reader = previous == mark;
             let mut edited = false;
             let mut crossed = false;
             let mut margin_only = true;
@@ -1248,7 +1283,7 @@ impl<T> ObservedOutput<T> {
                         // A later edit cannot move the start past a prefix still being read.
                         if part.joined > 0 || edited && (joined == 0 || previous == mark) {
                             joined = saved.len() + part.joined;
-                        } else if !starts_at_reader {
+                        } else {
                             continuation = saved.len() + part.continuation as usize;
                         }
                     }
@@ -1747,7 +1782,11 @@ impl<T> Grid<T> {
             );
             return;
         }
+        let update_wrap = keep_wrap || cols.end == self.columns;
         if shift == 0 && output.saved_rows().contains(&row) {
+            if matches!(output.pending, Some(OutputChange::Erase(at, _)) if at == row) {
+                output.apply();
+            }
             match &mut output.pending {
                 None => {
                     output.touch(row..row + 1);
@@ -1755,8 +1794,12 @@ impl<T> Grid<T> {
                     return;
                 }
                 Some(OutputChange::Blanks(at, first, rest, wrapped))
-                    if *at == row && *wrapped == keep_wrap && rest.len() < self.columns =>
+                    if *at == row && rest.len() < self.columns =>
                 {
+                    // The whole edit span shares the last change to the right margin.
+                    if update_wrap {
+                        *wrapped = keep_wrap;
+                    }
                     let last = rest.last_mut().unwrap_or(first);
                     if last.end == cols.start {
                         last.end = cols.end;
@@ -1770,7 +1813,6 @@ impl<T> Grid<T> {
                 _ => {}
             }
         }
-        let update_wrap = keep_wrap || cols.end == self.columns;
         if let [line] = self.output_rows_mut(row..row + 1, 0) {
             if update_wrap {
                 line.keep_wrap = keep_wrap;
@@ -1804,8 +1846,12 @@ impl<T> Grid<T> {
                 }
             }
             if rows.end == rows.start + 1 && output.saved_rows().contains(&rows.start) {
+                if matches!(output.pending, Some(OutputChange::Blanks(at, ..)) if at == rows.start)
+                {
+                    output.apply();
+                }
                 match &mut output.pending {
-                    None if rows.start < output.reader + output.rows.len() as u64 => {
+                    None => {
                         output.touch(rows.clone());
                         output.pending = Some(OutputChange::Erase(rows.start, keep));
                         return;
@@ -2355,11 +2401,16 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         }
         let top = self.document_row(Line(0));
         let output = self.output.as_mut().unwrap();
-        if let Some((_, next, end)) = output.rewrite {
+        if let Some(write) = output.rewrite {
             let column =
                 self.cursor.point.column.0 as u32 + u32::from(self.cursor.input_needs_wrap);
             output.rewrite = (clamped == 0 && mapped >= self.history_origin && !after.is_empty())
-                .then_some((mapped, column, column + (end - next)));
+                .then_some(Rewrite {
+                    row: mapped,
+                    next: column,
+                    end: column + (write.end - write.next),
+                    from_start: write.from_start,
+                });
         }
         // Whole rows of a cold prefix have no per-cell completion flags.
         let prefix = completed.and_then(|end| {

@@ -25,7 +25,7 @@ condensed to user-visible changes; for the full original notes, run
   line with spaces or an erase command. Blanking a wide character or
   separate rectangles leaves unchanged text silent. Narrowing a pane no
   longer repeats the end of a long line when its start leaves scrollback.
-  Blank padding no longer inflates burst counts, which include
+  Burst counts skip blank padding in the rows checked and include
   edits near the bottom of tall panes. Replacing a wide character after focus
   returns no longer hides the next character. Narrowing a pane with scrollback
   disabled no longer risks a crash.

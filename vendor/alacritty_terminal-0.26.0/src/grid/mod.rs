@@ -210,6 +210,15 @@ struct MarkedLine {
     cold_prefix: bool,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct Rewrite {
+    row: u64,
+    next: u32,
+    // Repainting a prefix can leave the cursor before the end.
+    end: u32,
+    from_start: bool,
+}
+
 #[derive(Clone, Debug)]
 struct Repaint {
     point: Point<u64>,
@@ -462,15 +471,19 @@ impl Grid<Cell> {
         let row = self.cursor_row();
         let point = self.cursor.point;
         let output = self.output.as_mut().unwrap();
-        let previous = output.rewrite.filter(|&(at, ..)| at == row);
-        if (start == 0 || previous.is_some_and(|(_, col, _)| col as usize == start.0))
+        let previous = output.rewrite.filter(|write| write.row == row);
+        if (start == 0 || previous.is_some_and(|write| write.next as usize == start.0))
             && self.raw[point.line][start..point.column]
                 .iter()
                 .all(Cell::is_output_blank)
         {
             let next = point.column.0 as u32;
-            let end = previous.map_or(next, |(_, _, end)| end.max(next));
-            output.rewrite = Some((row, next, end));
+            output.rewrite = Some(Rewrite {
+                row,
+                next,
+                end: previous.map_or(next, |write| write.end.max(next)),
+                from_start: start == 0 || previous.is_some_and(|write| write.from_start),
+            });
         }
     }
 
@@ -485,9 +498,14 @@ impl Grid<Cell> {
             None
         };
         let output = self.output.as_mut().unwrap();
-        if output.rewrite.is_some_and(|(at, ..)| at == from) {
+        if output.rewrite.is_some_and(|write| write.row == from) {
             output.save_reply(from, wrap);
-            output.rewrite = Some((next, 0, 0));
+            output.rewrite = Some(Rewrite {
+                row: next,
+                next: 0,
+                end: 0,
+                from_start: true,
+            });
         }
         if let Some(range) = output
             .redraws
@@ -1401,11 +1419,19 @@ impl Grid<Cell> {
         let past = point.column.0 + text.len();
         // The matching start of a rewrite can arrive in a separate batch.
         let next = (past + usize::from(flags.contains(Flags::WIDE_CHAR))) as u32;
-        let previous = output.rewrite.filter(|&(at, ..)| at == row);
+        let previous = output.rewrite.filter(|write| write.row == row);
+        let continued =
+            previous.filter(|write| point.column != 0 && point.column.0 <= write.next as usize);
+        let from_start = point.column == 0 || continued.is_some_and(|write| write.from_start);
         let rewrite = point.column == 0
-            || previous.is_some_and(|(_, col, _)| col as usize == point.column.0)
-            || next as usize == self.columns && output.may_have_text(row + 1);
-        output.rewrite = rewrite.then_some((row, next, next));
+            || continued.is_some()
+            || next as usize == self.columns && output.may_continue(row);
+        output.rewrite = rewrite.then_some(Rewrite {
+            row,
+            next,
+            end: continued.map_or(next, |write| write.end.max(next)),
+            from_start,
+        });
         let mut redraw = row < self.after_break && !output.redrawing(row);
         // At column zero, even an append can change how a continuation joins.
         if point.column.0 != 0
@@ -1547,7 +1573,7 @@ impl Grid<Cell> {
                 && i + 2 < self.columns;
             let overwrite_next =
                 split_wide || split_next || next.is_some_and(|cell| !cell.matches_text(' ', &[]));
-            let split_reply = rewrite && (split_wide || split_next);
+            let split_reply = from_start && (split_wide || split_next);
             if edit && !split_reply {
                 let start = i.saturating_sub(usize::from(spacer));
                 let end = i + 1 + usize::from(overwrite_next) + usize::from(split_next);
@@ -1583,11 +1609,10 @@ impl Grid<Cell> {
         }
         if !changed {
             // Repainting an identical prefix does not shorten the reply.
-            if rewrite
-                && let Some((_, _, end)) = previous
-                && next < end
+            if let Some(previous) = previous
+                && let Some(write) = &mut self.output.as_mut().unwrap().rewrite
             {
-                self.output.as_mut().unwrap().rewrite = Some((row, next, end));
+                write.end = write.end.max(previous.end);
             }
             self.preserve_reflow(flags.contains(Flags::WIDE_CHAR));
         }
