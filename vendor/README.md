@@ -1146,14 +1146,14 @@ null before dereferencing it.
 The product workspace exercises the patch in
 `kettle-render`'s `gl_capture_renders_grid_and_tab_text` test.
 
-## `zbus` 5.19.2
+## `zbus` 5.19.3
 
 Linux accessibility requires zbus 5. In `connection/socket/unix.rs`, check
 that the user lookup succeeded and returned a name. Remove the patch when
 upstream checks the result or [the accessibility stack upgrades](../docs/AUDIT-DEFERRED.md#security-and-boundaries).
 
-The crates.io archive `zbus-5.19.2.crate` has SHA-256
-`ab2f4ff70bd33dde7eeb4f4cc8d227d919fdbb45227c26ea72e4e343fb9ffd7b`.
+The crates.io archive `zbus-5.19.3.crate` has SHA-256
+`02fe17943936ef422f1e867126531aff27e0380c0d7e4485deb083601536085b`.
 It supplies the library, MIT license, README, manifests and revision.
 Examples, integration tests, benches, their manifest entries and the package
 lockfile are omitted.
