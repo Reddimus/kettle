@@ -2840,6 +2840,12 @@ mod tests {
         let shifted = "\x1b[2;5r\x1b[2Hok\x1b[T\x1b[5H\r\n";
         let parted = "1234m\x1b[1;2r\x1b[T\x1b[3;2Ha\r\n";
         let boxed = "1234567890\x1b[88;2;3;2;4$x\r\n";
+        let slid = "\x1b[2;5r\x1b[3H123456m\x1b[S\x1b[3;2Ha\x1b[3;5Hz\r\n";
+        let deleted = "\x1b[5Hok\x1b[2H\x1b[3M\x1b[5H";
+        let raised = "\x1b[2;5r\x1b[5Hok\x1b[3S";
+        let renewed = "\x1b[5H\x1b[1J\x1b[4Hnew\x1b[2H\x1b[M\x1b[5H";
+        let cleared = "\x1b[5H\x1b[1J\x1b[2H\x1b[M\x1b[5H";
+        let tail = "Y\x1b[88;1;4;1;4$x\r\n";
         for (width, initial, write, after, finish, expected) in [
             (4, "abcd ", "\x1b[1;1;1;1$z\x1b[1;4;1;4$z\r\n", 2, "", ""),
             (4, "abcd123", "\x1b[1;4;1;4$z\r123\r\n", 4, "", ""),
@@ -2982,6 +2988,12 @@ mod tests {
             (6, ma, "123456m\x1b[2;3Ha\r\n", 6, "", "123456maa"),
             (4, "\r\nmail\x1b[H", blanked, 8, "\x1b[2Hma\r\n", "ma"),
             (4, "\r\nwxyzabcd\x1b[H", boxed, 4, "", "123456XX\n90"),
+            (6, "\x1b[3H\r\nma  z\x1b[3H", slid, 6, "", "123456ma"),
+            (10, "\x1b[4H", deleted, 10, "", "ok"),
+            (10, "\x1b[4H", raised, 10, "", "ok"),
+            (10, "\x1b[4Hold", renewed, 10, "", "new"),
+            (10, "\x1b[4Hold", cleared, 10, "", ""),
+            (2, "ab1234\r\n\x1b[2H", "", 4, tail, "YX"),
         ] {
             let (mut term, mut parser, mut history) = output_reader(width, 5);
             parser.advance(&mut term, initial.as_bytes());
@@ -2997,6 +3009,23 @@ mod tests {
                 NewOutput::Lines(expected.lines().map(str::to_owned).collect()),
                 "{write:?} {after} {finish:?}"
             );
+        }
+    }
+
+    #[test]
+    fn resizing_after_many_edits_keeps_the_end_of_a_wrapped_reply() {
+        for finish in ["a\x1b[Cz\r\n", "a\x1b[H\r\n\x1b[40H"] {
+            let (mut term, mut parser, mut history) = output_reader(40, 40);
+            parser.advance(&mut term, b"\x1b[27Hma z\r\nend\x1b[26H");
+            let (seen, _) = history.read(term.output_snapshot(), None, None);
+            // Narrowing the edits above the reply fills the list of distant rows.
+            let line = "1234567890".repeat(4);
+            let write = format!("\x1b[H{}\x1b[26H{line}m", line.repeat(25));
+            parser.advance(&mut term, write.as_bytes());
+            term.resize(TermSize::new(5, 40));
+            parser.advance(&mut term, finish.as_bytes());
+            let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+            assert_eq!(out, NewOutput::Lines(vec![line + "ma"]), "{finish:?}");
         }
     }
 

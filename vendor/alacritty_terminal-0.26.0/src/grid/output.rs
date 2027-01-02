@@ -33,6 +33,17 @@ impl OutputSnapshot<'_> {
         output.apply();
         let reader = grid.cursor_row();
         let column = grid.cursor.point.column.0 + usize::from(grid.cursor.input_needs_wrap);
+        // Once the cursor moves on, read the unread rows that a scroll left above.
+        if focused
+            && reader > output.reader
+            && let Some(i) = output.above.iter().position(|old| old.crossed)
+        {
+            let mut rows = output.above.split_off(i);
+            output.reader -= rows.len() as u64;
+            rows.append(&mut output.rows);
+            rows.truncate(OUTPUT_READ_ROWS);
+            output.rows = rows;
+        }
         let moved = output
             .rewrite
             .is_some_and(|write| write.row != reader || column > write.next as usize);
@@ -290,8 +301,9 @@ impl PreviousRow {
     fn edit_margin(&mut self, from: usize, end: usize, blank: u64) {
         if self.wrapped && end >= self.hashes.len() {
             self.hashes.resize(end, blank);
-            // A reply carried over from the row above is unread before the rectangle too.
-            if !self.continues_reply {
+            // A reply from the row above, or an edit after a joined prefix,
+            // can start before the rectangle.
+            if !self.continues_reply && !(self.edited && self.joined != 0) {
                 self.joined = self.boundary.unwrap_or(from);
             }
             self.joined = self.joined.min(from);
@@ -981,15 +993,37 @@ impl<T> ObservedOutput<T> {
         self.rewrite = None;
     }
 
+    // Keep a wrapped reply before the cursor leaves it or a scroll moves it.
+    pub(super) fn save_continuation(&mut self, row: u64) -> bool {
+        if self.rewrite.is_none_or(|write| write.row != row) {
+            return false;
+        }
+        // A pending scroll or resize can hide the wrap. Distant rows have already
+        // moved, and applying a resize early can split the reply at that width.
+        if self.distant_index(row).is_none()
+            && matches!(
+                self.pending,
+                Some(OutputChange::Rows(..) | OutputChange::Reflow { .. })
+            )
+            && self
+                .above
+                .iter()
+                .chain(&self.rows)
+                .any(|old| old.continues_reply || old.reply_end != 0)
+        {
+            self.apply();
+        }
+        let continues = self.continues_reply(row);
+        if continues {
+            self.save_reply(row, None);
+        }
+        continues
+    }
+
     // Keep an unfinished reply when the cursor is on another row.
     fn save_other_reply(&mut self, row: u64) -> bool {
-        let pending = self
-            .rewrite
-            .filter(|write| write.row != row && self.continues_reply(write.row));
-        if let Some(write) = pending {
-            self.save_reply(write.row, None);
-        }
-        pending.is_some()
+        self.rewrite
+            .is_some_and(|write| write.row != row && self.save_continuation(write.row))
     }
 
     // The cursor can return to an unfinished reply after another write or a refresh.
@@ -1647,9 +1681,8 @@ impl<T> Grid<T> {
             let output = self.output.as_mut().unwrap();
             if let Some(write) = output.rewrite
                 && (rows.start..=rows.end).contains(&write.row)
-                && output.continues_reply(write.row)
             {
-                output.save_reply(write.row, None);
+                output.save_continuation(write.row);
             }
             // Another scroll could discard the row that the reader has followed up.
             if delta < 0
