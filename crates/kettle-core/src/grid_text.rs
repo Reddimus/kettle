@@ -2278,13 +2278,27 @@ mod tests {
     #[test]
     fn a_reply_wrapping_past_the_saved_rows_keeps_matching_letters() {
         let row = "x".repeat(40);
-        let long = format!("{row}mail");
-        for (at, below) in [(200, "mail"), (200, &long), (201, "mail")] {
-            let initial = format!("\x1b[{at}H{}\r\n{below}\x1b[H", &row[2..]);
+        let (old, long) = (&row[2..], format!("{row}mail"));
+        // The last space wraps onto a row with no text for a reply to continue over.
+        let padded = format!("{row} ");
+        for (at, old, below, column, new, reply) in [
+            (200, old, "mail", 1, &*row, "xx"),
+            (200, old, &long, 1, &row, "xx"),
+            (201, old, "mail", 1, &row, "xx"),
+            (200, old, "mail", 39, "34", "34"),
+            (201, old, "mail", 39, "34", "34"),
+            (200, "", "mail", 1, &row, &row),
+            (200, "", "mail", 39, "34", "34"),
+            (200, &padded, "", 38, "34  ", "34"),
+        ] {
+            let initial = format!("\x1b[{at}H{old}\r\n{below}\x1b[H");
+            let write = format!("\x1b[{at};{column}H{new}{below}");
+            let reply = NewOutput::Lines(vec![format!("{reply}{below}")]);
             let mut read = focused_reader(205, &initial);
-            read(&format!("\x1b[{at}H{row}{below}\x1b[{at};3H"));
-            let reply = NewOutput::Lines(vec![format!("xx{below}")]);
-            assert_eq!(read("\x1b[204H"), reply, "{at} {below}");
+            assert_eq!(read(&format!("{write}\x1b[204H")), reply, "{write:?}");
+            let mut read = focused_reader(205, &initial);
+            read(&format!("{write}\x1b[{at};3H"));
+            assert_eq!(read("\x1b[204H"), reply, "{write:?}");
         }
     }
 

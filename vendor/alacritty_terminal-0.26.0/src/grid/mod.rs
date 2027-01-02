@@ -502,10 +502,7 @@ impl Grid<Cell> {
         };
         let echo = self.marked_line.open && self.marked_line.end == from;
         let below = &self.raw[self.cursor.point.line];
-        let output_below = !echo
-            && below[..Column(below.occ)]
-                .iter()
-                .any(|cell| cell.has_text() && !cell.flags.contains(Flags::COMMAND_ECHO));
+        let output_below = !echo && below.has_output();
         let output = self.output.as_mut().unwrap();
         // Wrapping at a scroll margin moves the row up instead of the cursor down.
         if let Some(write) = output.rewrite
@@ -1450,7 +1447,10 @@ impl Grid<Cell> {
         // The matching start of a rewrite can arrive in a separate batch.
         let next = (past + usize::from(flags.contains(Flags::WIDE_CHAR))) as u32;
         // Resuming can apply a pending layout change, which hides a possible wrap.
-        let may_wrap = next as usize == self.columns && output.may_continue(row);
+        let may_wrap = next as usize == self.columns
+            && output.may_continue(row, || {
+                point.line < self.lines - 1 && self.raw[point.line + 1].has_output()
+            });
         let previous = output.resume_rewrite(row, point.column);
         let continued =
             previous.filter(|write| point.column != 0 && point.column.0 <= write.next as usize);

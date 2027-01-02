@@ -651,6 +651,13 @@ impl grid::Row<Cell> {
         }
     }
 
+    // An echoed command is input, so it does not count.
+    pub(crate) fn has_output(&self) -> bool {
+        self[..Column(self.occ)]
+            .iter()
+            .any(|cell| cell.has_text() && !cell.flags.contains(Flags::COMMAND_ECHO))
+    }
+
     // Read the stored cells rather than slice the row: a history row may be compact.
     pub(crate) fn text(&self) -> impl ExactSizeIterator<Item = bool> + DoubleEndedIterator {
         self.stored().iter().map(|cell| {

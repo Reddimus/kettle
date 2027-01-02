@@ -933,12 +933,19 @@ impl<T> ObservedOutput<T> {
             && !self.distant_row(row)
     }
 
-    pub(super) fn may_continue(&self, row: u64) -> bool {
+    // Whether the reader has heard text on this row. A distant row is not saved until
+    // its first edit, so what it shows now is what the reader heard.
+    fn had_text(&self, row: u64, shows_output: impl FnOnce() -> bool) -> bool {
+        match self.previous(row) {
+            Some(old) => !old.hashes.is_empty(),
+            None => self.distant_row(row) && shows_output(),
+        }
+    }
+
+    pub(super) fn may_continue(&self, row: u64, output_below: impl FnOnce() -> bool) -> bool {
         self.pending.is_some()
             || self.continues_reply(row)
-            || self
-                .previous(row + 1)
-                .is_some_and(|old| !old.hashes.is_empty())
+            || self.had_text(row + 1, output_below)
             || self
                 .previous(row)
                 .is_some_and(|old| old.joined != 0 || old.continuation != 0)
@@ -979,21 +986,16 @@ impl<T> ObservedOutput<T> {
                 .filter(|_| wrap.is_some() || write.end != 0);
             let continued = previous.is_some();
             let append = previous.is_some_and(|prev| prev.boundary.is_some() && !prev.edited);
-            let next = self.previous(row + 1);
-            let has_next = next.is_some();
-            let next_text = match next {
-                Some(old) => !old.hashes.is_empty(),
-                None => wrap.is_some_and(|(_, below)| below) && self.distant_row(row + 1),
-            };
+            let has_next = self.previous(row + 1).is_some();
+            let next_text = self.had_text(row + 1, || wrap.is_some_and(|(_, below)| below));
             // A rewrite at the reader can run past the last saved row.
             let extend = previous.is_some_and(|prev| {
                 row == self.reader + 1 || prev.continues_reply || prev.joined != 0
             });
-            if extend
-                && row == self.reader + self.rows.len() as u64
-                && self.rows.len() < OUTPUT_READ_ROWS
-            {
-                self.rows.push_back(PreviousRow::default());
+            // Blank rows at the end are not saved, but a wrap onto a distant row can start on one.
+            let count = (row + 1).saturating_sub(self.reader) as usize;
+            if (extend || next_text) && (self.rows.len() + 1..=OUTPUT_READ_ROWS).contains(&count) {
+                self.rows.resize_with(count, PreviousRow::default);
             }
             // The next read starts at the first unread row that a scroll left above.
             let reader = self
