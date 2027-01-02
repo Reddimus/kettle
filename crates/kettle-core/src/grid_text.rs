@@ -379,6 +379,7 @@ impl OutputHistory {
                         } else if (at != line || !repaint.contains(&i)) && *old != cell_hash(cell) {
                             *old = blank;
                             previous.edited = true;
+                            previous.edit_start = previous.edit_start.min(i as u32);
                             if !is_spacer(cell.flags) && comparable_cell(cell) == (' ', &[]) {
                                 erased.get_or_insert(i);
                             }
@@ -1599,16 +1600,31 @@ mod tests {
 
     #[test]
     fn a_rectangle_between_resizes_keeps_the_row_above_silent() {
-        let (mut term, mut parser, mut history) = output_reader(8, 5);
-        parser.advance(&mut term, b"\r\nab12cd3456\x1b[H");
-        let (seen, _) = history.read(term.output_snapshot(), None, None);
-        for (write, width) in [("x\x1b[3Hai", 4), ("\x1b[88;3;4;3;4$x", 5)] {
-            parser.advance(&mut term, write.as_bytes());
-            term.resize(TermSize::new(width, 5));
+        let narrowed = &[("x\x1b[3Hai", 4), ("\x1b[88;3;4;3;4$x", 5)][..];
+        let distant = &[("\x1b[2;2HAB", 4), ("\x1b[88;3;4;3;4$x", 4)][..];
+        let gap = &[("\x1b[2;5HAB", 7), ("\x1b[88;2;7;2;7$x\x1b[2;4HC", 7)][..];
+        let erased = &[("\x1b[88;2;3;2;3$x\x1b[X", 4), ("\x1b[88;1;4;1;4$x", 4)][..];
+        let replaced = &[("\x1b[2;3HY\x1b[88;2;3;2;4$x\x1b[3Hai", 5)][..];
+        for (width, initial, writes, expected) in [
+            (8, "\r\nab12cd3456\x1b[H", narrowed, "x\nd3Xai"),
+            (8, "\r\nab12c 3456\x1b[H", narrowed, "x\n3Xai"),
+            (4, "1234a bc56\x1b[H", replaced, "XXai"),
+            (9, "abcdefghijklmnop\r\n\x1b[2H", distant, "jAX"),
+            (5, "abcdefghijk\r\no\r\n\r\n\x1b[2H", gap, "C  XAB"),
+            (3, "abcdefg\x1b[2;3H", erased, "X"),
+        ] {
+            let (mut term, mut parser, mut history) = output_reader(width, 5);
+            parser.advance(&mut term, initial.as_bytes());
+            let (seen, _) = history.read(term.output_snapshot(), None, None);
+            for &(write, width) in writes {
+                parser.advance(&mut term, write.as_bytes());
+                term.resize(TermSize::new(width, 5));
+            }
+            parser.advance(&mut term, b"\x1b[5H\r\n");
+            let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+            let expected = expected.lines().map(str::to_owned).collect();
+            assert_eq!(out, NewOutput::Lines(expected), "{initial:?}");
         }
-        parser.advance(&mut term, b"\x1b[5H\r\n");
-        let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
-        assert_eq!(out, NewOutput::Lines(vec!["x".into(), "d3Xai".into()]));
     }
 
     #[test]
@@ -2235,16 +2251,24 @@ mod tests {
     #[test]
     fn moving_the_reader_up_keeps_edits_below_its_window() {
         let old = "\x1b[202Hold\x1b[4H";
-        for scroll in ["\x1b[5Hok\x1b[2;5r\x1b[3S", "\x1b[4Hok\x1b[2;5r\x1b[2S"] {
+        let row = "x".repeat(40);
+        let wrapped = format!("\x1b[202H{}\r\nmail\x1b[4H", &row[2..]);
+        let reply = format!("\x1b[202H{row}mail");
+        for (leave, above) in [
+            ("\x1b[5Hok\x1b[2;5r\x1b[3S\x1b[5H", vec!["ok".into()]),
+            ("\x1b[4Hok\x1b[2;5r\x1b[2S\x1b[5H", vec!["ok".into()]),
+            ("\x1b[H", vec![]),
+        ] {
             for (initial, edit, expected) in [
                 ("\x1b[4H", "\x1b[202Hnew", vec!["new".into()]),
                 (old, "\x1b[202Hnew", vec!["new".into()]),
+                (&wrapped, &reply, vec!["xxmail".into()]),
                 (old, "", vec![]),
             ] {
                 let mut read = focused_reader(205, initial);
-                let write = format!("{edit}{scroll}\x1b[5H");
-                assert_eq!(read(&write), NewOutput::Lines(vec!["ok".into()]));
-                assert_eq!(read("\x1b[203H"), NewOutput::Lines(expected), "{write:?}");
+                let write = format!("{edit}{leave}");
+                assert_eq!(read(&write), NewOutput::Lines(above.clone()));
+                assert_eq!(read("\x1b[204H"), NewOutput::Lines(expected), "{write:?}");
             }
         }
     }
@@ -2883,6 +2907,7 @@ mod tests {
         let lies = "\x1b[5HLies\x1b[4H";
         let retyped = "\x1b[2;5r\x1b[5H \rNie\x1b[3S\x1b[2;4H";
         let refilled = "\x1b[3H123456m\x1b[5H\r\n";
+        let followed = "\x1b[2;5r\x1b[5Hx\x1b[3S\x1b[2H123456m\x1b[5H";
         for (width, initial, write, after, finish, expected) in [
             (4, "abcd ", "\x1b[1;1;1;1$z\x1b[1;4;1;4$z\r\n", 2, "", ""),
             (4, "abcd123", "\x1b[1;4;1;4$z\r123\r\n", 4, "", ""),
@@ -3036,6 +3061,7 @@ mod tests {
             (8, lies, retyped, 8, "\r\n\x1b[5H", "Nie"),
             (8, lies, retyped, 12, "\r\n\x1b[5H", "Nie"),
             (6, "\x1b[4H", "\x1b[3;5r\x1b[2S", 5, refilled, "123456m"),
+            (6, "\x1b[4H", followed, 6, "", "123456m"),
         ] {
             let (mut term, mut parser, mut history) = output_reader(width, 5);
             parser.advance(&mut term, initial.as_bytes());

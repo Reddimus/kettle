@@ -209,7 +209,7 @@ impl OutputRow {
 }
 
 /// Fingerprints of a row the reader has already observed.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct PreviousRow {
     pub hashes: Vec<u64>,
     /// The first edit, which can follow a prefix joined by a resize.
@@ -218,6 +218,8 @@ pub struct PreviousRow {
     pub joined: usize,
     /// A former wrap on an untouched line, in case a later write targets its continuation.
     pub continuation: u32,
+    /// The earliest edited column, or `u32::MAX`. A saved blank can also be an original space.
+    pub edit_start: u32,
     /// A short reply can leave the end of an old continuation on screen.
     pub reply_end: usize,
     /// A rectangle stops at the margin without starting a reply on the next row.
@@ -233,11 +235,38 @@ pub struct PreviousRow {
     pub margin_only: bool,
 }
 
+impl Default for PreviousRow {
+    fn default() -> Self {
+        Self {
+            hashes: Vec::new(),
+            boundary: None,
+            joined: 0,
+            continuation: 0,
+            edit_start: u32::MAX,
+            reply_end: 0,
+            margin_stop: false,
+            continues_reply: false,
+            wrapped: false,
+            edited: false,
+            crossed: false,
+            margin_only: false,
+        }
+    }
+}
+
 impl PreviousRow {
     /// Already observed, but outside the rows retained for comparison.
     pub const UNTRACKED: u64 = 0;
     /// The second cell of a wide glyph, dropped by one-column reflow.
     pub const WIDE_SPACER: u64 = 1;
+
+    /// Whether this row's reply runs on to the next row.
+    fn wraps_reply(&self) -> bool {
+        self.wrapped
+            && !self.margin_stop
+            && self.reply_end != 0
+            && self.reply_end == self.hashes.len()
+    }
 
     fn matches_prefix(&self, prefix: &[u64]) -> bool {
         self.hashes.len() >= prefix.len()
@@ -261,6 +290,7 @@ impl PreviousRow {
             row.hashes = old.hashes[..origin.keep.min(old.hashes.len())].to_vec();
             row.joined = old.joined.min(origin.keep);
             row.edited = old.edited;
+            row.edit_start = old.edit_start.min(origin.keep as u32);
             row.crossed = old.crossed;
             if origin.keep != 0 {
                 row.continues_reply = old.continues_reply;
@@ -306,9 +336,8 @@ impl PreviousRow {
     fn edit_margin(&mut self, from: usize, end: usize, blank: u64) {
         if self.wrapped && end >= self.hashes.len() {
             self.hashes.resize(end, blank);
-            // A reply from the row above, or an edit that blanked an earlier cell,
-            // can start before the rectangle.
-            let edited = self.edited && self.hashes[..from].contains(&blank);
+            // A reply from the row above or an earlier edit can start before the rectangle.
+            let edited = self.edited && (self.edit_start as usize) < from;
             if !self.continues_reply && !edited {
                 self.joined = self.boundary.unwrap_or(from);
             }
@@ -333,6 +362,7 @@ impl PreviousRow {
     fn erase_suffix(&mut self, keep: usize) {
         self.boundary = self.erase_boundary(keep);
         self.hashes.truncate(keep);
+        self.edit_start = self.edit_start.min(keep as u32);
         self.joined = self.joined.min(keep);
         self.wrapped = false;
         self.margin_stop = false;
@@ -350,6 +380,7 @@ impl PreviousRow {
                 self.boundary = self.boundary.map(shift);
                 self.joined = shift(self.joined);
                 self.continuation = shift(self.continuation as usize) as u32;
+                self.edit_start = shift(self.edit_start as usize) as u32;
                 self.reply_end = shift(self.reply_end);
             } else {
                 self.hashes[kept] = hash;
@@ -390,6 +421,7 @@ impl PreviousRow {
             self.boundary = (!self.hashes.is_empty()).then_some(at);
         }
         self.joined = self.joined.min(at);
+        self.edit_start = self.edit_start.min(from as u32);
     }
 }
 
@@ -693,6 +725,7 @@ impl<T> ObservedOutput<T> {
             old.continuation = 0;
             *hash = blank;
             old.edited = true;
+            old.edit_start = old.edit_start.min(column as u32);
         }
     }
 
@@ -795,8 +828,12 @@ impl<T> ObservedOutput<T> {
         let blank = PreviousRow::default();
         let old = self.previous(row).unwrap_or(&blank);
         let current = self.capture.unwrap()(cells);
-        // An echoed command can fill the window without adding any output.
-        if (current.hashes.len() != old.hashes.len() || !current.matches_prefix(&old.hashes))
+        // A wrapped reply can repeat the letters already on a row. An echoed command
+        // can fill the window without adding any output.
+        if (current.hashes.len() != old.hashes.len()
+            || !current.matches_prefix(&old.hashes)
+            || old.continues_reply
+            || old.wraps_reply())
             && cells
                 .into_iter()
                 .any(|c| !c.is_empty() && !c.flags().contains(Flags::COMMAND_ECHO))
@@ -897,12 +934,8 @@ impl<T> ObservedOutput<T> {
     }
 
     fn wrapped_reply(&self, row: u64) -> Option<&PreviousRow> {
-        self.previous(row.checked_sub(1)?).filter(|prev| {
-            prev.wrapped
-                && !prev.margin_stop
-                && prev.reply_end != 0
-                && prev.reply_end == prev.hashes.len()
-        })
+        self.previous(row.checked_sub(1)?)
+            .filter(|prev| prev.wraps_reply())
     }
 
     pub(super) fn continues_reply(&self, row: u64) -> bool {
@@ -947,8 +980,13 @@ impl<T> ObservedOutput<T> {
             {
                 self.rows.push_back(PreviousRow::default());
             }
+            // The next read starts at the first unread row that a scroll left above.
+            let reader = self
+                .above
+                .iter()
+                .position(|old| old.crossed)
+                .map_or(self.reader, |i| self.reader - (self.above.len() - i) as u64);
             // Overwriting the last saved cell removes its boundary. A full erase keeps one.
-            let reader = self.reader;
             if let Some(old) = self.previous_mut(row)
                 && (row >= reader || old.crossed)
                 && (old.boundary == Some(0) && !old.hashes.is_empty()
@@ -1426,6 +1464,7 @@ impl<T> ObservedOutput<T> {
             let mut margin_stop = false;
             let mut continued = false;
             let mut edited = false;
+            let mut edits_at = Vec::new();
             let mut crossed = false;
             let mut margin_only = true;
             let mut connected = true;
@@ -1474,6 +1513,11 @@ impl<T> ObservedOutput<T> {
                         reply.end = saved.len() + part.reply_end;
                         margin_stop = part.margin_stop;
                     }
+                    // Blanks before the first edit on a row are original spaces.
+                    let edit = part.boundary.unwrap_or(usize::MAX);
+                    let blanks = (edit.min(part.edit_start as usize)..part.hashes.len())
+                        .filter(|&i| part.hashes[i] == self.blank);
+                    edits_at.extend(blanks.map(|i| saved.len() + i));
                     saved.extend(part.hashes);
                     connected = part.wrapped;
                 }
@@ -1499,6 +1543,7 @@ impl<T> ObservedOutput<T> {
             reply.start = reply.start.saturating_sub(skip);
             reply.end = reply.end.saturating_sub(skip);
             column = column.and_then(|at| at.checked_sub(skip));
+            let mut start = skip;
             let mut hashes = saved.drain(..).skip(skip);
             let mut original = original.into_iter().skip(skip);
             loop {
@@ -1506,12 +1551,16 @@ impl<T> ObservedOutput<T> {
                     return;
                 };
                 let width = columns - usize::from(end.leading_spacer);
+                let edit = edits_at.partition_point(|&at| at < start);
                 let mut part = PreviousRow {
                     wrapped: end.wraps && hashes.len() >= width,
                     hashes: hashes.by_ref().take(width).collect(),
                     boundary: column.filter(|at| *at < width),
                     joined: joined.min(width),
                     continuation: continuation.min(width) as u32,
+                    edit_start: edits_at
+                        .get(edit)
+                        .map_or(u32::MAX, |at| (at - start) as u32),
                     reply_end: if reply.start >= width {
                         0
                     } else {
@@ -1543,6 +1592,7 @@ impl<T> ObservedOutput<T> {
                 if !end.wraps {
                     break;
                 }
+                start += width;
                 column = column.and_then(|at| at.checked_sub(width));
                 joined = joined.saturating_sub(width);
                 continuation = continuation.saturating_sub(width);
@@ -2942,7 +2992,10 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                 old.collapse_wide(output.blank);
             }
         }
-        let mut group = ObservedOutput::<T>::default();
+        let mut group = ObservedOutput::<T> {
+            blank: output.blank,
+            ..Default::default()
+        };
         let top = self.document_row(Line(0));
         let mut remaining = OUTPUT_READ_ROWS;
         while let Some((at, old)) = saved.pop_first() {
@@ -3092,6 +3145,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                     old.boundary = old.boundary.and_then(|at| at.checked_sub(count));
                     old.joined = old.joined.saturating_sub(count);
                     old.continuation = old.continuation.saturating_sub(count as u32);
+                    old.edit_start = old.edit_start.saturating_sub(count as u32);
                     old.reply_end = old.reply_end.saturating_sub(count);
                     lost -= count;
                     if lost == 0 || !old.wrapped {
@@ -3123,6 +3177,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             saved.reply_end += width;
         }
         saved.joined += width;
+        saved.edit_start = saved.edit_start.saturating_add(width as u32);
         prefix.append(&mut saved.hashes);
         saved.hashes = prefix;
         output.rows.push_front(saved);
