@@ -9,7 +9,7 @@ use super::cold::codec::{K_NARROW, K_WIDE};
 use super::cold::shape::Shape;
 use super::{Dimensions, Grid, GridCell, OUTPUT_READ_ROWS, Rewrite, Row, RowEnd};
 use crate::index::{Column, Line};
-use crate::term::cell::{Cell, Flags};
+use crate::term::cell::{Cell, Flags, count_scanned};
 
 /// A read-only view of the grid and its saved output.
 pub struct OutputSnapshot<'a>(pub(crate) &'a mut Grid<Cell>);
@@ -103,6 +103,7 @@ impl OutputSnapshot<'_> {
             output.changes.push(0..u64::MAX);
             output.reflowed = false;
         }
+        output.settle();
         let result = read(grid, &mut output);
         output.reader = reader;
         output
@@ -220,6 +221,8 @@ impl OutputRow {
 #[derive(Clone, Debug)]
 pub struct PreviousRow {
     pub hashes: Vec<u64>,
+    /// Blank columns after `hashes`, so a wrap does not write out its whole row before a read.
+    pub blanks: u32,
     /// The first edit, which can follow a prefix joined by a resize.
     pub boundary: Option<usize>,
     /// The part already read on preceding rows before they were joined.
@@ -229,7 +232,7 @@ pub struct PreviousRow {
     /// The earliest edited column, or `u32::MAX`. A saved blank can also be an original space.
     pub edit_start: u32,
     /// A short reply can leave the end of an old continuation on screen.
-    pub reply_end: usize,
+    pub reply_end: u32,
     /// A rectangle stops at the margin without starting a reply on the next row.
     pub margin_stop: bool,
     /// This reply wrapped at a margin inside the row, to the margin on the next row.
@@ -251,6 +254,7 @@ impl Default for PreviousRow {
     fn default() -> Self {
         Self {
             hashes: Vec::new(),
+            blanks: 0,
             boundary: None,
             joined: 0,
             continuation: 0,
@@ -278,7 +282,7 @@ impl PreviousRow {
     pub fn wraps_reply(&self) -> bool {
         !self.margin_stop
             && self.reply_end != 0
-            && (self.margin_wrap || self.wrapped && self.reply_end == self.hashes.len())
+            && (self.margin_wrap || self.wrapped && self.reply_end as usize == self.len())
     }
 
     /// Whether this reply reaches a margin inside the row.
@@ -286,15 +290,34 @@ impl PreviousRow {
         self.margin_wrap || self.margin_start
     }
 
+    fn len(&self) -> usize {
+        self.hashes.len() + self.blanks as usize
+    }
+
+    fn resize(&mut self, len: usize) {
+        self.hashes.truncate(len);
+        self.blanks = (len - self.hashes.len()) as u32;
+    }
+
+    fn write_blanks(&mut self, end: usize, blank: u64) {
+        let len = self.len().max(end);
+        count_scanned(end.saturating_sub(self.hashes.len()));
+        self.hashes.resize(end.max(self.hashes.len()), blank);
+        self.resize(len);
+    }
+
+    fn clear(&mut self, cols: &Range<usize>, blank: u64) {
+        let end = cols.end.min(self.hashes.len());
+        self.hashes[cols.start.min(end)..end].fill(blank);
+    }
+
     // Columns left of the margin are not part of a reply that wrapped there.
-    fn continue_at(&mut self, margin: usize, blank: u64) {
+    fn continue_at(&mut self, margin: usize) {
         self.continues_reply = true;
         self.margin_start = true;
         self.boundary = None;
         self.joined = margin;
-        if self.hashes.len() < margin {
-            self.hashes.resize(margin, blank);
-        }
+        self.resize(self.len().max(margin));
     }
 
     fn matches_prefix(&self, prefix: &[u64]) -> bool {
@@ -317,6 +340,7 @@ impl PreviousRow {
         let mut row = Self::default();
         if let Some(old) = prior.filter(|_| erase_only || origin.keep != 0) {
             row.hashes = old.hashes[..origin.keep.min(old.hashes.len())].to_vec();
+            row.resize(origin.keep.min(old.len()));
             row.joined = old.joined.min(origin.keep);
             row.edited = old.edited;
             row.edit_start = old.edit_start.min(origin.keep as u32);
@@ -324,14 +348,15 @@ impl PreviousRow {
             if origin.keep != 0 {
                 row.continues_reply = old.continues_reply;
                 row.margin_start = old.margin_start;
-                row.reply_end = old.reply_end.min(origin.keep);
+                row.margin_wrap = old.margin_wrap && origin.keep >= old.reply_end as usize;
+                row.reply_end = old.reply_end.min(origin.keep as u32);
             }
             row.boundary = if erase_only {
                 old.erase_boundary(origin.keep)
             } else {
                 old.boundary
             };
-            let len = row.hashes.len();
+            let len = row.len();
             row.wrapped = old.wrapped
                 && origin.keep == usize::MAX
                 && (origin.keep_wrap
@@ -343,19 +368,20 @@ impl PreviousRow {
         if erase_only {
             return row;
         }
-        let lookup = |&(row, col): &(u64, usize)| saved.get(index(row)?)?.hashes.get(col).copied();
+        let lookup = |&(row, col): &(u64, usize)| {
+            let old = saved.get(index(row)?)?;
+            (col < old.len()).then(|| old.hashes.get(col).copied().unwrap_or(blank))
+        };
         for (i, source) in (origin.edited..).zip(&origin.columns) {
             if let Some(hash) = lookup(source) {
-                if i >= row.hashes.len() {
-                    row.hashes.resize(i + 1, blank);
-                }
+                row.write_blanks(i + 1, blank);
                 row.hashes[i] = hash;
             } else if let Some(hash) = row.hashes.get_mut(i) {
                 *hash = blank;
             }
         }
         if origin.keep_wrap {
-            row.edit_margin(origin.edited, origin.edited + origin.columns.len(), blank);
+            row.edit_margin(origin.edited, origin.edited + origin.columns.len());
         }
         row.edited_from(origin.edited, blank);
         row
@@ -363,20 +389,23 @@ impl PreviousRow {
 
     // A rectangle can replace the spacer before a wide wrap. Keep its
     // column, and stop before the continuation if a resize joins it.
-    fn edit_margin(&mut self, from: usize, end: usize, blank: u64) {
-        if self.wrapped && end >= self.hashes.len() {
-            self.hashes.resize(end, blank);
+    fn edit_margin(&mut self, from: usize, end: usize) {
+        if self.wrapped && end >= self.len() {
+            self.resize(end);
             // A reply from the row above or an earlier edit can start before the rectangle.
             let edited = self.edited && (self.edit_start as usize) < from;
             if !self.continues_reply && !edited {
                 self.joined = self.boundary.unwrap_or(from);
             }
             self.joined = self.joined.min(from);
-            self.reply_end = end;
+            self.reply_end = end as u32;
             self.margin_stop = true;
-        } else if self.wrapped && self.continues_reply && (from..end).contains(&self.reply_end) {
+        } else if self.wrapped
+            && self.continues_reply
+            && (from..end).contains(&(self.reply_end as usize))
+        {
             // Erasing across the reply end edits the interior of this wrapped row.
-            self.reply_end = self.hashes.len();
+            self.reply_end = self.len() as u32;
         }
     }
 
@@ -385,21 +414,21 @@ impl PreviousRow {
             return None;
         }
         self.boundary
-            .or((keep < self.hashes.len() || self.wrapped).then_some(keep))
+            .or((keep < self.len() || self.wrapped).then_some(keep))
             .map(|at| at.min(keep))
     }
 
     fn erase_suffix(&mut self, keep: usize) {
         self.boundary = self.erase_boundary(keep);
-        self.hashes.truncate(keep);
+        self.resize(self.len().min(keep));
         self.edit_start = self.edit_start.min(keep as u32);
         self.joined = self.joined.min(keep);
         self.wrapped = false;
         self.margin_stop = false;
-        self.margin_wrap &= keep >= self.reply_end;
+        self.margin_wrap &= keep >= self.reply_end as usize;
         self.margin_start &= keep != 0;
         self.continues_reply &= keep != 0;
-        self.reply_end = self.reply_end.min(keep);
+        self.reply_end = self.reply_end.min(keep as u32);
     }
 
     fn collapse_wide(&mut self, blank: u64) {
@@ -413,7 +442,7 @@ impl PreviousRow {
                 self.joined = shift(self.joined);
                 self.continuation = shift(self.continuation as usize) as u32;
                 self.edit_start = shift(self.edit_start as usize) as u32;
-                self.reply_end = shift(self.reply_end);
+                self.reply_end = shift(self.reply_end as usize) as u32;
             } else {
                 self.hashes[kept] = hash;
                 kept += 1;
@@ -433,27 +462,32 @@ impl PreviousRow {
         self.joined = self.joined.min(len);
         self.continuation = self.continuation.min(len as u32);
         self.boundary = self.boundary.map(|at| at.min(len));
-        self.reply_end = self.reply_end.min(cells);
+        self.reply_end = self.reply_end.min(cells as u32);
     }
 
     /// Keep the earliest change after trimming an erased suffix.
     pub fn edited_from(&mut self, from: usize, blank: u64) {
+        // Text left of a margin is not part of the reply that wrapped there.
+        let margin = if self.has_margin() {
+            self.boundary.unwrap_or(self.joined)
+        } else {
+            0
+        };
         if !self.wrapped {
-            while self.hashes.last() == Some(&blank) {
-                self.hashes.pop();
-            }
+            let margin = margin.min(self.len());
+            let mut text = self.hashes.iter().skip(margin);
+            let len = margin + text.rposition(|hash| *hash != blank).map_or(0, |at| at + 1);
+            count_scanned(self.hashes.len().saturating_sub(len));
+            self.resize(len);
         }
-        let at = self
-            .boundary
-            .unwrap_or(from)
-            .min(from)
-            .min(self.hashes.len());
+        self.edit_start = self.edit_start.min(from as u32);
+        let from = from.max(margin);
+        let at = self.boundary.unwrap_or(from).min(from).min(self.len());
         // Only a full line erase leaves a boundary without a prefix.
         if !self.continues_reply || self.boundary.is_some() {
-            self.boundary = (!self.hashes.is_empty()).then_some(at);
+            self.boundary = (self.len() != 0).then_some(at);
         }
         self.joined = self.joined.min(at);
-        self.edit_start = self.edit_start.min(from as u32);
     }
 }
 
@@ -809,7 +843,7 @@ impl<T> ObservedOutput<T> {
             .rewrite
             .is_some_and(|write| write.row == row && write.start <= 0);
         if let Some(old) = self.previous_mut(row)
-            && let Some(hash) = old.hashes.get_mut(column)
+            && column < old.len()
         {
             if old.boundary.is_none() {
                 old.joined = if rewrite {
@@ -819,9 +853,20 @@ impl<T> ObservedOutput<T> {
                 };
             }
             old.continuation = 0;
-            *hash = blank;
+            old.clear(&(column..column + 1), blank);
             old.edited = true;
             old.edit_start = old.edit_start.min(column as u32);
+        }
+    }
+
+    // One-column reflow drops the second cell of a new wide glyph.
+    pub(super) fn save_spacer(&mut self, row: u64, column: usize) {
+        let blank = self.blank;
+        if let Some(old) = self.previous_mut(row)
+            && column < old.len()
+        {
+            old.write_blanks(column + 1, blank);
+            old.hashes[column] = PreviousRow::WIDE_SPACER;
         }
     }
 
@@ -994,9 +1039,7 @@ impl<T> ObservedOutput<T> {
         }
         let old = &mut self.rows[0];
         let end = start + length;
-        if old.hashes.len() < end {
-            old.hashes.resize(end, self.blank);
-        }
+        old.write_blanks(end.max(old.len()), self.blank);
         old.hashes[start..end].swap_with_slice(&mut repaint.background[..length]);
         if !old.wrapped {
             while old.hashes.last() == Some(&self.blank) {
@@ -1026,7 +1069,7 @@ impl<T> ObservedOutput<T> {
     // its first edit, so what it shows now is what the reader heard.
     fn had_text(&mut self, row: u64, shows_output: impl FnOnce(&mut TextColumns) -> bool) -> bool {
         match self.previous(row) {
-            Some(old) => !old.hashes.is_empty(),
+            Some(old) => old.len() != 0,
             None => self.distant_row(row) && shows_output(&mut self.measured),
         }
     }
@@ -1075,11 +1118,10 @@ impl<T> ObservedOutput<T> {
                 || self.above.iter().chain(&self.rows).any(|old| {
                     old.reply_end != 0
                         || old.continues_reply
-                        || old.boundary == Some(0) && !old.hashes.is_empty()
+                        || old.boundary == Some(0) && old.len() != 0
                 }))
         {
             self.apply();
-            let blank = self.blank;
             // A resize can leave the cursor on the next row before the reply reaches it.
             let previous = self
                 .wrapped_reply(row)
@@ -1095,9 +1137,13 @@ impl<T> ObservedOutput<T> {
             let next_text = self.had_text(row + 1, |text| {
                 wrap.is_some_and(|wrap| (wrap.output_below)(text))
             });
-            // Blank rows at the end are not saved, but a wrap onto a distant row can start on one.
+            // Blank rows at the end are not saved. A wrap onto a distant row can start on one,
+            // and a wrap between margins can start or continue on one.
+            let partial = margin || wrap.is_some_and(|wrap| wrap.partial);
             let count = (row + 1).saturating_sub(self.reader) as usize;
-            if (extend || next_text) && (self.rows.len() + 1..=OUTPUT_READ_ROWS).contains(&count) {
+            if (extend || next_text || partial)
+                && (self.rows.len() + 1..=OUTPUT_READ_ROWS).contains(&count)
+            {
                 self.rows.resize_with(count, PreviousRow::default);
             }
             // The next read starts at the first unread row that a scroll left above.
@@ -1116,14 +1162,13 @@ impl<T> ObservedOutput<T> {
             // Overwriting the last saved cell removes its boundary. A full erase keeps one.
             if let Some(old) = self.previous_mut(row)
                 && (row >= reader || old.crossed)
-                && (old.boundary == Some(from)
-                    && !old.hashes.is_empty()
-                    && (from == 0 || !old.edited)
+                && (old.boundary == Some(from) && old.len() != 0 && (from == 0 || !old.edited)
                     || wrap.is_some_and(|wrap| {
-                        old.edited && !old.hashes.is_empty()
+                        old.edited && old.len() != 0
                             || (next_text
-                                || old.boundary.is_none() && (old.hashes.is_empty() || has_next))
-                                && wrap.last.is_some_and(|last| last >= old.hashes.len())
+                                || old.boundary.is_none()
+                                    && (old.len() == 0 || has_next || partial))
+                                && wrap.last.is_some_and(|last| last >= old.len())
                     })
                     || continued
                     || old.continues_reply)
@@ -1133,7 +1178,7 @@ impl<T> ObservedOutput<T> {
                 if let Some(Wrap { partial, .. }) = wrap {
                     if !old.continues_reply {
                         old.boundary = Some(if !old.edited {
-                            old.boundary.unwrap_or(old.hashes.len())
+                            old.boundary.unwrap_or(old.len())
                         } else if partial {
                             write.start.max(0) as usize
                         } else {
@@ -1141,7 +1186,7 @@ impl<T> ObservedOutput<T> {
                         });
                     }
                     if !partial {
-                        old.hashes.resize(end, blank);
+                        old.resize(end);
                         old.wrapped = true;
                     }
                 }
@@ -1152,17 +1197,13 @@ impl<T> ObservedOutput<T> {
                     old.boundary = None;
                 }
                 if margin && !old.continues_reply {
-                    old.continue_at(write.left as usize, blank);
+                    old.continue_at(write.left as usize);
                 }
-                old.continues_reply |= extend || continued && !old.hashes.is_empty();
+                old.continues_reply |= extend || continued && old.len() != 0;
                 // A rectangle at the margin ends the reply there unless the writer wraps past it.
                 if end != 0 && (wrap.is_some() || !old.margin_stop) {
                     // After narrowing, the reply can run past the end of this row.
-                    let end = if old.wrapped {
-                        end.min(old.hashes.len())
-                    } else {
-                        end
-                    };
+                    let end = if old.wrapped { end.min(old.len()) } else { end } as u32;
                     old.margin_wrap = wrap.map_or(old.margin_wrap, |wrap| wrap.partial);
                     old.reply_end = if old.continues_reply && (old.wrapped || old.margin_wrap) {
                         old.reply_end.max(end)
@@ -1229,22 +1270,41 @@ impl<T> ObservedOutput<T> {
             return current;
         }
         let old = self.previous_mut(row)?;
-        if old.margin_stop {
+        if old.margin_stop || old.wraps_reply() {
             return None;
         }
-        if column.0 > old.reply_end && !old.continues_reply {
+        if column.0 > old.reply_end as usize && !old.continues_reply {
             // Typing past a gap is an edit in place, which reads the whole row.
             old.reply_end = 0;
         }
-        let ends_here = !old.wrapped || old.reply_end < old.hashes.len();
-        let end = old.reply_end as u32;
-        (end != 0 && ends_here).then_some(Rewrite {
+        (old.reply_end != 0).then_some(Rewrite {
             row,
-            next: end,
-            end,
+            next: old.reply_end,
+            end: old.reply_end,
             start: old.joined as i32,
             left: 0,
         })
+    }
+
+    // Where a write over these columns starts the row's reply. One that wrapped at a
+    // margin starts there, so save it before an edit beside it can hide its end.
+    pub(super) fn reply_start(&mut self, row: u64, cols: Range<usize>) -> Option<i32> {
+        self.save_margin_reply();
+        let start = match self.previous(row) {
+            Some(old) if old.margin_start => old.joined,
+            _ => cols.start,
+        };
+        cols.contains(&start).then_some(start as i32)
+    }
+
+    pub(super) fn save_margin_reply(&mut self) {
+        if let Some(write) = self.rewrite
+            && self
+                .wrapped_reply(write.row)
+                .is_some_and(|prev| prev.margin_wrap)
+        {
+            self.save_continuation(write.row);
+        }
     }
 
     #[cold]
@@ -1351,7 +1411,7 @@ impl<T> ObservedOutput<T> {
         {
             return *row;
         }
-        self.apply();
+        self.settle();
         self.discard_before(origin);
         let saved = (self.saved_above().start..).zip(self.above.iter_mut().chain(&mut self.rows));
         let distant = self.distant.iter_mut().map(|(row, old)| (*row, old));
@@ -1457,6 +1517,15 @@ impl<T> ObservedOutput<T> {
         }
     }
 
+    // A read or a resize compares whole rows, including the blanks that a wrap left out.
+    fn settle(&mut self) {
+        self.apply();
+        let saved = self.above.iter_mut().chain(&mut self.rows);
+        for old in saved.chain(self.distant.iter_mut().map(|(_, old)| old)) {
+            old.write_blanks(old.len(), self.blank);
+        }
+    }
+
     // Coalesce consecutive edits or resizes. Apply one before the other
     // so an erase always addresses the layout it was issued in.
     pub(super) fn apply(&mut self) {
@@ -1471,15 +1540,15 @@ impl<T> ObservedOutput<T> {
             Some(OutputChange::Blanks(row, first, rest, keep_wrap)) => {
                 let blank = self.blank;
                 if let Some(old) = self.saved_mut(row) {
-                    let len = old.hashes.len();
+                    let len = old.len();
                     let mut span = first.clone();
                     for cols in std::iter::once(first).chain(rest) {
                         span.start = span.start.min(cols.start);
                         span.end = span.end.max(cols.end);
-                        old.hashes[cols.start.min(len)..cols.end.min(len)].fill(blank);
+                        old.clear(&cols, blank);
                     }
                     if keep_wrap {
-                        old.edit_margin(span.start, span.end, blank);
+                        old.edit_margin(span.start, span.end);
                     } else {
                         old.wrapped &= len == 1 && span.start == 0 || span.end < len;
                     }
@@ -1647,7 +1716,7 @@ impl<T> ObservedOutput<T> {
                                 joined = reply.start;
                             }
                         }
-                        reply.end = saved.len() + part.reply_end;
+                        reply.end = saved.len() + part.reply_end as usize;
                         margin_stop = part.margin_stop;
                     }
                     // Blanks before the first edit on a row are original spaces.
@@ -1692,6 +1761,7 @@ impl<T> ObservedOutput<T> {
                 let mut part = PreviousRow {
                     wrapped: end.wraps && hashes.len() >= width,
                     hashes: hashes.by_ref().take(width).collect(),
+                    blanks: 0,
                     boundary: column.filter(|at| *at < width),
                     joined: joined.min(width),
                     continuation: continuation.min(width) as u32,
@@ -1701,7 +1771,7 @@ impl<T> ObservedOutput<T> {
                     reply_end: if reply.start >= width {
                         0
                     } else {
-                        reply.end.min(width)
+                        reply.end.min(width) as u32
                     },
                     margin_stop,
                     margin_wrap: false,
@@ -2044,14 +2114,24 @@ impl Grid<Cell> {
     ) {
         let dest = self.document_row(line);
         let from = source.map(|line| self.document_row(line));
-        // A wrap at the bottom margin moves its own row up before it is recorded.
-        if let Some(write) = &mut self.output.as_mut().unwrap().rewrite
-            && from == Some(write.row)
-            && self.raw[line][Column(cols.end - 1)]
-                .flags
-                .contains(Flags::PARTIAL_WRAPLINE)
-        {
-            write.row = dest;
+        let output = self.output.as_mut().unwrap();
+        let moves = |old: &PreviousRow| {
+            let at = if old.margin_start {
+                old.joined
+            } else {
+                (old.reply_end as usize).wrapping_sub(1)
+            };
+            old.has_margin() && cols.contains(&at)
+        };
+        let arrives = from.is_some_and(|row| output.previous(row).is_some_and(moves));
+        // Text being written moves too, as when it wraps at the bottom margin.
+        if let Some(write) = &mut output.rewrite {
+            let inside = cols.contains(&(write.next as usize).wrapping_sub(1));
+            if inside && from == Some(write.row) {
+                write.row = dest;
+            } else if write.row == dest && (inside || arrives) {
+                output.rewrite = None;
+            }
         }
         let output = self.output.as_ref().unwrap();
         let save_split = split && before.is_some();
@@ -2061,7 +2141,7 @@ impl Grid<Cell> {
         let mut old = VecDeque::from([previous]);
         let mut changed = source.is_none();
         let mut crossed = false;
-        let mut reply = old[0].has_margin();
+        let mut reply = moves(&old[0]);
         if let Some(line) = source {
             let at = self.document_row(line);
             changed = output.changes.iter().any(|dirty| dirty.contains(&at));
@@ -2075,7 +2155,7 @@ impl Grid<Cell> {
                 None if !visible && !output.distant_row(at) => PreviousRow::default(),
                 _ => capture(),
             });
-            reply |= old[1].has_margin();
+            reply |= moves(&old[1]);
             // Moving unchanged cells must not pull an edit boundary into the margins.
             let clean = !crossed && !old[1].boundary.is_some_and(|at| cols.contains(&at));
             let mut current = None;
@@ -2114,23 +2194,22 @@ impl Grid<Cell> {
                 .skip(cols.start)
                 .any(|(i, hash)| *hash != output.blank && moved.hashes.get(i) != Some(hash));
         }
-        // A reply between the margins moves with its columns.
+        // A reply between the margins moves with its columns. One beside them stays.
         if reply {
-            let from = old
-                .drain(1..)
-                .find(|old| old.has_margin() && old.reply_end <= cols.end)
-                .unwrap_or_default();
+            let from = old.drain(1..).find(moves).unwrap_or_default();
             moved.edited |= from.edited;
             moved.crossed |= crossed && from.reply_end != 0;
-            moved.reply_end = from.reply_end;
+            moved.reply_end = from.reply_end.min(cols.end as u32);
             moved.margin_start = false;
             moved.margin_wrap = from.margin_wrap;
             moved.continues_reply = from.continues_reply;
             if from.continues_reply {
-                moved.continue_at(from.joined.max(cols.start), output.blank);
+                moved.continue_at(from.joined.max(cols.start));
             } else if from.margin_wrap {
                 moved.boundary = from.boundary.map(|at| at.max(cols.start));
             }
+        } else if moved.has_margin() && cols.end < moved.reply_end as usize {
+            moved.boundary = moved.boundary.map(|at| at.max(cols.end));
         }
         let output = self.output.as_mut().unwrap();
         if changed || crossed {
@@ -2141,15 +2220,17 @@ impl Grid<Cell> {
         }
         let saved = output.saved_rows();
         if saved.contains(&dest) {
-            if !output.bottom_capped && source.is_some() && !moved.hashes.is_empty() {
+            if !output.bottom_capped && source.is_some() && moved.len() != 0 {
                 output.bottom = output.bottom.max(dest + 1);
             }
             output.set_previous(dest, moved);
         } else {
-            let matches = !reply && moved.hashes == output.capture.unwrap()(&self.raw[line]).hashes;
+            let matches = !reply
+                && !moved.has_margin()
+                && moved.hashes == output.capture.unwrap()(&self.raw[line]).hashes;
             if !matches
-                || !output.untouched(dest) && !moved.hashes.is_empty()
-                || moved.boundary.is_some_and(|at| at < moved.hashes.len())
+                || !output.untouched(dest) && moved.len() != 0
+                || moved.boundary.is_some_and(|at| at < moved.len())
             {
                 moved.margin_only = matches && output.distant_row(dest);
                 output.save_distant(dest, moved, saved.end);
@@ -2187,12 +2268,11 @@ impl<T> Grid<T> {
             old.margin_only = false;
             if shift == 0 {
                 if keep_wrap {
-                    old.edit_margin(cols.start, cols.end, output.blank);
+                    old.edit_margin(cols.start, cols.end);
                 }
-                let end = cols.end.min(old.hashes.len());
-                old.wrapped &= keep_wrap || end < old.hashes.len();
+                old.wrapped &= keep_wrap || cols.end < old.len();
                 old.margin_stop &= old.wrapped;
-                old.hashes[cols.start.min(end)..end].fill(output.blank);
+                old.clear(&cols, output.blank);
                 old.edited_from(cols.start, output.blank);
                 return;
             }
@@ -2318,13 +2398,7 @@ impl Grid<Cell> {
         }
         let output = self.output.as_mut().unwrap();
         output.apply();
-        if let Some(write) = output.rewrite
-            && output
-                .wrapped_reply(write.row)
-                .is_some_and(|prev| prev.margin_wrap)
-        {
-            output.save_continuation(write.row);
-        }
+        output.save_margin_reply();
         if let Some(rows) = self.mark_completed(rows) {
             if self.after_break <= rows.end {
                 self.after_break = rows.start;
@@ -3324,7 +3398,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                     old.joined = old.joined.saturating_sub(count);
                     old.continuation = old.continuation.saturating_sub(count as u32);
                     old.edit_start = old.edit_start.saturating_sub(count as u32);
-                    old.reply_end = old.reply_end.saturating_sub(count);
+                    old.reply_end = old.reply_end.saturating_sub(count as u32);
                     lost -= count;
                     if lost == 0 || !old.wrapped {
                         break;
@@ -3352,7 +3426,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         prefix.reverse();
         saved.boundary = saved.boundary.map(|at| at + width);
         if saved.reply_end != 0 {
-            saved.reply_end += width;
+            saved.reply_end += width as u32;
         }
         saved.joined += width;
         saved.edit_start = saved.edit_start.saturating_add(width as u32);

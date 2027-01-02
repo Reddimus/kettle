@@ -2057,6 +2057,11 @@ impl<T> Term<T> {
                 .flags
                 .insert(Flags::PARTIAL_WRAPLINE);
             if from.is_some() {
+                // A later margin change moves the flag above, but not the end of a reply.
+                let point = self.grid.cursor.point;
+                self.grid.row_mut_unobserved(line)[point.column]
+                    .flags
+                    .insert(Flags::REPLY_WRAP);
                 let edge = margins.end - 1..margins.end;
                 self.grid.text_changed(line, edge, revision);
             }

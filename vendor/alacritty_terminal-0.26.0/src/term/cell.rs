@@ -41,6 +41,7 @@ bitflags! {
         const COMMAND_ECHO              = 1 << 21;
         const COMPLETED_OUTPUT          = 1 << 22;
         const COLD_ECHO                 = 1 << 23;
+        const REPLY_WRAP                = 1 << 24;
         const ALL_UNDERLINES            = Self::UNDERLINE.bits() | Self::DOUBLE_UNDERLINE.bits()
                                         | Self::UNDERCURL.bits() | Self::DOTTED_UNDERLINE.bits()
                                         | Self::DASHED_UNDERLINE.bits();
@@ -650,6 +651,11 @@ thread_local! {
     pub(crate) static SCANNED_CELLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+pub(crate) fn count_scanned(_cells: usize) {
+    #[cfg(test)]
+    SCANNED_CELLS.set(SCANNED_CELLS.get() + _cells);
+}
+
 impl grid::Row<Cell> {
     /// Columns the output reader follows, including both cells of a wide
     /// character but excluding the padding before a wide character wraps.
@@ -677,8 +683,7 @@ impl grid::Row<Cell> {
         kind: fn(&Cell) -> bool,
     ) -> impl ExactSizeIterator<Item = bool> + DoubleEndedIterator {
         self.stored().iter().map(move |cell| {
-            #[cfg(test)]
-            SCANNED_CELLS.set(SCANNED_CELLS.get() + 1);
+            count_scanned(1);
             kind(cell)
         })
     }

@@ -127,6 +127,10 @@ fn repeated_edits_do_not_rescan_the_row() {
         ("", "\x1b[1;1024H \t"),
         ("", "\x1b[1;1024H\u{754c}"),
         ("", "\x1b[1;1024Ha\x1b[1;1024H  "),
+        // Saving and dropping the blanks before a wrap counts as a scan.
+        ("", "\x1b[1;1024Ha\t\x1b[1;1024H \t"),
+        ("", "\x1b[1;1024Ha \x1b[1;1024H  "),
+        ("", "\x1b[1;1024Ha\t\x1b[1;1024H\x1b[K\rz\r\x1b[X"),
         ("\x1b[1024GZ\x1b[?69h\x1b[2;1023s", "\x1b[1;1023H  "),
         // The row below is scanned once, whether or not it has text.
         ("\x1b[2H\x1b[2K\x1b[H", "\x1b[1;1024Ha "),

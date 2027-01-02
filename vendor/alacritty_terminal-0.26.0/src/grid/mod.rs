@@ -1487,10 +1487,20 @@ impl Grid<Cell> {
                 }
             });
         let previous = output.resume_rewrite(row, point.column);
-        let starts = point.column == 0 || point.column == margins.start;
-        let continued = previous.filter(|write| !starts && point.column.0 <= write.next as usize);
-        let start = continued.map_or(point.column.0 as i32, |write| write.start);
-        let rewrite = starts || continued.is_some() || may_wrap;
+        let starts = (point.column == 0 || point.column == margins.start)
+            .then(|| output.reply_start(row, point.column.0..past))
+            .flatten();
+        let continued =
+            previous.filter(|write| starts.is_none() && point.column.0 <= write.next as usize);
+        let start = starts.or(continued.map(|write| write.start));
+        let mut rewrite = start.is_some();
+        if !rewrite && may_wrap {
+            output.save_margin_reply();
+            // Text beside a reply between the margins is not part of it.
+            rewrite = output.previous(row).is_none_or(|old| {
+                !old.has_margin() || margins.end < self.columns && old.joined <= point.column.0
+            });
+        }
         if !rewrite {
             output.save_continuation(row);
         }
@@ -1498,8 +1508,8 @@ impl Grid<Cell> {
             row,
             next,
             end: continued.map_or(next, |write| write.end.max(next)),
-            start,
-            left: margins.start.0 as u32,
+            start: start.unwrap_or(point.column.0 as i32),
+            left: continued.map_or(margins.start.0 as u32, |write| write.left),
         });
         let mut redraw = row < self.after_break && !output.redrawing(row);
         // At column zero, even an append can change how a continuation joins.
@@ -1642,7 +1652,7 @@ impl Grid<Cell> {
                 && i + 2 < self.columns;
             let overwrite_next =
                 split_wide || split_next || next.is_some_and(|cell| !cell.matches_text(' ', &[]));
-            let split_reply = start <= 0 && (split_wide || split_next);
+            let split_reply = start.is_some_and(|at| at <= 0) && (split_wide || split_next);
             if edit && !split_reply {
                 let start = i.saturating_sub(usize::from(spacer));
                 let end = i + 1 + usize::from(overwrite_next) + usize::from(split_next);
@@ -1671,13 +1681,8 @@ impl Grid<Cell> {
                         output.overwrite(row, 0);
                     }
                 }
-                if rewrite
-                    && flags.contains(Flags::WIDE_CHAR)
-                    && let Some(old) = output.previous_mut(row)
-                    && let Some(spacer) = old.hashes.get_mut(i + 1)
-                {
-                    // One-column reflow drops the new glyph's spacer.
-                    *spacer = PreviousRow::WIDE_SPACER;
+                if rewrite && flags.contains(Flags::WIDE_CHAR) {
+                    output.save_spacer(row, i + 1);
                 }
             }
         }

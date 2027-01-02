@@ -124,7 +124,7 @@ fn unread_from(old: &PreviousRow, cells: &Row<Cell>, archived: bool) -> (usize, 
     let unchanged = matching == len;
     // A reply can extend past blanked cells. A later cursor jump can also
     // append text beyond a shorter reply, leaving its prefix unchanged.
-    let extends_prefix = !unchanged && (old.continues_reply || old.reply_end > matching);
+    let extends_prefix = !unchanged && (old.continues_reply || old.reply_end as usize > matching);
     let pending =
         old.reply_end != 0 && !old.margin_stop && (old.boundary.is_none() || extends_prefix);
     let from = if matching == n && !pending {
@@ -526,7 +526,7 @@ fn read_output(grid: &Grid<Cell>, input: Option<u64>, saved: &mut ObservedOutput
         }
         let mut end = cells.len();
         let from = if let Some(old) = old {
-            let reply = old.reply_end;
+            let reply = old.reply_end as usize;
             if reply > 0
                 && (reply < old.hashes.len() || old.margin_wrap)
                 && prefixes(cells)
@@ -534,11 +534,11 @@ fn read_output(grid: &Grid<Cell>, input: Option<u64>, saved: &mut ObservedOutput
                     .eq(old.hashes.iter().skip(reply).copied())
             {
                 end = reply;
-                // A later margin change moves this flag to another column.
                 wraps |= old.margin_wrap
                     && cells
                         .into_iter()
-                        .any(|cell| cell.flags.contains(Flags::PARTIAL_WRAPLINE));
+                        .nth(reply - 1)
+                        .is_some_and(|cell| cell.flags.contains(Flags::REPLY_WRAP));
             }
             // After a wide glyph is blanked, the matching prefix belongs
             // to the reply only if a later wrap contains a replacement.
@@ -2313,6 +2313,14 @@ mod tests {
         }
     }
 
+    #[test]
+    fn erasing_letters_on_both_rows_of_a_wrapped_reply_keeps_it_whole() {
+        let row = "x".repeat(40);
+        let mut read = focused_reader(4, "\r\nmail\x1b[H");
+        let out = read(&format!("{row}mail\x1b[2;4H\x1b[X\x1b[H\x1b[X\x1b[3H"));
+        assert_eq!(out, NewOutput::Lines(vec![format!("{}mai", &row[1..])]));
+    }
+
     fn after_distant_reflow(
         width: usize,
         height: usize,
@@ -2354,9 +2362,9 @@ mod tests {
     #[test]
     fn a_reply_that_wraps_between_margins_is_read_without_the_text_beside_it() {
         let margins = "\x1b[?69h\x1b[3;6s";
-        let plain = format!("\x1b[2;3Hmail{margins}\x1b[1;3H");
+        let plain = format!("\x1b[2;3Hmail\r\nX{margins}\x1b[1;3H");
         let blanked = format!("\x1b[1;3Hxabc\x1b[2;3Hmail{margins}\x1b[1;3H");
-        let sides = format!("AA    BB\r\nXXmailYY\r\nX{margins}\x1b[1;3H");
+        let sides = format!("AA    BB\r\nXXmailYY\r\nPPnextQQ{margins}\x1b[1;3H");
         let bottom = format!("\x1b[2HXX\r\nXXmail{margins}\x1b[1;3r\x1b[2;3H");
         let distant = format!("\x1b[202HXXmailYY{margins}\x1b[H");
         for (height, initial, write, expected) in [
@@ -2378,6 +2386,26 @@ mod tests {
             (4, &bottom, "mail1234mail\r\n\x1b[4H", "1234mail"),
             (4, &bottom, "1234mail\x1b[S\x1b[4H", "1234mail"),
             (205, &distant, "\x1b[201;3H1234mail\x1b[204H", "1234mail"),
+            // A later edit beside the reply leaves it whole unless it adds text.
+            (4, &sides, "1234mail\x1b[2HZ\x1b[3H", "1234\nZXmail"),
+            (4, &sides, "1234mail\x1b[2H \x1b[3H", "1234mail"),
+            (4, &sides, "1234mail\x1b[H\x1b[X\x1b[3H", "1234mail"),
+            (4, &sides, "1234mail\x1b[2;40H \x1b[3H", "1234mail"),
+            (4, &sides, "1234m\x1b[2;6Hx\x1b[3H", "1234maix"),
+            (
+                4,
+                &sides,
+                "1234mailnext\x1b[2;7HC\x1b[4H",
+                "1234mailCY\nnext",
+            ),
+            (
+                4,
+                &sides,
+                "1234mail\x1b[1;7H\x1b[K\x1b[?69l\x1b[3;4r\x1b[T\x1b[4H",
+                "1234mail",
+            ),
+            // The next row can be blank.
+            (5, &plain, "\x1b[3;3H1234mail\x1b[5H", "1234mail"),
         ] {
             let mut read = focused_reader(height, initial);
             let expected = expected.lines().map(str::to_owned).collect();
@@ -2385,7 +2413,58 @@ mod tests {
         }
         let mut read = focused_reader(4, &sides);
         assert_eq!(read("1234m"), NewOutput::Lines(vec!["1234".into()]));
-        assert_eq!(read("ail\r\n"), NewOutput::Lines(vec!["mail".into()]));
+        assert_eq!(
+            read("ail\x1b[2H\x1b[X\x1b[3H"),
+            NewOutput::Lines(vec!["mail".into()])
+        );
+    }
+
+    #[test]
+    fn a_margin_scroll_moves_only_the_replies_between_its_margins() {
+        let margins = "\x1b[?69h\x1b[3;6s";
+        let sides = format!("AA    BB\r\nXXmailYY\r\nPPnextQQ{margins}\x1b[1;3H");
+        let bottom = format!("\x1b[2HXX\r\nXXmail{margins}\x1b[1;3r\x1b[2;3H");
+        let distant = format!("\x1b[202HXXmailYY{margins}\x1b[H");
+        for (height, initial, write, expected) in [
+            (4, &sides, "1234mail\x1b[1;2s\x1b[S\x1b[3H", "1234mail"),
+            (4, &sides, "1234mail\x1b[7;8s\x1b[T\x1b[3H", "1234mail"),
+            (
+                4,
+                &sides,
+                "1234mail\x1b[1;3H56\x1b[1;2s\x1b[T\x1b[3H",
+                "5634mail",
+            ),
+            (
+                205,
+                &distant,
+                "\x1b[201;3H1234mail\x1b[1;2s\x1b[S\x1b[204H",
+                "1234mail",
+            ),
+            (4, &sides, "1234mail\x1b[M\x1b[3H", "1234"),
+            // Edits beside a reply stay on their own rows.
+            (
+                4,
+                &bottom,
+                "1234mail\x1b[2HZ\x1b[1H\x1b[S\x1b[4H",
+                "1234\nZXmail",
+            ),
+            (
+                4,
+                &sides,
+                "1234mailnext\x1b[1;2s\x1b[2HZQ\x1b[3;6s\x1b[S\x1b[4H",
+                "mail\nZQnext",
+            ),
+            (
+                4,
+                &sides,
+                "\x1b[2;3H1234next\x1b[?69l\x1b[3;7HZ\x1b[?69h\x1b[3;6s\x1b[S\x1b[4H",
+                "1234next\nZQ",
+            ),
+        ] {
+            let mut read = focused_reader(height, initial);
+            let expected = expected.lines().map(str::to_owned).collect();
+            assert_eq!(read(write), NewOutput::Lines(expected), "{write:?}");
+        }
     }
 
     #[test]
