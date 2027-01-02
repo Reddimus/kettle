@@ -652,10 +652,12 @@ impl grid::Row<Cell> {
     }
 
     // An echoed command is input, so it does not count.
-    pub(crate) fn has_output(&self) -> bool {
-        self[..Column(self.occ)]
-            .iter()
-            .any(|cell| cell.has_text() && !cell.flags.contains(Flags::COMMAND_ECHO))
+    pub(crate) fn first_output(&self) -> Option<usize> {
+        self[..Column(self.occ)].iter().position(|cell| {
+            #[cfg(test)]
+            SCANNED_CELLS.set(SCANNED_CELLS.get() + 1);
+            cell.has_text() && !cell.flags.contains(Flags::COMMAND_ECHO)
+        })
     }
 
     // Read the stored cells rather than slice the row: a history row may be compact.

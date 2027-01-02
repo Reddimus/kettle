@@ -2052,9 +2052,14 @@ impl<T> Term<T> {
         } else {
             self.may_have_partial_wraps = true;
             let line = self.grid.cursor.point.line;
+            let revision = self.grid.revision();
             self.grid.row_mut_unobserved(line)[margins.end - 1]
                 .flags
                 .insert(Flags::PARTIAL_WRAPLINE);
+            if from.is_some() {
+                let edge = margins.end - 1..margins.end;
+                self.grid.text_changed(line, edge, revision);
+            }
         }
 
         if self.grid.cursor.point.line + 1 >= self.scroll_region.end {

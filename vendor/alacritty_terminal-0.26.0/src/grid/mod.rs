@@ -31,6 +31,7 @@ mod tests;
 
 #[cfg(any(test, feature = "fuzzing"))]
 pub use self::cold::store::unbounded_cold_reads;
+use self::output::TextColumns;
 pub use self::output::{ObservedOutput, OutputSnapshot, PreviousRow};
 pub use self::row::{Row, RowIter};
 pub use self::rows::{RowEnd, RowEnds};
@@ -501,16 +502,20 @@ impl Grid<Cell> {
             None
         };
         let echo = self.marked_line.open && self.marked_line.end == from;
-        let below = &self.raw[self.cursor.point.line];
-        let output_below = !echo && below.has_output();
+        let line = self.cursor.point.line;
+        let (below, revision) = (&self.raw[line], self.revision.0);
+        let output_below = |text: &mut TextColumns| !echo && text.has_output(line, revision, below);
         let output = self.output.as_mut().unwrap();
         // Wrapping at a scroll margin moves the row up instead of the cursor down.
         if let Some(write) = output.rewrite
             && write.row + 1 == next
         {
-            output.save_reply(write.row, wrap.map(|cells| (cells, output_below)));
+            output.save_reply(write.row, wrap.map(|cells| (cells, &output_below as _)));
             // Repeating the letters already on a distant row changes no cells, so save it first.
-            if output_below && output.rewrite.is_some() {
+            if output.rewrite.is_some()
+                && output.unsaved(next)
+                && output_below(&mut output.measured)
+            {
                 output.remember(next, below);
             }
             output.rewrite = Some(Rewrite {
@@ -1448,8 +1453,11 @@ impl Grid<Cell> {
         let next = (past + usize::from(flags.contains(Flags::WIDE_CHAR))) as u32;
         // Resuming can apply a pending layout change, which hides a possible wrap.
         let may_wrap = next as usize == self.columns
-            && output.may_continue(row, || {
-                point.line < self.lines - 1 && self.raw[point.line + 1].has_output()
+            && output.may_continue(row, |text| {
+                let below = point.line + 1;
+                // `printing` has already moved on to the revision of this write.
+                let revision = self.revision.0.wrapping_add(1);
+                below < self.lines && text.has_output(below, revision, &self.raw[below])
             });
         let previous = output.resume_rewrite(row, point.column);
         let continued =

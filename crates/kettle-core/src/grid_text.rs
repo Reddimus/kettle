@@ -2324,6 +2324,23 @@ mod tests {
     }
 
     #[test]
+    fn a_reply_wraps_onto_text_added_below_since_the_last_write() {
+        let row = "x".repeat(40);
+        let (mut term, mut parser, mut history) = output_reader(40, 205);
+        let initial = format!("\x1b[201H{}\x1b[H", &row[2..]);
+        parser.advance(&mut term, initial.as_bytes());
+        history.read(term.output_snapshot(), None, None);
+        // The first write at the right margin is above a blank row.
+        parser.advance(&mut term, b"\x1b[201;40Ha\x1b[202Hmail\x1b[201;40H\x1b[X");
+        parser.advance(&mut term, b"\x1b[H");
+        let (seen, _) = history.read(term.output_snapshot(), None, None);
+        let reply = format!("\x1b[201H{row}mail\x1b[204H");
+        parser.advance(&mut term, reply.as_bytes());
+        let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+        assert_eq!(out, NewOutput::Lines(vec!["xxmail".into()]));
+    }
+
+    #[test]
     fn widening_a_distant_wrapped_line_preserves_an_edit_to_its_second_row() {
         let height = OUTPUT_READ_ROWS as usize + 5;
         let out = after_distant_reflow(

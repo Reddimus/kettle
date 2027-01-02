@@ -122,16 +122,43 @@ fn repeated_edits_do_not_rescan_the_row() {
         ("", "\rx\x1b[1;1;1;1;1$r\r\x1b[X"),
         ("", "\rx\x1b[1;1;1;1$t\r\x1b[X"),
         ("", "\r\u{754c}x\x08\x1b[X"),
+        // The row below is scanned once, whether or not it has text.
+        ("\x1b[2H\x1b[2K\x1b[H", "\x1b[1;1024Ha "),
+        ("", "\x1b[1;1024Ha \x1b[2;1024Hb"),
+        ("\x1b[202H\x1b[2K\x1b[H", "\x1b[201;1024Ha "),
+        ("\x1b[202;1024HX\x1b[H", "\x1b[201;1024H  "),
+        (
+            "\x1b[202H\x1b[2K\x1b[?69h\x1b[2;1024s\x1b[H",
+            "\x1b[201;1024Ha ",
+        ),
+        (
+            "\x1b[202H\x1b[2K\x1b[H",
+            "\x1b[201;1024Ha\x1b[201;1024H\x1b[X",
+        ),
+        (
+            "\x1b[201;1024HX\x1b[H\x1b[?7l",
+            "\x1b[200;1024Ha\x1b[200;1024Hb",
+        ),
     ] {
-        let mut term = Term::new(Default::default(), &TermSize::new(width, 4), VoidListener);
-        let mut parser: Processor = Processor::new();
-        parser.advance(&mut term, initial.as_bytes());
-        term.output_snapshot()
-            .read(false, 1, |_| PreviousRow::default(), |_, _| {});
-        SCANNED_CELLS.set(0);
-        parser.advance(&mut term, edit.repeat(width).as_bytes());
-        let scanned = SCANNED_CELLS.get();
-        assert!(scanned <= 2 * width, "{edit:?}: {scanned} cells");
+        for height in [4, 205] {
+            let mut term = Term::new(
+                Default::default(),
+                &TermSize::new(width, height),
+                VoidListener,
+            );
+            let mut parser: Processor = Processor::new();
+            parser.advance(&mut term, initial.as_bytes());
+            let capture = |_: &Row<Cell>| PreviousRow::default();
+            term.output_snapshot().read(false, 1, capture, |_, output| {
+                // The second row had text when it was read.
+                output.rows = vec![PreviousRow::default(); 2].into();
+                output.rows[1].hashes.push(2);
+            });
+            SCANNED_CELLS.set(0);
+            parser.advance(&mut term, edit.repeat(width).as_bytes());
+            let scanned = SCANNED_CELLS.get();
+            assert!(scanned <= 3 * width, "{height} {edit:?}: {scanned}");
+        }
     }
 }
 
@@ -164,18 +191,30 @@ fn edits_keep_the_measured_length_exact() {
                 "\x1b[P",
                 "\x1b[@",
                 "\x1b[2*x",
+                "\x1b[S",
+                "\x1b[?69l",
+                &format!("\x1b[?69h\x1b[{};{}s", left.min(right), left.max(right)),
                 &format!("\x1b[1;{left}H"),
+                &format!("\x1b[2;{left}H"),
                 &format!("\x1b[1;{left};1;{right};1$r"),
                 &format!("\x1b[1;{left};1;{right}$z"),
                 &format!("\x1b[1;{left};1;{right}${{"),
                 &format!("\x1b[88;1;{left};1;{right}$x"),
                 &format!("\x1b[1;{left};1;{right};1;1;{}$v", 1 + next(width)),
-            ][next(18)]
+            ][next(22)]
             .to_owned();
+            if next(20) == 0 {
+                term.mark_cursor_line();
+            }
             parser.advance(&mut term, edit.as_bytes());
             // An empty edit always needs the whole row's length.
             let length = term.grid_mut().edited_length(Line(0), Column(0)..Column(0));
             assert_eq!(length, term.grid()[Line(0)].output_length(), "{edit:?}");
+            let grid = term.grid_mut();
+            let (below, revision) = (&grid.raw[Line(1)], grid.revision.0);
+            let measured = &mut grid.output.as_mut().unwrap().measured;
+            let shown = measured.has_output(Line(1), revision, below);
+            assert_eq!(shown, below.first_output().is_some(), "{edit:?}");
         }
     }
 }

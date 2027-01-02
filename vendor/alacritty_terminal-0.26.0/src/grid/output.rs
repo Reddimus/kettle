@@ -531,14 +531,18 @@ impl Evicted {
 // Text on the last line measured. Most lines are measured once, so only another
 // edit to the same line fills the bits that save rescanning it.
 #[derive(Clone, Debug, Default)]
-struct TextColumns {
+pub(super) struct TextColumns {
     revision: u64,
     line: Line,
     // One bit per column.
     bits: Vec<u64>,
     // One bit per word above.
     summary: Vec<u64>,
+    // A column with output on the last line checked, if it had any at this revision.
+    shown: Option<(Line, u64, Option<usize>)>,
 }
+
+type OutputCheck<'a> = &'a dyn Fn(&mut TextColumns) -> bool;
 
 impl TextColumns {
     fn set(&mut self, start: Column, text: impl Iterator<Item = bool>) {
@@ -562,14 +566,38 @@ impl TextColumns {
         line: Line,
         revisions: Range<u64>,
         start: Column,
-        text: impl Iterator<Item = bool>,
+        text: impl Iterator<Item = bool> + Clone,
     ) {
+        // The last check holds until an edit reaches the output it found, or adds some.
+        if let Some((at, revision, output)) = &mut self.shown
+            && *revision == revisions.start
+            && (*at != line
+                || match *output {
+                    Some(column) => {
+                        column < start.0 || text.clone().nth(column - start.0).is_none()
+                    }
+                    None => !text.clone().any(|text| text),
+                })
+        {
+            *revision = revisions.end;
+        }
         if (self.line, self.revision) == (line, revisions.start) {
             self.revision = revisions.end;
             if !self.bits.is_empty() {
                 self.set(start, text);
             }
         }
+    }
+
+    // Each write at the right margin checks the row below. Any edit that `update` does
+    // not see makes the next check scan that row again.
+    pub(super) fn has_output(&mut self, line: Line, revision: u64, cells: &Row<Cell>) -> bool {
+        let known = self
+            .shown
+            .filter(|&(at, current, _)| (at, current) == (line, revision));
+        let output = known.map_or_else(|| cells.first_output(), |(.., output)| output);
+        self.shown = Some((line, revision, output));
+        output.is_some()
     }
 
     fn length(&self) -> Column {
@@ -600,7 +628,7 @@ pub struct ObservedOutput<T = Cell> {
     pub(super) repaint: Option<Box<super::Repaint>>,
     pub(super) displaced_blank: bool,
     pub(super) rewrite: Option<Rewrite>,
-    measured: TextColumns,
+    pub(super) measured: TextColumns,
     // Rows past a discarded command must stay unread across refreshes.
     bottom_capped: bool,
     reflowed: bool,
@@ -623,7 +651,12 @@ pub(super) fn merge_range(ranges: &mut Vec<Range<u64>>, rows: Range<u64>) {
 impl Grid<Cell> {
     // The caller writes this text next, advancing the revision once. Any other
     // mutation (including wide-cell repairs) makes the next edit rescan the line.
-    pub(crate) fn printing(&mut self, line: Line, start: Column, text: impl Iterator<Item = char>) {
+    pub(crate) fn printing(
+        &mut self,
+        line: Line,
+        start: Column,
+        text: impl Iterator<Item = char> + Clone,
+    ) {
         let revision = self.revision.0;
         self.output.as_mut().unwrap().measured.update(
             line,
@@ -935,14 +968,26 @@ impl<T> ObservedOutput<T> {
 
     // Whether the reader has heard text on this row. A distant row is not saved until
     // its first edit, so what it shows now is what the reader heard.
-    fn had_text(&self, row: u64, shows_output: impl FnOnce() -> bool) -> bool {
+    fn had_text(&mut self, row: u64, shows_output: impl FnOnce(&mut TextColumns) -> bool) -> bool {
         match self.previous(row) {
             Some(old) => !old.hashes.is_empty(),
-            None => self.distant_row(row) && shows_output(),
+            None => self.distant_row(row) && shows_output(&mut self.measured),
         }
     }
 
-    pub(super) fn may_continue(&self, row: u64, output_below: impl FnOnce() -> bool) -> bool {
+    // Whether `remember` has anything left to save on this row.
+    pub(super) fn unsaved(&self, row: u64) -> bool {
+        self.distant_row(row)
+            && self
+                .distant_index(row)
+                .is_none_or(|i| self.distant[i].1.margin_only)
+    }
+
+    pub(super) fn may_continue(
+        &mut self,
+        row: u64,
+        output_below: impl FnOnce(&mut TextColumns) -> bool,
+    ) -> bool {
         self.pending.is_some()
             || self.continues_reply(row)
             || self.had_text(row + 1, output_below)
@@ -966,8 +1011,8 @@ impl<T> ObservedOutput<T> {
         row >= self.saved_above().end || self.above.iter().any(|old| old.crossed)
     }
 
-    // A wrap carries the row's cells and whether there is output on the row below.
-    pub(super) fn save_reply(&mut self, row: u64, wrap: Option<(&[Cell], bool)>) {
+    // A wrap carries the row's cells and a check for output on the row below.
+    pub(super) fn save_reply(&mut self, row: u64, wrap: Option<(&[Cell], OutputCheck<'_>)>) {
         if let Some(write) = self.rewrite
             && write.row == row
             && (wrap.is_some() && self.may_be_unread(row)
@@ -986,12 +1031,13 @@ impl<T> ObservedOutput<T> {
                 .filter(|_| wrap.is_some() || write.end != 0);
             let continued = previous.is_some();
             let append = previous.is_some_and(|prev| prev.boundary.is_some() && !prev.edited);
-            let has_next = self.previous(row + 1).is_some();
-            let next_text = self.had_text(row + 1, || wrap.is_some_and(|(_, below)| below));
             // A rewrite at the reader can run past the last saved row.
             let extend = previous.is_some_and(|prev| {
                 row == self.reader + 1 || prev.continues_reply || prev.joined != 0
             });
+            let has_next = self.previous(row + 1).is_some();
+            let next_text =
+                self.had_text(row + 1, |text| wrap.is_some_and(|(_, below)| below(text)));
             // Blank rows at the end are not saved, but a wrap onto a distant row can start on one.
             let count = (row + 1).saturating_sub(self.reader) as usize;
             if (extend || next_text) && (self.rows.len() + 1..=OUTPUT_READ_ROWS).contains(&count) {
