@@ -67,6 +67,37 @@ fn repeated_edits_do_not_copy_the_saved_row() {
             row + &format!("Z\x1b[1;{width}H"),
             b"\x08\x1b[X".repeat(width),
         );
+        // Filling the last column again must not map the blanks before it.
+        let erase = format!("\x1b[1;{width};1;{width}$z");
+        let fill = format!("\x1b[2H\x1b[J\x1b[88;1;1;1;1$x{erase}\x1b[88;1;{width};1;{width}$x");
+        check(width, format!("a\x1b[{width}GZ"), fill.into_bytes());
+    }
+}
+
+#[test]
+fn moved_and_erased_cells_keep_the_saved_row_aligned() {
+    let capture = |cells: &Row<Cell>| PreviousRow {
+        hashes: cells.into_iter().map(|c| u64::from(c.c)).collect(),
+        ..PreviousRow::default()
+    };
+    let edits = ["X", "K", "P", "2P", "@", "2@"];
+    let mut term = Term::new(Default::default(), &TermSize::new(5, 1), VoidListener);
+    let mut parser: Processor = Processor::new();
+    for i in 0..30_usize.pow(3) {
+        let edit = |i| format!("\x1b[{}G\x1b[{}", 1 + i % 5, edits[i / 5]);
+        let batch = [i, i / 30, i / 900].map(|i| edit(i % 30)).concat();
+        parser.advance(&mut term, b"\x1b[2K\rabcde");
+        let snapshot = term.output_snapshot();
+        snapshot.read(false, u64::from(' '), capture, |_, _| {});
+        let row = capture(&term.grid()[Line(0)]);
+        term.grid_mut().output.as_mut().unwrap().rows = [row].into();
+        parser.advance(&mut term, batch.as_bytes());
+        // These edits add no text, so the saved row must match the screen.
+        let screen = capture(&term.grid()[Line(0)]).hashes;
+        let output = term.grid_mut().output.as_mut().unwrap();
+        let saved = &mut output.previous_mut(0).unwrap().hashes;
+        saved.resize(5, u64::from(' '));
+        assert_eq!(*saved, screen, "{batch:?}");
     }
 }
 

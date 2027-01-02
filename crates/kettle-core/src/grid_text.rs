@@ -2254,10 +2254,12 @@ mod tests {
         let row = "x".repeat(40);
         let wrapped = format!("\x1b[202H{}\r\nmail\x1b[4H", &row[2..]);
         let reply = format!("\x1b[202H{row}mail");
-        for (leave, above) in [
-            ("\x1b[5Hok\x1b[2;5r\x1b[3S\x1b[5H", vec!["ok".into()]),
-            ("\x1b[4Hok\x1b[2;5r\x1b[2S\x1b[5H", vec!["ok".into()]),
-            ("\x1b[H", vec![]),
+        for (before, leave, above) in [
+            ("", "\x1b[5Hok\x1b[2;5r\x1b[3S\x1b[5H", vec!["ok".into()]),
+            ("", "\x1b[4Hok\x1b[2;5r\x1b[2S\x1b[5H", vec!["ok".into()]),
+            ("\x1b[5Hok\x1b[2;5r\x1b[3S", "\x1b[5H", vec!["ok".into()]),
+            ("", "\x1b[2;5r\x1b[2S\x1b[5H", vec![]),
+            ("", "\x1b[H", vec![]),
         ] {
             for (initial, edit, expected) in [
                 ("\x1b[4H", "\x1b[202Hnew", vec!["new".into()]),
@@ -2266,10 +2268,23 @@ mod tests {
                 (old, "", vec![]),
             ] {
                 let mut read = focused_reader(205, initial);
-                let write = format!("{edit}{leave}");
+                let write = format!("{before}{edit}{leave}");
                 assert_eq!(read(&write), NewOutput::Lines(above.clone()));
                 assert_eq!(read("\x1b[204H"), NewOutput::Lines(expected), "{write:?}");
             }
+        }
+    }
+
+    #[test]
+    fn a_reply_wrapping_past_the_saved_rows_keeps_matching_letters() {
+        let row = "x".repeat(40);
+        let long = format!("{row}mail");
+        for (at, below) in [(200, "mail"), (200, &long), (201, "mail")] {
+            let initial = format!("\x1b[{at}H{}\r\n{below}\x1b[H", &row[2..]);
+            let mut read = focused_reader(205, &initial);
+            read(&format!("\x1b[{at}H{row}{below}\x1b[{at};3H"));
+            let reply = NewOutput::Lines(vec![format!("xx{below}")]);
+            assert_eq!(read("\x1b[204H"), reply, "{at} {below}");
         }
     }
 

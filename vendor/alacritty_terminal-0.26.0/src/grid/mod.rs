@@ -500,12 +500,22 @@ impl Grid<Cell> {
         } else {
             None
         };
+        let echo = self.marked_line.open && self.marked_line.end == from;
+        let below = &self.raw[self.cursor.point.line];
+        let output_below = !echo
+            && below[..Column(below.occ)]
+                .iter()
+                .any(|cell| cell.has_text() && !cell.flags.contains(Flags::COMMAND_ECHO));
         let output = self.output.as_mut().unwrap();
         // Wrapping at a scroll margin moves the row up instead of the cursor down.
         if let Some(write) = output.rewrite
             && write.row + 1 == next
         {
-            output.save_reply(write.row, wrap);
+            output.save_reply(write.row, wrap.map(|cells| (cells, output_below)));
+            // Repeating the letters already on a distant row changes no cells, so save it first.
+            if output_below && output.rewrite.is_some() {
+                output.remember(next, below);
+            }
             output.rewrite = Some(Rewrite {
                 row: next,
                 next: 0,
@@ -520,7 +530,7 @@ impl Grid<Cell> {
         {
             range.end = range.end.max(from + 2);
         }
-        if self.marked_line.open && self.marked_line.end == from {
+        if echo {
             // Finish marking a row before it falls outside the echo window.
             if next > self.marked_line.start + OUTPUT_READ_ROWS as u64 {
                 let leaving = next - OUTPUT_READ_ROWS as u64 - 1;

@@ -172,10 +172,17 @@ impl OutputRow {
             .map_or(mark, |(row, _)| row)
     }
 
-    fn shift(&mut self, cols: Range<usize>, shift: i32) {
-        if self.columns.is_empty() && self.keep <= cols.start {
+    fn shift(&mut self, mut cols: Range<usize>, shift: i32) {
+        let end = match self.columns.len() {
+            0 => 0,
+            len => self.edited + len,
+        };
+        // Columns from here on are already blank. Only an insertion can move text into them.
+        let blank = self.keep.max(end);
+        if blank <= cols.start {
             return;
         }
+        cols.end = cols.end.min(blank.saturating_add(shift.max(0) as usize));
         let range = self.edit(cols);
         if shift == 0 {
             // Backward erases can prepend one cell at a time, even after a scroll.
@@ -828,11 +835,15 @@ impl<T> ObservedOutput<T> {
         let blank = PreviousRow::default();
         let old = self.previous(row).unwrap_or(&blank);
         let current = self.capture.unwrap()(cells);
+        // The last row of a wrapped reply is not marked until the cursor leaves it.
+        let continues = old.continues_reply
+            || self.rewrite.is_some_and(|write| write.row == row)
+                && self.wrapped_reply(row).is_some();
         // A wrapped reply can repeat the letters already on a row. An echoed command
         // can fill the window without adding any output.
         if (current.hashes.len() != old.hashes.len()
             || !current.matches_prefix(&old.hashes)
-            || old.continues_reply
+            || continues
             || old.wraps_reply())
             && cells
                 .into_iter()
@@ -948,7 +959,8 @@ impl<T> ObservedOutput<T> {
         row >= self.saved_above().end || self.above.iter().any(|old| old.crossed)
     }
 
-    pub(super) fn save_reply(&mut self, row: u64, wrap: Option<&[Cell]>) {
+    // A wrap carries the row's cells and whether there is output on the row below.
+    pub(super) fn save_reply(&mut self, row: u64, wrap: Option<(&[Cell], bool)>) {
         if let Some(write) = self.rewrite
             && write.row == row
             && (wrap.is_some() && self.may_be_unread(row)
@@ -969,7 +981,10 @@ impl<T> ObservedOutput<T> {
             let append = previous.is_some_and(|prev| prev.boundary.is_some() && !prev.edited);
             let next = self.previous(row + 1);
             let has_next = next.is_some();
-            let next_text = next.is_some_and(|old| !old.hashes.is_empty());
+            let next_text = match next {
+                Some(old) => !old.hashes.is_empty(),
+                None => wrap.is_some_and(|(_, below)| below) && self.distant_row(row + 1),
+            };
             // A rewrite at the reader can run past the last saved row.
             let extend = previous.is_some_and(|prev| {
                 row == self.reader + 1 || prev.continues_reply || prev.joined != 0
@@ -990,7 +1005,7 @@ impl<T> ObservedOutput<T> {
             if let Some(old) = self.previous_mut(row)
                 && (row >= reader || old.crossed)
                 && (old.boundary == Some(0) && !old.hashes.is_empty()
-                    || wrap.is_some_and(|cells| {
+                    || wrap.is_some_and(|(cells, _)| {
                         old.edited && !old.hashes.is_empty()
                             || (next_text
                                 || old.boundary.is_none() && (old.hashes.is_empty() || has_next))
@@ -1002,7 +1017,7 @@ impl<T> ObservedOutput<T> {
                     || continued
                     || old.continues_reply)
             {
-                let end = wrap.map_or(write.end as usize, <[Cell]>::len);
+                let end = wrap.map_or(write.end as usize, |(cells, _)| cells.len());
                 // A rewrite can reach the margin even when the old text did not.
                 if wrap.is_some() {
                     if !old.continues_reply {
