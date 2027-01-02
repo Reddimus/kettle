@@ -38,6 +38,10 @@ bitflags! {
         const BLINK                     = 1 << 18;
         const GRAPHEME                  = 1 << 19;
         const OVERLINE                  = 1 << 20;
+        const COMMAND_ECHO              = 1 << 21;
+        const COMPLETED_OUTPUT          = 1 << 22;
+        const COLD_ECHO                 = 1 << 23;
+        const REPLY_WRAP                = 1 << 24;
         const ALL_UNDERLINES            = Self::UNDERLINE.bits() | Self::DOUBLE_UNDERLINE.bits()
                                         | Self::UNDERCURL.bits() | Self::DOTTED_UNDERLINE.bits()
                                         | Self::DASHED_UNDERLINE.bits();
@@ -350,6 +354,44 @@ impl Cell {
         self.extra.as_ref().map(|extra| extra.zerowidth.as_slice())
     }
 
+    pub(crate) fn has_text(&self) -> bool {
+        self.c != ' ' || self.zerowidth().is_some_and(|marks| !marks.is_empty())
+    }
+
+    // An echoed command is input, so it does not count.
+    pub(crate) fn has_output(&self) -> bool {
+        self.has_text() && !self.flags.contains(Flags::COMMAND_ECHO)
+    }
+
+    // A tab only moves the cursor, so a wrap over one starts no reply.
+    pub(crate) fn has_glyph(&self) -> bool {
+        !self.matches_text(' ', &[])
+    }
+
+    pub(crate) fn is_output_blank(&self) -> bool {
+        self.matches_output(' ', &[], Flags::empty())
+    }
+
+    pub(crate) fn is_completed_blank(&self) -> bool {
+        self.flags.contains(Flags::COMPLETED_OUTPUT) && self.is_output_blank()
+    }
+
+    pub(crate) fn matches_text(&self, c: char, marks: &[char]) -> bool {
+        (self.c == c || marks.is_empty() && matches!((self.c, c), ('\t', ' ') | (' ', '\t')))
+            && self.zerowidth().unwrap_or_default() == marks
+    }
+
+    pub(crate) fn matches_output(&self, c: char, marks: &[char], flags: Flags) -> bool {
+        self.matches_text(c, marks)
+            && !(self.flags ^ flags).intersects(
+                Flags::WRAPLINE
+                    | Flags::WIDE_CHAR
+                    | Flags::WIDE_CHAR_SPACER
+                    | Flags::LEADING_WIDE_CHAR_SPACER
+                    | Flags::COMMAND_ECHO,
+            )
+    }
+
     /// Write a new zerowidth character to this cell.
     ///
     /// Combining marks beyond [`MAX_ZEROWIDTH_PER_CELL`] are dropped. Without a
@@ -383,8 +425,9 @@ impl Cell {
     /// Remove all wide char data from a cell.
     #[inline(never)]
     pub fn clear_wide(&mut self) {
-        self.flags
-            .remove(Flags::WIDE_CHAR | Flags::PROTECTED | Flags::GRAPHEME);
+        self.flags.remove(
+            Flags::WIDE_CHAR | Flags::PROTECTED | Flags::GRAPHEME | Flags::COMPLETED_OUTPUT,
+        );
         if let Some(extra) = self.extra.as_mut() {
             Arc::make_mut(extra).zerowidth = Vec::new();
         }
@@ -549,6 +592,10 @@ impl GridCell for Cell {
             && self.extra.as_ref().map(|extra| extra.zerowidth.is_empty()) != Some(false)
     }
 
+    fn is_output_padding(&self) -> bool {
+        self.c == ' ' && !self.flags.contains(Flags::DRAWN) && self.is_empty()
+    }
+
     #[inline]
     fn flags(&self) -> &Flags {
         &self.flags
@@ -583,10 +630,63 @@ impl From<Color> for Cell {
     }
 }
 
+impl From<char> for Cell {
+    #[inline]
+    fn from(c: char) -> Self {
+        Self {
+            c,
+            ..Cell::default()
+        }
+    }
+}
+
 /// Get the length of occupied cells in a line.
 pub trait LineLength {
     /// Calculate the occupied line length.
     fn line_length(&self) -> Column;
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static SCANNED_CELLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+pub(crate) fn count_scanned(_cells: usize) {
+    #[cfg(test)]
+    SCANNED_CELLS.set(SCANNED_CELLS.get() + _cells);
+}
+
+impl grid::Row<Cell> {
+    /// Columns the output reader follows, including both cells of a wide
+    /// character but excluding the padding before a wide character wraps.
+    pub fn output_length(&self) -> Column {
+        self.output_end(self.line_length())
+    }
+
+    pub(crate) fn output_end(&self, length: Column) -> Column {
+        if length < self.len() && self[length].flags.contains(Flags::WIDE_CHAR_SPACER) {
+            length + 1
+        } else if length > 0
+            && self[length - 1]
+                .flags
+                .contains(Flags::LEADING_WIDE_CHAR_SPACER)
+        {
+            length - 1
+        } else {
+            length
+        }
+    }
+
+    // Read the stored cells rather than slice the row: a history row may be compact.
+    pub(crate) fn matching(
+        &self,
+        kind: fn(&Cell) -> bool,
+    ) -> impl ExactSizeIterator<Item = bool> + DoubleEndedIterator {
+        self.stored().iter().map(move |cell| {
+            count_scanned(1);
+            kind(cell)
+        })
+    }
 }
 
 impl LineLength for grid::Row<Cell> {
@@ -595,12 +695,8 @@ impl LineLength for grid::Row<Cell> {
             return Column(self.len());
         }
 
-        // Iterate the row rather than slice it: a history row may be compact.
-        self.into_iter()
-            .rposition(|cell| {
-                cell.c != ' '
-                    || cell.extra.as_ref().map(|extra| extra.zerowidth.is_empty()) == Some(false)
-            })
+        self.matching(Cell::has_text)
+            .rposition(|text| text)
             .map_or(Column(0), |index| Column(index + 1))
     }
 }

@@ -4626,6 +4626,16 @@ impl Mux {
     /// landed at. Pane ids can't collide: they're process-global
     /// (`NEXT_PANE_ID`), and a detached tab's ids left their source map.
     pub fn attach_tab(&mut self, dt: DetachedTab, at: Option<usize>) -> usize {
+        // Output history belongs to the previous window's reader.
+        for (_, pane) in &dt.panes {
+            if let Ok(mut term) = pane.term.term.lock() {
+                term.clear_output_observer();
+            }
+        }
+        self.restore_tab(dt, at.unwrap_or(self.tabs.len()))
+    }
+
+    pub(crate) fn restore_tab(&mut self, dt: DetachedTab, at: usize) -> usize {
         for (id, p) in dt.panes {
             debug_assert!(
                 !self.panes.contains_key(&id),
@@ -4648,7 +4658,7 @@ impl Mux {
                 drop(old);
             }
         }
-        let pos = at.unwrap_or(self.tabs.len()).min(self.tabs.len());
+        let pos = at.min(self.tabs.len());
         self.insert_tab(pos, dt.tab);
         self.touch_active_tab_seen();
         pos

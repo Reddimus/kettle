@@ -14,7 +14,7 @@ use log::{debug, trace};
 use unicode_width::UnicodeWidthChar;
 
 use crate::event::{Event, EventListener};
-use crate::grid::{Dimensions, Grid, GridIterator, Row, Scroll};
+use crate::grid::{Dimensions, Grid, GridIterator, OutputSnapshot, Row, Scroll};
 use crate::index::{self, Boundary, Column, Direction, Line, Point, Side};
 use crate::selection::{Selection, SelectionRange, SelectionType};
 use crate::term::cell::{Cell, Flags, HyperlinkBudget, LineLength};
@@ -1301,6 +1301,23 @@ impl<T> Term<T> {
         &self.grid
     }
 
+    /// Mark the cursor for the next read without interrupting a grapheme in progress.
+    pub fn output_snapshot(&mut self) -> OutputSnapshot<'_> {
+        self.grid.mark_output();
+        OutputSnapshot(&mut self.grid)
+    }
+
+    /// Stop tracking edits for the reader on both screens.
+    pub fn clear_output_observer(&mut self) {
+        self.grid.clear_output_observer();
+        self.inactive_grid.clear_output_observer();
+    }
+
+    /// Track soft wraps of the cursor line from now on, returning its document row.
+    pub fn mark_cursor_line(&mut self) -> u64 {
+        self.grid.mark_cursor_line()
+    }
+
     /// Oldest retained row of the screen hidden by the active one.
     pub fn inactive_history_origin(&self) -> u64 {
         self.inactive_grid.history_origin()
@@ -1384,7 +1401,6 @@ impl<T> Term<T> {
 
         // Reset scrolling region.
         self.scroll_region = Line(0)..Line(self.screen_lines() as i32);
-        self.relocate_partial_wraps(self.last_column());
         self.horizontal_margins = Column(0)..Column(self.columns());
 
         // Resize damage information.
@@ -1538,46 +1554,36 @@ impl<T> Term<T> {
             } else {
                 Column(self.columns())
             };
-            let row = &self.grid[Line(line)];
-            let affected_left = if columns.start > 0
-                && row[columns.start].flags.contains(Flags::WIDE_CHAR_SPACER)
-            {
-                columns.start - 1
-            } else {
-                columns.start
-            };
-            let affected_right = if columns.end < self.columns()
-                && row[columns.end - 1].flags.contains(Flags::WIDE_CHAR)
-            {
-                columns.end + 1
-            } else {
-                columns.end
-            };
-            left < affected_right && right > affected_left
+            let affected = self.whole_glyphs(Line(line), columns.clone());
+            left < affected.end && right > affected.start
         })
     }
 
-    fn record_partial_scroll_if_needed(&mut self, origin: Line, lines: usize) {
-        let effective_lines = lines.min((self.scroll_region.end - origin).0.max(0) as usize);
-        if effective_lines == 0 {
-            return;
-        }
-        let columns = self.horizontal_region();
-        let partial_region = origin != Line(0)
-            || self.scroll_region.end != Line(self.screen_lines() as i32)
-            || columns.start != 0
-            || columns.end != self.columns();
-        if partial_region {
-            self.partial_scroll_generation = self.partial_scroll_generation.wrapping_add(1);
-        }
-    }
-
-    /// Partial-width scrolls cannot rotate rows into history or rotate a whole-line selection.
     fn scroll_partial_region(&mut self, origin: Line, lines: usize, down: bool) -> bool {
         let columns = self.horizontal_region();
-        if columns.start == 0 && columns.end == self.columns() {
-            return false;
+        let partial_width = columns.start != 0 || columns.end != self.columns();
+        if origin < self.scroll_region.end
+            && (partial_width
+                || origin != Line(0)
+                || self.scroll_region.end != Line(self.screen_lines() as i32))
+        {
+            self.partial_scroll_generation = self.partial_scroll_generation.wrapping_add(1);
         }
+        if partial_width {
+            self.scroll_with_margins(origin, lines, down, columns);
+        }
+        partial_width
+    }
+
+    // Partial-width scrolls cannot rotate rows into history or rotate a whole-line selection.
+    #[inline(never)]
+    fn scroll_with_margins(
+        &mut self,
+        origin: Line,
+        lines: usize,
+        down: bool,
+        columns: Range<Column>,
+    ) {
         let bottom = self.scroll_region.end;
         let height = (bottom - origin).0 as usize;
         let lines = lines.min(height);
@@ -1586,6 +1592,9 @@ impl<T> Term<T> {
             .selection
             .take()
             .filter(|selection| self.selection_outside_region(selection, origin, bottom, &columns));
+        self.grid
+            .record_margin_scroll(origin..bottom, columns.clone());
+        let track = self.grid.tracks_output();
         for offset in 0..height {
             let offset = if down { height - 1 - offset } else { offset };
             let line = origin + offset;
@@ -1596,22 +1605,56 @@ impl<T> Term<T> {
             };
             // A boundary-straddling wide glyph is cleared as a unit, including
             // its outside half, as xterm's scrollInMargins does.
-            // Erase split wide glyphs at both boundaries before replacing this slice.
-            let row = source.map(|source| self.grid[origin + source][columns.clone()].to_vec());
-            self.erase_cells(line, columns.start, columns.end);
-            if let Some(mut row) = row {
-                if row[0].flags.contains(Flags::WIDE_CHAR_SPACER) {
-                    row[0] = bg.into();
+            let (mut left, mut right) = (columns.start, columns.end);
+            let before = track.then(|| self.grid.unsaved_margin_row(line)).flatten();
+            let cleared = self.whole_glyphs(line, columns.clone());
+            if let Some(source) = source {
+                let (source, dest) = self.grid.row_pair_unobserved(origin + source, line);
+                if source[left].flags.contains(Flags::WIDE_CHAR_SPACER) {
+                    left += 1;
                 }
-                let last = row.len() - 1;
-                if row[last].flags.contains(Flags::WIDE_CHAR) {
-                    row[last] = bg.into();
+                if source[right - 1].flags.contains(Flags::WIDE_CHAR) {
+                    right -= 1;
                 }
-                for cell in &mut row {
+                Self::fill_blanks(&mut dest[cleared.start..left], bg, track);
+                Self::fill_blanks(&mut dest[right..cleared.end], bg, track);
+                let row = &mut dest[left..right];
+                let source = &source[left..right];
+                if track {
+                    for (cell, incoming) in row.iter_mut().zip(source) {
+                        let keep_completed =
+                            cell.is_completed_blank() && incoming.is_output_blank();
+                        *cell = incoming.clone();
+                        if keep_completed {
+                            cell.flags.insert(Flags::COMPLETED_OUTPUT);
+                        }
+                    }
+                } else {
+                    row.clone_from_slice(source);
+                }
+                for cell in row.iter_mut() {
                     cell.flags
                         .remove(Flags::WRAPLINE | Flags::LEADING_WIDE_CHAR_SPACER);
                 }
-                self.grid[line][columns.clone()].clone_from_slice(&row);
+            } else {
+                // The margin move already captured the destination before the clear.
+                let cells = &mut self.grid.row_mut_unobserved(line)[cleared.clone()];
+                let changed = !track || cells.iter().any(|cell| !cell.is_output_blank());
+                Self::fill_blanks(cells, bg, track);
+                if !changed {
+                    continue;
+                }
+            }
+            if track {
+                self.grid.moved_columns(
+                    line,
+                    source.map(|src| origin + src),
+                    columns.start.0..columns.end.0,
+                    before,
+                    cleared != columns,
+                );
+                self.grid.record_edit(line, cleared.start..left, 0);
+                self.grid.record_edit(line, right..cleared.end, 0);
             }
         }
         self.selection = selection;
@@ -1640,7 +1683,6 @@ impl<T> Term<T> {
             screen_lines: self.screen_lines(),
         });
         self.mark_fully_damaged();
-        true
     }
 
     /// Scroll screen down.
@@ -1660,9 +1702,7 @@ impl<T> Term<T> {
         if lines == 0 {
             return;
         }
-        self.record_partial_scroll_if_needed(origin, lines);
-
-        if lines > 0 && self.scroll_partial_region(origin, lines, true) {
+        if self.scroll_partial_region(origin, lines, true) {
             return;
         }
 
@@ -1714,8 +1754,6 @@ impl<T> Term<T> {
             lines,
             (self.scroll_region.end - self.scroll_region.start).0 as usize,
         );
-        self.record_partial_scroll_if_needed(origin, lines);
-
         if lines > 0 && self.scroll_partial_region(origin, lines, false) {
             return;
         }
@@ -2002,26 +2040,45 @@ impl<T> Term<T> {
         }
 
         trace!("Wrapping input");
+        let from = self.grid.tracks_output().then(|| self.grid.cursor_row());
 
         let margins = self.horizontal_region();
         if margins.start == 0 && margins.end == self.columns() {
-            self.grid.cursor_cell().flags.insert(Flags::WRAPLINE);
+            let point = self.grid.cursor.point;
+            if from.is_none() || !self.grid[point].flags.contains(Flags::WRAPLINE) {
+                self.grid
+                    .edit_marks(point, |cell| cell.flags.insert(Flags::WRAPLINE));
+            }
         } else {
             self.may_have_partial_wraps = true;
             let line = self.grid.cursor.point.line;
-            self.grid[line][margins.end - 1]
+            let revision = self.grid.revision();
+            self.grid.row_mut_unobserved(line)[margins.end - 1]
                 .flags
                 .insert(Flags::PARTIAL_WRAPLINE);
+            if from.is_some() {
+                // A later margin change moves the flag above, but not the end of a reply.
+                let point = self.grid.cursor.point;
+                self.grid.row_mut_unobserved(line)[point.column]
+                    .flags
+                    .insert(Flags::REPLY_WRAP);
+                let edge = margins.end - 1..margins.end;
+                self.grid.text_changed(line, edge, revision);
+            }
         }
 
         if self.grid.cursor.point.line + 1 >= self.scroll_region.end {
-            self.linefeed();
+            self.advance_line();
         } else {
             self.damage_cursor();
             self.grid.cursor.point.line += 1;
         }
 
-        self.grid.cursor.point.column = self.horizontal_region().start;
+        let left = margins.start;
+        if let Some(from) = from {
+            self.grid.record_wrap(from, margins);
+        }
+        self.grid.cursor.point.column = left;
         self.grid.cursor.input_needs_wrap = false;
         self.damage_cursor();
     }
@@ -2046,11 +2103,13 @@ impl<T> Term<T> {
 
     fn clear_leading_wide_spacer(&mut self, line: Line) -> bool {
         let last = self.last_column();
-        let spacer = &mut self.grid[line][last];
-        if !spacer.flags.contains(Flags::LEADING_WIDE_CHAR_SPACER) {
+        if !self.grid[line][last]
+            .flags
+            .contains(Flags::LEADING_WIDE_CHAR_SPACER)
+        {
             return false;
         }
-        spacer
+        self.grid[line][last]
             .flags
             .remove(Flags::LEADING_WIDE_CHAR_SPACER | Flags::PROTECTED);
         self.selection = self.selection.take().filter(|selection| {
@@ -2067,7 +2126,7 @@ impl<T> Term<T> {
                 .flags
                 .contains(Flags::WIDE_CHAR_SPACER)
         {
-            self.erase_cells(line, boundary, boundary + 1);
+            self.erase_cells(line, boundary, boundary + 1, false);
         }
     }
 
@@ -2076,20 +2135,13 @@ impl<T> Term<T> {
         let bg = self.grid.cursor.template.bg;
         let columns = self.columns();
         for col in 0..columns {
-            self.grid[line][Column(col)]
-                .flags
-                .remove(Flags::PARTIAL_WRAPLINE);
-            let cell = &self.grid[line][Column(col)];
+            let row = self.grid.row_mut_unobserved(line);
+            let cell = &mut row[Column(col)];
+            cell.flags.remove(Flags::PARTIAL_WRAPLINE);
             let invalid = if cell.flags.contains(Flags::WIDE_CHAR) {
-                col + 1 == columns
-                    || !self.grid[line][Column(col + 1)]
-                        .flags
-                        .contains(Flags::WIDE_CHAR_SPACER)
+                col + 1 == columns || !row[Column(col + 1)].flags.contains(Flags::WIDE_CHAR_SPACER)
             } else if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
-                col == 0
-                    || !self.grid[line][Column(col - 1)]
-                        .flags
-                        .contains(Flags::WIDE_CHAR)
+                col == 0 || !row[Column(col - 1)].flags.contains(Flags::WIDE_CHAR)
             } else {
                 false
             };
@@ -2178,20 +2230,16 @@ impl<T> Term<T> {
         if end < columns && self.grid[line][end - 1].flags.contains(Flags::WIDE_CHAR) {
             end += 1;
         }
+        let erase = |term: &mut Self, start, end| term.erase_cells(line, start, end, drawn);
         if !respect {
-            self.erase_cells(line, start, end);
-            if drawn {
-                for cell in &mut self.grid[line][start..end] {
-                    cell.flags.insert(Flags::DRAWN);
-                }
-            }
+            erase(self, start, end);
             return true;
         }
-        let bg = self.grid.cursor.template.bg;
-        let row = &mut self.grid[line];
         self.damage.damage_line(line.0 as usize, start.0, end.0 - 1);
         let mut erased = false;
+        let mut run = start;
         for col in start.0..end.0 {
+            let row = &self.grid[line];
             let flags = row[Column(col)].flags;
             let protected = flags.contains(Flags::PROTECTED)
                 || (flags.contains(Flags::WIDE_CHAR)
@@ -2200,13 +2248,73 @@ impl<T> Term<T> {
                 || (flags.contains(Flags::WIDE_CHAR_SPACER)
                     && col > 0
                     && row[Column(col - 1)].flags.contains(Flags::PROTECTED));
-            if !protected {
-                row[Column(col)] = bg.into();
-                row[Column(col)].flags.set(Flags::DRAWN, drawn);
-                erased = true;
+            if protected {
+                if run < col {
+                    erase(self, run, Column(col));
+                    erased = true;
+                }
+                run = Column(col + 1);
             }
         }
+        if run < end {
+            erase(self, run, end);
+            erased = true;
+        }
         erased
+    }
+
+    #[cold]
+    fn record_cell_edit(&mut self, line: Line, columns: Range<Column>, shift: i32) {
+        let length = self.grid.edited_length(line, columns.clone());
+        if length <= columns.start {
+            self.grid.record_erase(line..line + 1, length.0);
+        } else {
+            self.grid.record_edit(line, columns, shift);
+        }
+    }
+
+    // Only `columns` have changed since `revision`, with different text from `edit` on.
+    #[cold]
+    fn record_written_cells(
+        &mut self,
+        line: Line,
+        columns: Range<Column>,
+        edit: Option<Column>,
+        revision: u64,
+    ) {
+        self.grid.text_changed(line, columns.clone(), revision);
+        if let Some(start) = edit {
+            self.record_cell_edit(line, start..columns.end, 0);
+        }
+    }
+
+    // Erasing or shifting a run of blanks changes only its attributes.
+    fn erase_or_shift_row(&mut self, line: Line, columns: Range<Column>) -> (&mut Row<Cell>, bool) {
+        let changed = !self.grid.tracks_output()
+            || self.grid[line][columns]
+                .iter()
+                .any(|cell| !cell.is_output_blank());
+        let row = if changed {
+            &mut self.grid[line]
+        } else {
+            self.grid.row_mut_unobserved(line)
+        };
+        (row, changed)
+    }
+
+    #[inline]
+    fn fill_blanks(cells: &mut [Cell], bg: Color, track: bool) {
+        if track {
+            for cell in cells {
+                let completed = cell.is_completed_blank();
+                *cell = bg.into();
+                cell.flags.set(Flags::COMPLETED_OUTPUT, completed);
+            }
+        } else {
+            for cell in cells {
+                *cell = bg.into();
+            }
+        }
     }
 
     pub(super) fn insert_blank_cells(&mut self, count: usize) {
@@ -2234,18 +2342,32 @@ impl<T> Term<T> {
         self.damage
             .damage_line(line.0 as usize, 0, self.columns() - 1);
 
-        let row = &mut self.grid[line][..];
+        let track = self.grid.tracks_output();
+        let (row, changed) = self.erase_or_shift_row(line, source..Column(columns));
+        let row = &mut row[..];
 
+        let extend = track && changed && row[source.0].is_completed_blank();
         for offset in (0..num_cells).rev() {
-            row.swap(destination + offset, source.0 + offset);
+            if track && changed {
+                row[destination + offset] = mem::take(&mut row[source.0 + offset]);
+            } else {
+                row.swap(destination + offset, source.0 + offset);
+            }
         }
 
-        // Cells were just moved out toward the end of the line;
-        // fill in between source and dest with blanks.
-        for cell in &mut row[source.0..destination] {
-            *cell = bg.into();
+        let inserted = &mut row[source.0..destination];
+        if extend {
+            // Inserting at a completed word break extends it to the whole gap.
+            let mut blank = Cell::from(bg);
+            blank.flags.insert(Flags::COMPLETED_OUTPUT);
+            inserted.fill(blank);
+        } else {
+            Self::fill_blanks(inserted, bg, track);
         }
         self.repair_wide_cells(line);
+        if track && changed {
+            self.record_cell_edit(line, source..Column(columns), count as i32);
+        }
     }
 
     pub(super) fn delete_char_cells(&mut self, count: usize) {
@@ -2272,53 +2394,77 @@ impl<T> Term<T> {
         self.clear_wide_boundary(line, Column(columns));
         self.damage
             .damage_line(line.0 as usize, 0, self.columns() - 1);
-        let row = &mut self.grid[line][..];
+        let track = self.grid.tracks_output();
+        let (row, changed) = self.erase_or_shift_row(line, Column(start)..Column(columns));
+        let row = &mut row[..Column(columns)];
 
         for offset in 0..num_cells {
-            row.swap(start + offset, end + offset);
+            if track && changed {
+                row[start + offset] = mem::take(&mut row[end + offset]);
+            } else {
+                row.swap(start + offset, end + offset);
+            }
         }
 
-        // Clear last `count` cells in the row. If deleting 1 char, need to delete
-        // 1 cell.
-        let end = columns - count;
-        for cell in &mut row[end..columns] {
-            *cell = bg.into();
-        }
+        Self::fill_blanks(&mut row[columns - count..], bg, track);
         self.repair_wide_cells(line);
+        if track && changed {
+            self.record_cell_edit(line, Column(start)..Column(columns), -(count as i32));
+        }
     }
 
-    fn erase_cells(&mut self, line: Line, mut start: Column, mut end: Column) -> Range<Column> {
+    fn whole_glyphs(&self, line: Line, mut columns: Range<Column>) -> Range<Column> {
+        let row = &self.grid[line];
+        if columns.start > 0 && row[columns.start].flags.contains(Flags::WIDE_CHAR_SPACER) {
+            columns.start -= 1;
+        }
+        if columns.end < self.columns() && row[columns.end - 1].flags.contains(Flags::WIDE_CHAR) {
+            columns.end += 1;
+        }
+        columns
+    }
+
+    fn erase_cells(&mut self, line: Line, start: Column, end: Column, drawn: bool) {
         if start >= end {
-            return start..start;
+            return;
         }
-
-        let columns = self.columns();
         let bg = self.grid.cursor.template.bg;
-        let row = &mut self.grid[line];
-        if start > 0 && row[start].flags.contains(Flags::WIDE_CHAR_SPACER) {
-            start -= 1;
-        }
-        if end < columns && row[end - 1].flags.contains(Flags::WIDE_CHAR) {
-            end += 1;
-        }
-
+        let Range { start, end } = self.whole_glyphs(line, start..end);
         self.damage.damage_line(line.0 as usize, start.0, end.0 - 1);
-        for cell in &mut row[start..end] {
-            *cell = bg.into();
+        let track = self.grid.tracks_output();
+        let revision = self.grid.revision();
+        let (row, changed) = self.erase_or_shift_row(line, start..end);
+        let cells = &mut row[start..end];
+        Self::fill_blanks(cells, bg, track);
+        if drawn {
+            for cell in cells {
+                cell.flags.insert(Flags::DRAWN);
+            }
         }
-        start..end
+        if changed && start == 0 && end == self.columns() {
+            self.grid.record_erase(line..line + 1, 0);
+        } else if track {
+            self.record_written_cells(line, start..end, changed.then_some(start), revision);
+        }
     }
 
     /// Write `c` to the cell at the cursor position.
     #[inline(always)]
-    fn write_at_cursor(&mut self, c: char) {
+    fn write_at_cursor(&mut self, c: char, mut attributes: Flags, wrapped_wide: bool) {
         let c = self.grid.cursor.charsets[self.active_charset].map(c);
+        if self.grid.tracks_output() {
+            let margins = self.horizontal_region().start..self.input_right_edge();
+            attributes = self
+                .grid
+                .record_print(std::iter::once(c), attributes, margins);
+        }
         let fg = self.grid.cursor.template.fg;
         let bg = self.grid.cursor.template.bg;
-        let flags = self.grid.cursor.template.flags | Flags::DRAWN;
+        let flags = self.grid.cursor.template.flags | Flags::DRAWN | attributes;
         let extra = self.grid.cursor.template.extra.clone();
 
-        let mut cursor_cell = self.grid.cursor_cell();
+        let point = self.grid.cursor.point;
+        let mut cursor_cell = &mut self.grid.row_mut_unobserved(point.line)[point.column];
 
         // Clear all related cells when overwriting a fullwidth cell.
         if cursor_cell
@@ -2327,27 +2473,44 @@ impl<T> Term<T> {
         {
             // Remove wide char and spacer.
             let wide = cursor_cell.flags.contains(Flags::WIDE_CHAR);
-            let point = self.grid.cursor.point;
+            let revision = self.grid.revision();
             if wide && point.column < self.last_column() {
-                let spacer = &mut self.grid[point.line][point.column + 1];
+                let spacer = &mut self.grid.row_mut_unobserved(point.line)[point.column + 1];
                 spacer.clear_wide();
                 spacer.flags.remove(Flags::WIDE_CHAR_SPACER);
             } else if point.column > 0 {
-                self.grid[point.line][point.column - 1].clear_wide();
+                self.grid.row_mut_unobserved(point.line)[point.column - 1].clear_wide();
             }
 
-            // Remove leading spacers.
-            if point.column <= 1 && point.line != self.topmost_line() {
+            // A wide glyph wrapping over another wide glyph just installed its own spacer.
+            if point.column <= 1 && !wrapped_wide && point.line != self.topmost_line() {
                 let column = self.last_column();
-                let spacer = &mut self.grid[point.line - 1i32][column];
-                if spacer.flags.contains(Flags::LEADING_WIDE_CHAR_SPACER) {
-                    spacer
+                let line = point.line - 1i32;
+                if self.grid[line][column]
+                    .flags
+                    .contains(Flags::LEADING_WIDE_CHAR_SPACER)
+                {
+                    // A replacement wide glyph keeps the wrap and edits only its own row.
+                    if self.grid.tracks_output()
+                        && (point.column != 0 || !flags.contains(Flags::WIDE_CHAR))
+                    {
+                        self.grid.record_write(line);
+                    }
+                    self.grid.row_mut_unobserved(line)[column]
                         .flags
                         .remove(Flags::LEADING_WIDE_CHAR_SPACER | Flags::PROTECTED);
                 }
             }
 
-            cursor_cell = self.grid.cursor_cell();
+            if self.grid.tracks_output() {
+                // Repairs reach at most one cell on either side, and can blank a glyph there.
+                let end = cmp::min(point.column + 2, Column(self.columns()));
+                let cells = Column(point.column.saturating_sub(1))..end;
+                self.grid.text_changed(point.line, cells, revision);
+                self.grid
+                    .printing(point.line, point.column, std::iter::once(c.into()));
+            }
+            cursor_cell = &mut self.grid.row_mut_unobserved(point.line)[point.column];
         }
 
         cursor_cell.c = c;
@@ -2519,25 +2682,37 @@ impl<T> Term<T> {
 }
 
 impl<T: EventListener> Term<T> {
+    #[inline]
+    fn advance_line(&mut self) {
+        self.stop_grapheme();
+        trace!("Linefeed");
+        let next = self.grid.cursor.point.line + 1;
+        if next == self.scroll_region.end {
+            if self.cursor_in_horizontal_region() {
+                self.scroll_up(1);
+            }
+        } else if next < self.screen_lines() {
+            self.damage_cursor();
+            self.grid.cursor.point.line += 1;
+            self.damage_cursor();
+        }
+        // xterm's xtermIndex clears pending wrap via CursorDown on every path.
+        self.grid.cursor.input_needs_wrap = false;
+    }
+
     fn input_char(&mut self, c: char, width: usize) -> Option<Point> {
         // Handle zero-width characters.
         if width == 0 {
-            // Get previous column.
-            let mut column = self.grid.cursor.point.column;
-            if !self.grid.cursor.input_needs_wrap {
-                column.0 = column.saturating_sub(1);
-            }
-
-            // Put zerowidth characters over first fullwidth character cell.
             let line = self.grid.cursor.point.line;
-            if self.grid[line][column]
-                .flags
-                .contains(Flags::WIDE_CHAR_SPACER)
+            let column = self.grid.combining_column();
+            if !self.grid.tracks_output()
+                || self.grid[line][column]
+                    .zerowidth()
+                    .is_none_or(|marks| marks.len() < cell::MAX_ZEROWIDTH_PER_CELL)
             {
-                column.0 = column.saturating_sub(1);
+                self.grid
+                    .edit_marks(Point::new(line, column), |cell| cell.push_zerowidth(c));
             }
-
-            self.grid[line][column].push_zerowidth(c);
             return None;
         }
 
@@ -2555,29 +2730,21 @@ impl<T: EventListener> Term<T> {
             if self.mode.contains(TermMode::INSERT) {
                 self.insert_blank(1);
             }
-            self.write_at_cursor(' ');
+            self.write_at_cursor(' ', Flags::empty(), false);
             self.grid.cursor.input_needs_wrap = true;
             return None;
         }
 
         // Wrap a wide glyph before reserving insertion space on its destination row.
+        let mut wrapped_wide = false;
         if width > 1 && self.grid.cursor.point.column + 1 >= self.input_right_edge() {
             if self.mode.contains(TermMode::LINE_WRAP) {
                 // Insert placeholder before wide char if glyph does not fit in this row.
                 let margins = self.horizontal_region();
-                if margins.start == 0 && margins.end == self.columns() {
-                    self.grid
-                        .cursor
-                        .template
-                        .flags
-                        .insert(Flags::LEADING_WIDE_CHAR_SPACER);
-                }
-                self.write_at_cursor(' ');
-                self.grid
-                    .cursor
-                    .template
-                    .flags
-                    .remove(Flags::LEADING_WIDE_CHAR_SPACER);
+                wrapped_wide = margins.start == 0 && margins.end == self.columns();
+                let mut flags = Flags::empty();
+                flags.set(Flags::LEADING_WIDE_CHAR_SPACER, wrapped_wide);
+                self.write_at_cursor(' ', flags, false);
                 self.wrapline();
             } else {
                 // Prevent out of bounds crash when linewrapping is disabled.
@@ -2591,27 +2758,13 @@ impl<T: EventListener> Term<T> {
         }
         let columns = self.input_right_edge().0;
         let point = self.grid.cursor.point;
-        if width == 1 {
-            self.write_at_cursor(c);
-        } else {
-            // Write full width glyph to current cursor cell.
-            self.grid.cursor.template.flags.insert(Flags::WIDE_CHAR);
-            self.write_at_cursor(c);
-            self.grid.cursor.template.flags.remove(Flags::WIDE_CHAR);
-
-            // Write spacer to cell following the wide glyph.
+        let mut flags = Flags::empty();
+        flags.set(Flags::GRAPHEME, self.grapheme_clustering);
+        flags.set(Flags::WIDE_CHAR, width > 1);
+        self.write_at_cursor(c, flags, wrapped_wide);
+        if width > 1 {
             self.grid.cursor.point.column += 1;
-            self.grid
-                .cursor
-                .template
-                .flags
-                .insert(Flags::WIDE_CHAR_SPACER);
-            self.write_at_cursor(' ');
-            self.grid
-                .cursor
-                .template
-                .flags
-                .remove(Flags::WIDE_CHAR_SPACER);
+            self.write_at_cursor(' ', Flags::WIDE_CHAR_SPACER, false);
         }
 
         if self.grid.cursor.point.column + 1 < columns {
@@ -2633,10 +2786,19 @@ impl<T: EventListener> Term<T> {
         let point = self.input_char(text[0], width);
         self.grid.cursor.template = template;
         self.grapheme_anchor = point.map(|point| {
-            let cell = &mut self.grid[point];
-            cell.flags.insert(Flags::GRAPHEME);
-            for &c in &text[1..] {
-                cell.push_zerowidth(c);
+            if text.len() > 1 {
+                if self.grid.tracks_output()
+                    && self
+                        .grapheme_anchor
+                        .is_some_and(|old| old.has_cell && old.width != width)
+                {
+                    self.grid.prepare_grapheme(point, width == 1, &text[1..]);
+                }
+                self.grid.edit_marks(point, |cell| {
+                    for &c in &text[1..] {
+                        cell.push_zerowidth(c);
+                    }
+                });
             }
             GraphemeAnchor {
                 point,
@@ -2662,15 +2824,12 @@ impl<T: EventListener> Term<T> {
         self.grapheme_state = grapheme::GraphemeState::after_ascii();
         self.grapheme_width = grapheme::GraphemeWidth::after_ascii(c);
         self.grapheme_base_seen = true;
-        self.grapheme_anchor = point.map(|point| {
-            self.grid[point].flags.insert(Flags::GRAPHEME);
-            GraphemeAnchor {
-                point,
-                after: self.grid.cursor.point,
-                pending_wrap: self.grid.cursor.input_needs_wrap,
-                width: 1,
-                has_cell: true,
-            }
+        self.grapheme_anchor = point.map(|point| GraphemeAnchor {
+            point,
+            after: self.grid.cursor.point,
+            pending_wrap: self.grid.cursor.input_needs_wrap,
+            width: 1,
+            has_cell: true,
         });
     }
 
@@ -2697,7 +2856,45 @@ impl<T: EventListener> Term<T> {
         if start.column.0 >= right {
             return 0;
         }
-        let taken = run.len().min(right - start.column.0);
+        let mut taken = run.len().min(right - start.column.0);
+        let row = &self.grid[start.line];
+        // Sample `row.occ` and the untouched tail sentinel before `IndexMut` raises `row.occ`.
+        let tail_clean = start.column.0 >= row.occ
+            && row.last().is_some_and(|cell| {
+                !cell
+                    .flags
+                    .intersects(Flags::WIDE_CHAR | Flags::WIDE_CHAR_SPACER)
+                    && cell.extra.is_none()
+            });
+        let mut blocked = Flags::WIDE_CHAR | Flags::WIDE_CHAR_SPACER;
+        if self.grid.tracks_output() {
+            if !self.grid.can_batch_ascii() {
+                return 0;
+            }
+            blocked |= Flags::COMPLETED_OUTPUT;
+        }
+        if !tail_clean {
+            let mut cells = row[start.column..start.column + taken].iter();
+            if cells.any(|cell| cell.flags.intersects(blocked)) {
+                // The iterator is just past the first cell needing individual handling.
+                taken -= cells.len() + 1;
+                if taken == 0 {
+                    return 0;
+                }
+            }
+        }
+        let run = &run[..taken];
+        let range = start.column..start.column + taken;
+        if self.grid.tracks_output() {
+            let flags = if self.grapheme_clustering {
+                Flags::GRAPHEME
+            } else {
+                Flags::empty()
+            };
+            let margins = self.horizontal_region().start..Column(right);
+            self.grid
+                .record_print(run.iter().map(|&b| b as char), flags, margins);
+        }
         let (fg, bg, flags, extra) = {
             let template = &self.grid.cursor.template;
             let mut flags = template.flags | Flags::DRAWN;
@@ -2711,24 +2908,7 @@ impl<T: EventListener> Term<T> {
                 template.extra.as_ref().map(Arc::clone),
             )
         };
-        let row = &mut self.grid[start.line];
-        // Sample `row.occ` and the untouched tail sentinel before `IndexMut` raises `row.occ`.
-        let tail_clean = start.column.0 >= row.occ
-            && row.last().is_some_and(|cell| {
-                !cell
-                    .flags
-                    .intersects(Flags::WIDE_CHAR | Flags::WIDE_CHAR_SPACER)
-                    && cell.extra.is_none()
-            });
-        let cells = &mut row[start.column..start.column + taken];
-        if !tail_clean
-            && cells.iter().any(|cell| {
-                cell.flags
-                    .intersects(Flags::WIDE_CHAR | Flags::WIDE_CHAR_SPACER)
-            })
-        {
-            return 0;
-        }
+        let cells = &mut self.grid.row_mut_unobserved(start.line)[range];
         match extra {
             Some(extra) => {
                 for (cell, &byte) in cells.iter_mut().zip(run) {
@@ -2767,7 +2947,7 @@ impl<T: EventListener> Term<T> {
             self.grid.cursor.input_needs_wrap = true;
         }
         if self.grapheme_clustering {
-            let c = run[taken - 1] as char;
+            let c = *run.last().unwrap() as char;
             self.grapheme_state = grapheme::GraphemeState::after_ascii();
             self.grapheme_width = grapheme::GraphemeWidth::after_ascii(c);
             self.grapheme_base_seen = true;
@@ -2868,10 +3048,18 @@ impl<T: EventListener> Term<T> {
                 if retained {
                     if full {
                         let start = self.last_grapheme.len() - retained_tail;
-                        self.grid[anchor.point]
-                            .replace_zerowidth_tail(&self.last_grapheme[start..]);
+                        let tail = &self.last_grapheme[start..];
+                        if !self.grid.tracks_output()
+                            || self.grid[anchor.point].zerowidth().is_some_and(|marks| {
+                                marks.len() >= tail.len() && !marks.ends_with(tail)
+                            })
+                        {
+                            self.grid
+                                .edit_marks(anchor.point, |cell| cell.replace_zerowidth_tail(tail));
+                        }
                     } else {
-                        self.grid[anchor.point].push_zerowidth(c);
+                        self.grid
+                            .edit_marks(anchor.point, |cell| cell.push_zerowidth(c));
                     }
                     self.damage.damage_point(Point::new(
                         anchor.point.line.0 as usize,
@@ -2903,7 +3091,9 @@ impl<T: EventListener> Term<T> {
         self.grid.cursor.point = anchor.point;
         self.grid.cursor.input_needs_wrap = false;
         let insert = self.mode.contains(TermMode::INSERT);
-        if fits && insert {
+        if !fits {
+            self.grid.displace_repaint();
+        } else if insert {
             // The initial narrow write already inserted one cell. Reserve
             // only its new spacer, then repaint the cluster without insertion.
             self.grid.cursor.point.column += 1;
@@ -2947,15 +3137,14 @@ impl<T: EventListener> Handler for Term<T> {
     /// A run of printable ASCII: written a row at a time where it can be,
     /// otherwise one character at a time.
     fn input_ascii(&mut self, text: &str) {
-        let bytes = text.as_bytes();
-        let mut at = 0;
-        while at < bytes.len() {
-            let taken = self.write_ascii_run(&bytes[at..]);
+        let mut bytes = text.as_bytes();
+        while !bytes.is_empty() {
+            let taken = self.write_ascii_run(bytes);
             if taken > 0 {
-                at += taken;
+                bytes = &bytes[taken..];
             } else {
-                self.input(bytes[at] as char);
-                at += 1;
+                self.input(bytes[0] as char);
+                bytes = &bytes[1..];
             }
         }
     }
@@ -3012,12 +3201,18 @@ impl<T: EventListener> Handler for Term<T> {
         self.goto(0, 0);
 
         for line in (0..self.screen_lines()).map(Line::from) {
-            for column in 0..self.columns() {
-                let cell = &mut self.grid[line][Column(column)];
-                *cell = Cell::default();
-                cell.c = 'E';
-                cell.flags.insert(Flags::DRAWN);
+            if self.grid.tracks_output()
+                && self.grid[line]
+                    .into_iter()
+                    .any(|cell| !cell.matches_output('E', &[], Flags::empty()))
+            {
+                self.grid.record_write(line);
             }
+            self.grid.row_mut_unobserved(line)[..].fill(Cell {
+                c: 'E',
+                flags: Flags::DRAWN,
+                ..Cell::default()
+            });
         }
 
         self.mark_fully_damaged();
@@ -3037,7 +3232,9 @@ impl<T: EventListener> Handler for Term<T> {
         };
 
         self.damage_cursor();
+        let from = self.grid.cursor.point.line;
         self.grid.cursor.point.line = cmp::max(cmp::min(line + y_offset, max_y), Line(0));
+        self.grid.record_move(from);
         let margins = self.horizontal_region();
         self.grid.cursor.point.column = if self.mode.contains(TermMode::ORIGIN) {
             cmp::min(col + margins.start.0, margins.end - 1)
@@ -3137,6 +3334,7 @@ impl<T: EventListener> Handler for Term<T> {
         };
         self.damage_cursor();
         self.grid.cursor.point.line = cmp::min(line + lines, bottom);
+        self.grid.record_move(line);
         self.damage_cursor();
         self.grid.cursor.input_needs_wrap = false;
     }
@@ -3459,7 +3657,7 @@ impl<T: EventListener> Handler for Term<T> {
     }
 
     /// Insert tab at cursor position.
-    #[inline]
+    #[inline(never)]
     fn put_tab(&mut self, mut count: u16) {
         self.stop_grapheme();
         // A tab after the last column is the same as a linebreak.
@@ -3479,9 +3677,13 @@ impl<T: EventListener> Handler for Term<T> {
             count -= 1;
 
             let c = self.grid.cursor.charsets[self.active_charset].map('\t');
-            let cell = self.grid.cursor_cell();
+            let point = self.grid.cursor.point;
+            let cell = &self.grid[point];
             if cell.c == ' ' {
-                cell.c = c;
+                if self.grid.tracks_output() {
+                    self.grid.printing_tab(point);
+                }
+                self.grid.row_mut_unobserved(point.line)[point.column].c = c;
             }
 
             loop {
@@ -3494,6 +3696,9 @@ impl<T: EventListener> Handler for Term<T> {
                 if self.tabs[self.grid.cursor.point.column] {
                     break;
                 }
+            }
+            if self.grid.tracks_output() {
+                self.grid.record_tab(point.column);
             }
         }
     }
@@ -3540,20 +3745,8 @@ impl<T: EventListener> Handler for Term<T> {
     /// Linefeed.
     #[inline]
     fn linefeed(&mut self) {
-        self.stop_grapheme();
-        trace!("Linefeed");
-        let next = self.grid.cursor.point.line + 1;
-        if next == self.scroll_region.end {
-            if self.cursor_in_horizontal_region() {
-                self.scroll_up(1);
-            }
-        } else if next < self.screen_lines() {
-            self.damage_cursor();
-            self.grid.cursor.point.line += 1;
-            self.damage_cursor();
-        }
-        // xterm's xtermIndex clears pending wrap via CursorDown on every path.
-        self.grid.cursor.input_needs_wrap = false;
+        self.grid.record_break();
+        self.advance_line();
     }
 
     /// Set current position as a tabstop.
@@ -3739,10 +3932,12 @@ impl<T: EventListener> Handler for Term<T> {
         trace!("Restoring cursor position");
 
         self.damage_cursor();
+        let from = self.grid.cursor.point.line;
         self.grid.cursor = self.grid.saved_cursor.clone();
         // DECRC restores DECOM too, and under origin mode the restored row
         // is kept inside the current margins (xterm's CursorRestore).
         self.restore_saved_origin_mode();
+        self.grid.record_move(from);
         self.damage_cursor();
     }
 
@@ -3953,7 +4148,7 @@ impl<T: EventListener> Handler for Term<T> {
             ansi::ClearMode::Below => {
                 self.drop_restore_clear_guard("erase below");
                 let cursor = self.grid.cursor.point;
-                self.erase_cells(cursor.line, cursor.column, Column(self.columns()));
+                self.erase_cells(cursor.line, cursor.column, Column(self.columns()), false);
                 self.grid.cursor.input_needs_wrap = false;
 
                 if (cursor.line.0 as usize) < screen_lines - 1 {
@@ -6928,6 +7123,30 @@ mod tests {
         assert_eq!(cell.zerowidth(), Some(&['\u{fe0f}'][..]));
         assert!(!cell.flags.contains(Flags::WIDE_CHAR));
         assert!(term.grid.cursor.input_needs_wrap);
+    }
+
+    #[test]
+    fn reflow_keeps_the_next_write_after_a_wide_glyph_at_the_margin() {
+        for cols in [5, 12] {
+            let mut term = Term::new(Config::default(), &TermSize::new(cols, 4), VoidListener);
+            let mut parser: ansi::Processor = ansi::Processor::new();
+            parser.advance(&mut term, "abc\u{754c}".as_bytes());
+            term.resize(TermSize::new(4, 4));
+            parser.advance(&mut term, b"x");
+            assert_eq!(term.grid[Line(1)][Column(0)].c, '\u{754c}');
+            assert_eq!(term.grid[Line(1)][Column(2)].c, 'x');
+        }
+    }
+
+    #[test]
+    fn later_wide_wraps_leave_the_cursor_on_its_original_fragment() {
+        let mut term = Term::new(Config::default(), &TermSize::new(12, 4), VoidListener);
+        let mut parser: ansi::Processor = ansi::Processor::new();
+        parser.advance(&mut term, "abcdefg\u{754c}\x1b[1;4H".as_bytes());
+        term.resize(TermSize::new(4, 4));
+        parser.advance(&mut term, b"X");
+        assert_eq!(term.grid[Line(0)][Column(3)].c, 'X');
+        assert_eq!(term.grid[Line(1)][Column(0)].c, 'e');
     }
 
     /// Narrowing the grid to one column blanks each wide glyph in place and

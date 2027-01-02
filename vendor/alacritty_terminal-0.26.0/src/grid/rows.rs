@@ -33,7 +33,7 @@ pub struct RowEnd {
 impl RowEnd {
     /// The end of `row`, whose last column is `last`.
     #[inline]
-    fn of<T: GridCell>(row: &Row<T>, last: Column) -> Self {
+    pub(super) fn of<T: GridCell>(row: &Row<T>, last: Column) -> Self {
         let flags = *row[last].flags();
         Self {
             wraps: flags.contains(Flags::WRAPLINE),
@@ -83,7 +83,7 @@ impl<T: GridCell> Grid<T> {
     }
 
     /// [`Grid::row_end`] of each row of `lines` that is in the grid, from the
-    /// top; [`DoubleEndedIterator::rev`] walks them from the bottom. Walks
+    /// top; [`Iterator::rev`] walks them from the bottom. Walks
     /// that follow soft wraps take one row at a time from it.
     #[inline]
     pub fn row_ends(&self, lines: impl RangeBounds<Line>) -> RowEnds<'_, T> {

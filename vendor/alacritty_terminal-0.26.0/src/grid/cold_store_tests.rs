@@ -870,6 +870,22 @@ fn wrapped_wide_padded_linked_and_irregular_lines_go_cold() {
 }
 
 #[test]
+fn counting_wrapped_cells_stops_before_unrelated_cold_lines() {
+    let mut t = terms(8, 2, 1000, 2, TINY);
+    feed(
+        &mut t,
+        "abcdefgh\r\n0123456789abcdef\x1b[A\x1b[3G\x1b[2P\x1b[B\r\n",
+    );
+    feed(&mut t, &"abcdefgh\r\n".repeat(100));
+    t.1.resize(TermSize::new(4, 2));
+    let store = store(&t.1);
+    let before = store.stats().blocks_decoded;
+    assert_eq!(store.wrapped_cells(0..1), 4);
+    assert_eq!(store.wrapped_cells(1..3), 8);
+    assert_eq!(store.stats().blocks_decoded, before);
+}
+
+#[test]
 fn eviction_cuts_into_the_oldest_line() {
     let mut t = terms(6, 2, 10, 2, TINY);
     // A line of 8 rows, then single rows that push it out row by row.
@@ -2192,7 +2208,7 @@ fn head_trimmed_cut_regular_open_line_splits_on_irregular_row() {
     // Reflow both narrower and wider and check against the reference loop.
     let (oracle_narrow, _) = reflow_ref(oracle.clone(), width, 3);
     let mut store_narrow = store.clone();
-    store_narrow.reflow(3, store_narrow.base());
+    store_narrow.reflow_anchors(3, [store_narrow.base(); 4]);
     store_narrow.check_invariants();
     assert_eq!(store_narrow.rows(), oracle_narrow.len() as u64);
     for (i, expected) in oracle_narrow.iter().enumerate() {
@@ -2205,7 +2221,7 @@ fn head_trimmed_cut_regular_open_line_splits_on_irregular_row() {
 
     let (oracle_wide, _) = reflow_ref(oracle, width, 8);
     let mut store_wide = store.clone();
-    store_wide.reflow(8, store_wide.base());
+    store_wide.reflow_anchors(8, [store_wide.base(); 4]);
     store_wide.check_invariants();
     assert_eq!(store_wide.rows(), oracle_wide.len() as u64);
     for (i, expected) in oracle_wide.iter().enumerate() {
@@ -2481,7 +2497,7 @@ fn reflow_of_multi_block_continuing_line_is_exact_and_bounds_transient_memory() 
     assert!(sealed >= 30, "expected >= 30 sealed blocks, got {sealed}");
 
     let (_, peak_delta) = alloc_count::peak_live_delta(|| {
-        store.reflow(7, store.base());
+        store.reflow_anchors(7, [store.base(); 4]);
     });
     store.check_invariants();
     // Each 16 KiB layout frame expands to ~64 KiB of `Layout::map` entries
@@ -2525,7 +2541,7 @@ fn widened_wide_line_metadata_queries_do_not_clone_alive_and_stored_bytes_counts
     let bytes_before_widen = store.stored_bytes();
     // Widen 3 -> 5: every second written leading spacer (~300 positions,
     // >= 2,400 bytes) stays alive in `State::alive`.
-    store.reflow(5, store.base());
+    store.reflow_anchors(5, [store.base(); 4]);
     store.check_invariants();
     let bytes_after_widen = store.stored_bytes();
     assert!(
@@ -2559,7 +2575,7 @@ fn widened_wide_line_metadata_queries_do_not_clone_alive_and_stored_bytes_counts
     );
 
     // Narrowing drops all surviving leading spacers and shrinks `stored_bytes`.
-    store.reflow(3, store.base());
+    store.reflow_anchors(3, [store.base(); 4]);
     store.check_invariants();
     assert!(
         store.stored_bytes() + 2_000 <= bytes_after_widen,

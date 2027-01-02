@@ -121,12 +121,10 @@ fn foreign_key_delivery(
 }
 
 fn observe_foreign_output(ws: &WindowState, pane: u64) {
-    let term = ws.mux.panes[&pane].term.term.lock().unwrap();
+    let mut term = ws.mux.panes[&pane].term.term.lock().unwrap();
     let mut outputs = ws.accessibility_output.borrow_mut();
     let state = outputs.entry(pane).or_default();
-    let (now, output) =
-        kettle_core::grid_text::new_output(term.grid(), state.seen, state.input_row);
-    state.update(now, &output, ws.mux.active_focus() == Some(pane), &EN_TEXT);
+    state.update(term.output_snapshot(), ws.mux.active_focus() == Some(pane), &EN_TEXT);
 }
 
 fn foreign_announcement_state(
@@ -158,7 +156,9 @@ fn foreign_broadcast_enter_resumes_receiver_output_announcements() {
     let mut parser: alacritty_terminal::vte::ansi::Processor = Default::default();
     {
         let mut term = fixture.ws.mux.panes[&accepted].term.term.lock().unwrap();
-        parser.advance(&mut *term, b"command");
+        // The echo can wrap onto the next row, which already has a soft wrap.
+        parser.advance(&mut *term, b"\x1b[2;80H z\x1b[H");
+        parser.advance(&mut *term, &[b'x'; 80]);
     }
     observe_foreign_output(&fixture.ws, accepted);
     for id in &fixture.ids {
@@ -186,11 +186,13 @@ fn foreign_broadcast_enter_resumes_receiver_output_announcements() {
         assert!(capture().is_empty());
     }
     let input_row = fixture.ws.accessibility_output.borrow()[&accepted].input_row;
-    {
+    // The last echoed character wraps after Enter has already reached the pane.
+    for chunk in ["y", "\r\nres", "ult ready", "\r\n"] {
         let mut term = fixture.ws.mux.panes[&accepted].term.term.lock().unwrap();
-        parser.advance(&mut *term, b"\r\nresult ready\r\n");
+        parser.advance(&mut *term, chunk.as_bytes());
+        drop(term);
+        observe_foreign_output(&fixture.ws, accepted);
     }
-    observe_foreign_output(&fixture.ws, accepted);
     let state = foreign_announcement_state(&fixture.ws, accepted);
     assert_eq!(
         state.3, "result ready",
@@ -203,6 +205,47 @@ fn foreign_broadcast_enter_resumes_receiver_output_announcements() {
         assert_eq!(foreign_announcement_state(&fixture.ws, *id), before);
     }
     eprintln!("FOREIGN_BROADCAST_ENTER_A11Y_PASS");
+}
+
+#[test]
+fn foreign_broadcast_enter_does_not_follow_an_old_soft_wrap() {
+    use winit::keyboard::{Key, NamedKey};
+    let (mut fixture, _captures) = foreign_key_fixture();
+    let pane = fixture.ids[0];
+    let mut parser: alacritty_terminal::vte::ansi::Processor = Default::default();
+    let wraps = b"\x1b[2;80H z\x1b[H";
+    let result = b"\r\nresult ready\r\n";
+    let mut redraw = b"\r\n\x1b[H".to_vec();
+    redraw.extend([b'a'; 80]);
+    redraw.extend(b"result ready\r\n");
+    let cases: [(&[u8], &[&[u8]]); 6] = [
+        (b"\x1b[Hcmd", &[result]),
+        (wraps, &[&[b'a'; 80], b"tail", result]),
+        (wraps, &[&[b'x'; 84], result]),
+        (wraps, &[&[b'x'; 84], b"\x1b[H\x1b[Jcmd\r\nresult ready\r\n"]),
+        (wraps, &[&[b'x'; 84], b"\x1b[Hcmd\x1b[K\r\nresult ready\r\n"]),
+        (wraps, &[&redraw]),
+    ];
+    for (home, chunks) in cases {
+        {
+            let mut term = fixture.ws.mux.panes[&pane].term.term.lock().unwrap();
+            parser.advance(&mut *term, b"\x1b[H\x1b[J");
+            parser.advance(&mut *term, &[b'x'; 81]);
+            parser.advance(&mut *term, home);
+        }
+        observe_foreign_output(&fixture.ws, pane);
+        foreign_key_delivery(&mut fixture, &Key::Named(NamedKey::Enter), Some("\r"));
+        let before = foreign_announcement_state(&fixture.ws, pane).4;
+        for chunk in chunks {
+            let mut term = fixture.ws.mux.panes[&pane].term.term.lock().unwrap();
+            parser.advance(&mut *term, chunk);
+            drop(term);
+            observe_foreign_output(&fixture.ws, pane);
+        }
+        let state = foreign_announcement_state(&fixture.ws, pane);
+        assert_eq!(state.3, "result ready");
+        assert_eq!(state.4, before + 1);
+    }
 }
 
 #[test]

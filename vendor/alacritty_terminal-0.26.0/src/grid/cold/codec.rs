@@ -634,7 +634,7 @@ impl BlockBuilder {
     }
 
     /// The table index of the link whose allocation is `allocation`
-    /// ([`Hyperlink::allocation`]), if a cell pushed so far holds it.
+    /// (`Hyperlink::allocation`), if a cell pushed so far holds it.
     pub fn link_index(&self, allocation: usize) -> Option<u32> {
         self.link_ix.get(&allocation).copied()
     }

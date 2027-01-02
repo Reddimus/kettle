@@ -6,8 +6,8 @@
 //! ([`ColdStore::push_row`]); a full block seals. Every cold row has an id:
 //! the oldest live row is [`ColdStore::base`], the newest
 //! [`ColdStore::end`] - 1, and a hot row that leaves the ring next takes
-//! `end`. Ids only grow, except that a column change
-//! ([`ColdStore::reflow`]) numbers the rows again from `base`.
+//! `end`. Ids only grow, except that a column change numbers the rows again
+//! from `base`.
 //!
 //! Sealed blocks are immutable and shared between clones. Beside each encoded
 //! block the store keeps its live record range, non-natural line states
@@ -16,11 +16,11 @@
 //! block holding its last live record, so each block's `start..start + rows`
 //! forms a monotonic `u64` prefix sum over cold rows at the active width.
 //!
-//! A column change ([`ColdStore::reflow`]) recounts every regular cold line
-//! from layout frames alone without decoding cells or building rows for
-//! ordinary lines. Only the open newest line's carry (the blocks its carried
-//! cells actually overlap) and irregular runs (plus the line after each run,
-//! kept as materialized rows thereafter) decode cells.
+//! A column change recounts every regular cold line from layout frames alone
+//! without decoding cells or building rows for ordinary lines. Only the open
+//! newest line's carry (the blocks its carried cells actually overlap) and
+//! irregular runs (plus the line after each run, kept as materialized rows
+//! thereafter) decode cells.
 //!
 //! Reads come in three kinds. The view window holds copies of the rows near
 //! the viewport, refreshed by every `&mut` path that moves the view or the
@@ -47,7 +47,7 @@ use super::codec::{
     self, Block, BlockBuilder, Caps, Decoded, K_LEAD, K_NARROW, K_WIDE, Layout, LineCarry, RecMeta,
     tag_kind,
 };
-use super::reference::{reflow_ref, reflow_ref_open};
+use super::reference;
 use super::rewrap::{self, ALL, Carry, SmallSet, State};
 use super::shape::Shape;
 use crate::grid::{GridCell, Row, RowEnd};
@@ -1099,16 +1099,6 @@ impl Stats {
         self.carries += other.carries;
         self.spacer_carries += other.spacer_carries;
     }
-}
-
-/// What a column change did to the cold rows: the display-offset change from
-/// rows below the anchor, and the open newest line's carry into the hot pass.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Reflowed {
-    /// The change to the display offset from rows below the anchor.
-    pub offset: i64,
-    /// Cells (fewer than one row at the new width) to start the hot pass.
-    pub carry: Vec<Cell>,
 }
 
 /// The cold rows of a grid of [`Cell`]s. See the module documentation.
@@ -2971,6 +2961,83 @@ impl ColdStore {
     #[inline]
     pub fn clear_arena(&mut self) {
         self.arena.clear();
+    }
+
+    // A record owns every row of its line, including rows in earlier blocks.
+    // A cut before an irregular continuation is still a soft wrap.
+    pub(in crate::grid) fn hard_breaks(&self, ids: Range<u64>) -> impl Iterator<Item = u64> + '_ {
+        let mut end = ids.end;
+        std::iter::from_fn(move || {
+            while end > ids.start {
+                let next = end;
+                end -= 1;
+                if let Some((at, parsed)) = self.locate_encoded(end) {
+                    end -= at.row;
+                    if at.row + 1 < parsed.rows(at.rec)
+                        || next == self.end && self.line_open
+                        || self
+                            .rec_cut(at.block, at.rec)
+                            .is_some_and(|cut| cut.split_after)
+                    {
+                        continue;
+                    }
+                } else if self.row_end(end).wraps {
+                    continue;
+                }
+                return Some(next);
+            }
+            None
+        })
+    }
+
+    // Count only the requested wraps. An irregular block can precede
+    // arbitrarily many unrelated encoded lines.
+    pub(in crate::grid) fn wrapped_cells(&self, ids: Range<u64>) -> usize {
+        let width = self.width as u32;
+        let mut cells = 0;
+        let mut id = ids.start.max(self.base);
+        while id < ids.end {
+            let Some((at, parsed)) = self.locate_encoded(id) else {
+                let Some((_, _, block_end)) = self.block_of(id) else {
+                    break;
+                };
+                let end = ids.end.min(block_end);
+                let _ = self.visit(id..end, false, |_, row| {
+                    let last = row[Column(self.width - 1)].flags;
+                    cells += (self.width
+                        - usize::from(last.contains(Flags::LEADING_WIDE_CHAR_SPACER)))
+                        as u64;
+                    ControlFlow::<()>::Continue(())
+                });
+                id = end;
+                continue;
+            };
+            let Some(line) = self.resolve_line(at.block, at.rec) else {
+                break;
+            };
+            let count = (parsed.rows(at.rec) - at.row).min(ids.end - id);
+            if line.irregular && !line.split_open && line.st.written && width == line.shape.w0 {
+                // Stray wide flags do not move a written row boundary.
+                let first = line.st.h + at.row * self.width as u64;
+                let written = count * self.width as u64;
+                let leads = line.shape.lead_runs();
+                let before = |pos| {
+                    let n = leads.partition_point(|run| run.written < pos);
+                    leads[..n].last().map_or(0, |run| {
+                        run.before + (pos - run.written).div_ceil(run.step).min(run.count)
+                    })
+                };
+                cells += written - (before(first + written) - before(first));
+            } else {
+                let mut rows = line.shape.rows(line.st.h, width);
+                rows.skip_rows(at.row);
+                let first = rows.start;
+                rows.skip_rows(count);
+                cells += rows.start - first;
+            }
+            id += count;
+        }
+        cells as usize
     }
 
     /// How cold row `id` ends, from its layout record; only irregular lines
@@ -4893,21 +4960,25 @@ impl ColdStore {
     // ------------------------------------------------------------ reflow
 
     /// Lazily recount every cold line for a column change from `self.width` to
-    /// `to` (both at least 2). Rows with an id at or past `below` are below
-    /// the anchor: [`Reflowed::offset`] is the change their rewrap makes to the
-    /// display offset, and [`Reflowed::carry`] holds the open newest line's
-    /// carry cells (fewer than `to`) to start the hot pass. Ids start again
-    /// from [`ColdStore::base`].
+    /// `to` (both at least 2). Each anchor in `below` (the viewport, the reader
+    /// and both ends of a command) gets the change the rewrap makes to the
+    /// number of rows with an id at or past it. Also returns the open newest
+    /// line's carry cells (fewer than `to`) to start the hot pass, and the
+    /// reader's new column. Ids start again from [`ColdStore::base`].
     ///
     /// Ordinary regular cold lines read layout frames only: no cells are
     /// decoded and no rows are built for them. Only the open line's carry
     /// (decoding only the blocks it overlaps) and irregular runs (plus the
     /// line after each run) decode cells.
-    pub fn reflow(&mut self, to: usize, below: u64) -> Reflowed {
+    pub(crate) fn reflow_anchors(
+        &mut self,
+        to: usize,
+        below: [u64; 4],
+    ) -> ([i64; 4], Vec<Cell>, usize) {
         let to = to.clamp(1, codec::MAX_WIDTH);
         let from = self.width;
         if from == to {
-            return Reflowed::default();
+            return Default::default();
         }
         self.seal();
         self.open_reflow_pos = None;
@@ -4923,7 +4994,7 @@ impl ColdStore {
             self.line_open = false;
             self.open_ends_lead = false;
             self.carry = LineCarry::default();
-            return Reflowed::default();
+            return Default::default();
         }
 
         debug_assert!(from >= 2 && to >= 2, "lazy reflow requires width >= 2");
@@ -4940,7 +5011,8 @@ impl ColdStore {
             mem::take(&mut self.blocks).into_iter().map(Some).collect();
         let num_old = old_blocks.len();
         let mut new_blocks: VecDeque<Entry> = VecDeque::with_capacity(num_old);
-        let mut offset = 0i64;
+        let mut offset = [0i64; 4];
+        let mut column = 0;
         let mut out_carry: Vec<Cell> = Vec::new();
         let mut new_line_open = was_open;
         let mut new_open_ends_lead = was_open_ends_lead;
@@ -5033,7 +5105,6 @@ impl ColdStore {
             });
         };
 
-        // Helper: flush `irreg_rows` through `reflow_ref` or `reflow_ref_open`.
         let flush_irregular = |irreg_rows: &mut Vec<Row<Cell>>,
                                irreg_first_id: u64,
                                open: bool,
@@ -5042,7 +5113,8 @@ impl ColdStore {
                                new_blocks: &mut VecDeque<Entry>,
                                new_row_cursor: &mut u64,
                                next_id: &mut u64,
-                               offset: &mut i64,
+                               offset: &mut [i64; 4],
+                               column: &mut usize,
                                out_carry: &mut Vec<Cell>,
                                new_line_open: &mut bool,
                                new_open_ends_lead: &mut bool,
@@ -5052,15 +5124,18 @@ impl ColdStore {
             }
             flush_active(active, old_blocks, new_blocks, new_row_cursor, next_id);
             let rows = mem::take(irreg_rows);
-            let (out_rows, attribution, carry) = if open {
-                reflow_ref_open(rows, from, to)
-            } else {
-                let (r, a) = reflow_ref(rows, from, to);
-                (r, a, Vec::new())
-            };
+            let reader = below[1].checked_sub(irreg_first_id);
+            let (out_rows, attribution, carry, join) =
+                reference::reflow(rows, from, to, open, reader);
+            if let Some(col) = join {
+                *column = col;
+                offset[1] += i64::from(to > from);
+            }
             for (j, a) in attribution.into_iter().enumerate() {
-                if irreg_first_id + j as u64 >= below {
-                    *offset += i64::from(a);
+                for (delta, anchor) in offset.iter_mut().zip(below) {
+                    if irreg_first_id + j as u64 >= anchor {
+                        *delta += i64::from(a);
+                    }
                 }
             }
             if open {
@@ -5167,7 +5242,9 @@ impl ColdStore {
                     && enc.cuts.is_empty()
                     && enc.uses.is_empty()
                     && !(is_last_block && was_open)
-                    && (entry_ref.start >= below || entry_ref.end() <= below)
+                    && below
+                        .into_iter()
+                        .all(|anchor| entry_ref.start >= anchor || entry_ref.end() <= anchor)
                 {
                     codec::recount_layout_fast(
                         &enc.block,
@@ -5195,8 +5272,10 @@ impl ColdStore {
                     &mut next_id,
                 );
                 let mut moved = old_blocks[bi].take().unwrap();
-                if moved.start >= below {
-                    offset += new_rows as i64 - moved.rows as i64;
+                for (delta, anchor) in offset.iter_mut().zip(below) {
+                    if moved.start >= anchor {
+                        *delta += new_rows as i64 - moved.rows as i64;
+                    }
                 }
                 old_row_cursor = moved.end();
                 moved.start = new_row_cursor;
@@ -5241,6 +5320,7 @@ impl ColdStore {
                         &mut new_row_cursor,
                         &mut next_id,
                         &mut offset,
+                        &mut column,
                         &mut out_carry,
                         &mut new_line_open,
                         &mut new_open_ends_lead,
@@ -5257,6 +5337,7 @@ impl ColdStore {
                         &mut new_row_cursor,
                         &mut next_id,
                         &mut offset,
+                        &mut column,
                         &mut out_carry,
                         &mut new_line_open,
                         &mut new_open_ends_lead,
@@ -5395,7 +5476,8 @@ impl ColdStore {
                 let line_start = old_row_cursor;
                 let line_end = line_start + old_k;
                 old_row_cursor = line_end;
-                let below_count = line_end.saturating_sub(max(line_start, below));
+                let below_counts =
+                    below.map(|anchor| line_end.saturating_sub(max(line_start, anchor)));
 
                 // Case 1: irregular line or line immediately following an irregular run.
                 if is_irregular || !irreg_rows.is_empty() {
@@ -5546,6 +5628,7 @@ impl ColdStore {
                             &mut new_row_cursor,
                             &mut next_id,
                             &mut offset,
+                            &mut column,
                             &mut out_carry,
                             &mut new_line_open,
                             &mut new_open_ends_lead,
@@ -5562,6 +5645,7 @@ impl ColdStore {
                             &mut new_row_cursor,
                             &mut next_id,
                             &mut offset,
+                            &mut column,
                             &mut out_carry,
                             &mut new_line_open,
                             &mut new_open_ends_lead,
@@ -5571,18 +5655,36 @@ impl ColdStore {
                     continue;
                 }
 
-                // Case 2: regular open newest line (`step_open` + carry).
+                let mut recount = |new_rows: u64| {
+                    for (i, (delta, count)) in offset.iter_mut().zip(below_counts).enumerate() {
+                        if count == 0 {
+                            continue;
+                        }
+                        if count == old_k {
+                            *delta += new_rows as i64 - old_k as i64;
+                        } else if i == 1 {
+                            // Follow the first cell, including its new column on a partially read line.
+                            let pos = shape_scratch.boundary(old_st.h, old_k - count, from_u32);
+                            let (start, first) = shape_scratch.row_of(old_st.h, pos, to_u32);
+                            column = (pos - first) as usize;
+                            *delta += new_rows.saturating_sub(start) as i64 - count as i64;
+                        } else {
+                            *delta += rewrap::offset_delta(
+                                &shape_scratch,
+                                &old_st,
+                                from_u32,
+                                to_u32,
+                                is_open_newest,
+                                count,
+                            );
+                        }
+                    }
+                };
+                // Case 2: regular open newest line (step_open + carry).
                 if is_open_newest {
-                    offset += rewrap::offset_delta(
-                        &shape_scratch,
-                        &old_st,
-                        from_u32,
-                        to_u32,
-                        true,
-                        below_count,
-                    );
                     let (next_st, carry) =
                         rewrap::step_open(&shape_scratch, &old_st, from_u32, to_u32);
+                    recount(next_st.k + u64::from(to > from && !carry.is_empty()));
 
                     // Extract carry cells BEFORE pruning or dropping segments,
                     // decoding ONLY the blocks the carry actually overlaps.
@@ -5844,20 +5946,7 @@ impl ColdStore {
 
                 // Case 3: regular closed line (`step` from layout frames alone).
                 let next_st = rewrap::step(&shape_scratch, &old_st, from_u32, to_u32);
-                if below_count > 0 {
-                    if below_count == old_k {
-                        offset += next_st.k as i64 - old_k as i64;
-                    } else {
-                        offset += rewrap::offset_delta(
-                            &shape_scratch,
-                            &old_st,
-                            from_u32,
-                            to_u32,
-                            false,
-                            below_count,
-                        );
-                    }
-                }
+                recount(next_st.k);
 
                 // Prune dead links in any segment of this line in place (zero decodes).
                 for seg in &line_segs {
@@ -5927,6 +6016,7 @@ impl ColdStore {
             &mut new_row_cursor,
             &mut next_id,
             &mut offset,
+            &mut column,
             &mut out_carry,
             &mut new_line_open,
             &mut new_open_ends_lead,
@@ -5959,9 +6049,6 @@ impl ColdStore {
                 .set(self.blocks_decoded.get() + decoded_blocks_total);
         }
 
-        Reflowed {
-            offset,
-            carry: out_carry,
-        }
+        (offset, out_carry, column)
     }
 }

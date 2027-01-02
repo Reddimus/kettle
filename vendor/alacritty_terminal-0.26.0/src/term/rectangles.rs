@@ -5,6 +5,15 @@ struct Area {
     columns: Range<Column>,
 }
 
+fn changes_text(old: &Cell, new: &Cell) -> bool {
+    // Rectangle operations preserve the destination's wrap.
+    !old.matches_output(
+        new.c,
+        new.zerowidth().unwrap_or_default(),
+        new.flags | (old.flags & Flags::WRAPLINE),
+    )
+}
+
 impl<T: EventListener> Term<T> {
     fn rect_limits(&self) -> Area {
         if self.mode.contains(TermMode::ORIGIN) {
@@ -64,8 +73,10 @@ impl<T: EventListener> Term<T> {
             } else {
                 columns
             };
-            for column in left..right {
-                let cell = &mut self.grid[Line(row as i32)][Column(column)];
+            let line = Line(row as i32);
+            let columns = Column(left)..Column(right);
+            let revision = self.grid.revision();
+            for cell in &mut self.grid.row_mut_unobserved(line)[columns.clone()] {
                 if !exact && !cell.flags.contains(Flags::DRAWN) {
                     continue;
                 }
@@ -112,6 +123,10 @@ impl<T: EventListener> Term<T> {
                     }
                 }
             }
+            // An exact rectangle can replace a tab with a drawn space.
+            if self.grid.tracks_output() {
+                self.grid.text_changed(line, columns, revision);
+            }
         }
         self.mark_fully_damaged();
     }
@@ -127,26 +142,22 @@ impl<T: EventListener> Term<T> {
         });
     }
 
-    fn rect_blank(cell: &Cell, keep_attributes: bool) -> Cell {
-        let mut blank = if keep_attributes {
-            Cell {
-                fg: cell.fg,
-                bg: cell.bg,
-                flags: cell.flags,
-                ..Cell::default()
-            }
-        } else {
-            Cell::default()
+    fn rect_blank(cell: &Cell) -> Cell {
+        let mut blank = Cell {
+            fg: cell.fg,
+            bg: cell.bg,
+            flags: cell.flags,
+            ..Cell::default()
         };
         blank.flags.remove(
             Flags::WIDE_CHAR
                 | Flags::WIDE_CHAR_SPACER
                 | Flags::LEADING_WIDE_CHAR_SPACER
-                | Flags::PARTIAL_WRAPLINE,
+                | Flags::PARTIAL_WRAPLINE
+                | Flags::COMPLETED_OUTPUT
+                | Flags::COMMAND_ECHO,
         );
-        if keep_attributes {
-            blank.set_underline_color(cell.underline_color());
-        }
+        blank.set_underline_color(cell.underline_color());
         blank
     }
 
@@ -165,28 +176,76 @@ impl<T: EventListener> Term<T> {
                 | Flags::WRAPLINE
                 | Flags::PARTIAL_WRAPLINE,
         );
-        let partial_column = self.horizontal_region().end - 1;
-        for row in area.rows.clone() {
-            let line = Line(row as i32);
-            let partial_wrap = self.grid[line][partial_column]
-                .flags
-                .contains(Flags::PARTIAL_WRAPLINE);
-            self.clear_linked_leading_wide_spacer(line, area.columns.start, false);
-            let wrap = self.grid[line][Column(self.columns() - 1)]
-                .flags
-                .contains(Flags::WRAPLINE);
-            let erased = self.erase_cells(line, area.columns.start, area.columns.end);
-            for cell in &mut self.grid[line][erased] {
-                cell.flags.insert(Flags::DRAWN);
-            }
-            self.grid[line][area.columns.clone()].fill(cell.clone());
-            let last = Column(self.columns() - 1);
-            self.grid[line][last].flags.set(Flags::WRAPLINE, wrap);
-            self.grid[line][partial_column]
-                .flags
-                .set(Flags::PARTIAL_WRAPLINE, partial_wrap);
+        for row in area.rows {
+            self.write_rect_row(
+                Line(row as i32),
+                area.columns.clone(),
+                std::slice::from_ref(&cell),
+            );
         }
         self.mark_fully_damaged();
+    }
+
+    fn write_rect_row(&mut self, line: Line, columns: Range<Column>, source: &[Cell]) {
+        let revision = self.grid.revision();
+        let partial = self.horizontal_region().end - 1;
+        let last = self.last_column();
+        let partial_wrap = self.grid[line][partial]
+            .flags
+            .contains(Flags::PARTIAL_WRAPLINE);
+        self.clear_linked_leading_wide_spacer(line, columns.start, false);
+        let wrap = self.grid[line][last].flags.contains(Flags::WRAPLINE);
+        let whole = self.whole_glyphs(line, columns.clone());
+        let track = self.grid.tracks_output();
+        let bg = self.grid.cursor.template.bg;
+        let blank = || Cell {
+            flags: Flags::DRAWN,
+            ..Cell::from(bg)
+        };
+        let mut row = self.grid.row_mut_unobserved(line);
+        let mut run = None;
+        if track {
+            for i in whole.start.0..whole.end.0 {
+                let col = Column(i);
+                let mut cell = if !columns.contains(&col) {
+                    blank()
+                } else if let [fill] = source {
+                    fill.clone()
+                } else {
+                    source[i - columns.start.0].clone()
+                };
+                if changes_text(&row[col], &cell) {
+                    if run.is_none() {
+                        row = &mut self.grid[line];
+                        run = Some(col);
+                    }
+                } else {
+                    cell.flags |= row[col].flags & Flags::COMPLETED_OUTPUT;
+                    if let Some(start) = run.take() {
+                        self.grid.record_edit(line, start..col, 0);
+                        row = self.grid.row_mut_unobserved(line);
+                    }
+                }
+                row[col] = cell;
+            }
+        } else {
+            if whole != columns {
+                row[whole.start..columns.start].fill(blank());
+                row[columns.end..whole.end].fill(blank());
+            }
+            if let [fill] = source {
+                row[columns].fill(fill.clone());
+            } else {
+                row[columns].clone_from_slice(source);
+            }
+        }
+        row[last].flags.set(Flags::WRAPLINE, wrap);
+        row[partial]
+            .flags
+            .set(Flags::PARTIAL_WRAPLINE, partial_wrap);
+        if track {
+            self.record_written_cells(line, whole, run, revision);
+        }
     }
 
     pub(super) fn erase_rect(&mut self, area: ansi::Rectangle, selective: bool) {
@@ -194,16 +253,24 @@ impl<T: EventListener> Term<T> {
             return;
         };
         self.invalidate_rect_selection(&area);
-        let bg = self.grid.cursor.template.bg;
-        let respect = selective && self.protection_mode == ProtectionMode::Dec;
+        let mut blank = Cell::from(self.grid.cursor.template.bg);
+        blank.flags.insert(Flags::DRAWN);
+        let respect = self.protection_mode == ProtectionMode::Dec;
         let partial_column = self.horizontal_region().end - 1;
-        for row in area.rows.clone() {
+        for row in area.rows {
             let line = Line(row as i32);
+            if !selective {
+                self.write_rect_row(line, area.columns.clone(), std::slice::from_ref(&blank));
+                continue;
+            }
+            let revision = self.grid.revision();
             let partial_wrap = self.grid[line][partial_column]
                 .flags
                 .contains(Flags::PARTIAL_WRAPLINE);
             self.clear_linked_leading_wide_spacer(line, area.columns.start, respect);
-            let cells = &mut self.grid[line];
+            let track = self.grid.tracks_output();
+            let mut changed = false;
+            let mut cells = self.grid.row_mut_unobserved(line);
             let mut start = area.columns.start.0;
             let mut end = area.columns.end.0;
             if start > 0 && cells[Column(start)].flags.contains(Flags::WIDE_CHAR_SPACER) {
@@ -212,6 +279,7 @@ impl<T: EventListener> Term<T> {
             if end < cells.len() && cells[Column(end - 1)].flags.contains(Flags::WIDE_CHAR) {
                 end += 1;
             }
+            let mut run = Column(start);
             for col in start..end {
                 let flags = cells[Column(col)].flags;
                 let protected = flags.contains(Flags::PROTECTED)
@@ -222,20 +290,35 @@ impl<T: EventListener> Term<T> {
                         && col > 0
                         && cells[Column(col - 1)].flags.contains(Flags::PROTECTED));
                 if respect && protected {
+                    if changed {
+                        self.grid.record_edit(line, run..Column(col), 0);
+                        cells = self.grid.row_mut_unobserved(line);
+                        changed = false;
+                    }
+                    run = Column(col + 1);
                     continue;
                 }
                 let wrap = flags.contains(Flags::WRAPLINE);
-                let mut blank = Self::rect_blank(&cells[Column(col)], selective);
-                if !selective {
-                    blank.bg = bg;
-                }
+                let mut blank = Self::rect_blank(&cells[Column(col)]);
                 blank.flags.insert(Flags::DRAWN);
                 blank.flags.set(Flags::WRAPLINE, wrap);
+                if track {
+                    if !changes_text(&cells[Column(col)], &blank) {
+                        blank.flags |= flags & Flags::COMPLETED_OUTPUT;
+                    } else if !changed {
+                        cells = &mut self.grid[line];
+                        changed = true;
+                    }
+                }
                 cells[Column(col)] = blank;
             }
             cells[partial_column]
                 .flags
                 .set(Flags::PARTIAL_WRAPLINE, partial_wrap);
+            if track {
+                let columns = Column(start)..Column(end);
+                self.record_written_cells(line, columns, changed.then_some(run), revision);
+            }
         }
         self.mark_fully_damaged();
     }
@@ -267,43 +350,29 @@ impl<T: EventListener> Term<T> {
                     [source.columns.start..source.columns.start + width]
                     .to_vec();
                 if cells[0].flags.contains(Flags::WIDE_CHAR_SPACER) {
-                    cells[0] = Self::rect_blank(&cells[0], true);
+                    cells[0] = Self::rect_blank(&cells[0]);
                 }
                 if cells[width - 1].flags.contains(Flags::WIDE_CHAR) {
-                    cells[width - 1] = Self::rect_blank(&cells[width - 1], true);
+                    cells[width - 1] = Self::rect_blank(&cells[width - 1]);
                 }
+                // A copy keeps the destination's wrap and completion state.
                 for cell in &mut cells {
                     cell.flags.insert(Flags::DRAWN);
                     cell.flags.remove(
-                        Flags::WRAPLINE | Flags::LEADING_WIDE_CHAR_SPACER | Flags::PARTIAL_WRAPLINE,
+                        Flags::WRAPLINE
+                            | Flags::LEADING_WIDE_CHAR_SPACER
+                            | Flags::PARTIAL_WRAPLINE
+                            | Flags::COMPLETED_OUTPUT
+                            | Flags::COMMAND_ECHO,
                     );
                 }
                 cells
             })
             .collect();
-        let partial_column = self.horizontal_region().end - 1;
-        for (offset, cells) in snapshot.iter().enumerate() {
+        let columns = destination.columns.start..destination.columns.start + width;
+        for (offset, cells) in snapshot.into_iter().enumerate() {
             let line = Line((destination.rows.start + offset) as i32);
-            let partial_wrap = self.grid[line][partial_column]
-                .flags
-                .contains(Flags::PARTIAL_WRAPLINE);
-            self.clear_linked_leading_wide_spacer(line, destination.columns.start, false);
-            let last = Column(self.columns() - 1);
-            let wrap = self.grid[line][last].flags.contains(Flags::WRAPLINE);
-            let erased = self.erase_cells(
-                line,
-                destination.columns.start,
-                destination.columns.start + width,
-            );
-            for cell in &mut self.grid[line][erased] {
-                cell.flags.insert(Flags::DRAWN);
-            }
-            self.grid[line][destination.columns.start..destination.columns.start + width]
-                .clone_from_slice(cells);
-            self.grid[line][last].flags.set(Flags::WRAPLINE, wrap);
-            self.grid[line][partial_column]
-                .flags
-                .set(Flags::PARTIAL_WRAPLINE, partial_wrap);
+            self.write_rect_row(line, columns.clone(), &cells);
         }
         self.mark_fully_damaged();
     }

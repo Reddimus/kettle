@@ -966,6 +966,7 @@ impl App {
             | UserEvent::BackgroundImageChecked { .. }
             | UserEvent::NativeFullscreenExited { .. }
             | UserEvent::AccessibilityActivated { .. }
+            | UserEvent::AccessibilityDeactivated { .. }
             | UserEvent::RemoteScanReady
             | UserEvent::PreviewAvailabilityChanged
             | UserEvent::MediaRendered

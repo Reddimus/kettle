@@ -2,8 +2,9 @@
 
 use super::*;
 
-use crate::term::cell::Cell;
-use crate::vte::ansi::{Color, NamedColor};
+use crate::event::VoidListener;
+use crate::term::{Term, cell::Cell, test::TermSize};
+use crate::vte::ansi::{Color, NamedColor, Processor};
 
 impl GridCell for usize {
     fn is_empty(&self) -> bool {
@@ -20,6 +21,307 @@ impl GridCell for usize {
 
     fn flags_mut(&mut self) -> &mut Flags {
         unimplemented!();
+    }
+}
+
+#[test]
+fn submitting_without_a_reader_skips_row_flags_and_command_tracking() {
+    // The usize fixture has no flags, so even reading one wrap would panic.
+    let mut grid = Grid::<usize>::new(2, 4, 0);
+    grid.cursor.point.line = Line(1);
+    assert_eq!(grid.mark_cursor_line(), 1);
+    assert!(!grid.marked_line.open);
+}
+
+#[test]
+fn repeated_edits_do_not_copy_the_saved_row() {
+    let check = |width, initial: String, batch: Vec<u8>| {
+        let mut term = Term::new(Default::default(), &TermSize::new(width, 4), VoidListener);
+        let mut parser: Processor = Processor::new();
+        parser.advance(&mut term, initial.as_bytes());
+        let capture = |cells: &Row<Cell>| PreviousRow {
+            hashes: cells.into_iter().map(|c| u64::from(c.c)).collect(),
+            ..PreviousRow::default()
+        };
+        term.output_snapshot()
+            .read(false, u64::from(' '), capture, |grid, output| {
+                output.rows.push_back(capture(&grid[Line(0)]));
+            });
+        let (_, bytes) = cold::alloc_count::allocated_bytes(|| parser.advance(&mut term, &batch));
+        assert!(
+            bytes < width * size_of::<u64>(),
+            "{width} columns, {bytes} bytes"
+        );
+    };
+    for width in [512, 4096] {
+        let row = "a".repeat(width);
+        check(width, row.clone() + "\r", b" b".repeat(width / 2));
+        check(
+            width,
+            row.clone() + "Z\x1b[H",
+            b"\x1b[2G \x1b[Xb\x1b[2Gb".repeat(width),
+        );
+        check(width, "a".repeat(width - 1), b"\x08\x1b[Xb".repeat(width));
+        check(
+            width,
+            row + &format!("Z\x1b[1;{width}H"),
+            b"\x08\x1b[X".repeat(width),
+        );
+        // Filling the last column again must not map the blanks before it.
+        let erase = format!("\x1b[1;{width};1;{width}$z");
+        let fill = format!("\x1b[2H\x1b[J\x1b[88;1;1;1;1$x{erase}\x1b[88;1;{width};1;{width}$x");
+        check(width, format!("a\x1b[{width}GZ"), fill.into_bytes());
+    }
+}
+
+#[test]
+fn moved_and_erased_cells_keep_the_saved_row_aligned() {
+    let capture = |cells: &Row<Cell>| PreviousRow {
+        hashes: cells.into_iter().map(|c| u64::from(c.c)).collect(),
+        ..PreviousRow::default()
+    };
+    let edits = ["X", "K", "P", "2P", "@", "2@"];
+    let mut term = Term::new(Default::default(), &TermSize::new(5, 1), VoidListener);
+    let mut parser: Processor = Processor::new();
+    for i in 0..30_usize.pow(3) {
+        let edit = |i| format!("\x1b[{}G\x1b[{}", 1 + i % 5, edits[i / 5]);
+        let batch = [i, i / 30, i / 900].map(|i| edit(i % 30)).concat();
+        parser.advance(&mut term, b"\x1b[2K\rabcde");
+        let snapshot = term.output_snapshot();
+        snapshot.read(false, u64::from(' '), capture, |_, _| {});
+        let row = capture(&term.grid()[Line(0)]);
+        term.grid_mut().output.as_mut().unwrap().rows = [row].into();
+        parser.advance(&mut term, batch.as_bytes());
+        // These edits add no text, so the saved row must match the screen.
+        let screen = capture(&term.grid()[Line(0)]).hashes;
+        let output = term.grid_mut().output.as_mut().unwrap();
+        let saved = &mut output.previous_mut(0).unwrap().hashes;
+        saved.resize(5, u64::from(' '));
+        assert_eq!(*saved, screen, "{batch:?}");
+    }
+}
+
+#[test]
+fn repeated_edits_do_not_rescan_the_row() {
+    use crate::term::cell::SCANNED_CELLS;
+
+    let width = 1024;
+    for (initial, edit) in [
+        ("\x1b[1023G", "b\x08\x1b[X"),
+        ("\x1b[1023G", "b\u{301}\x08\x1b[X"),
+        ("a\x1b[1023G", "b\ra\x1b[1023G\x1b[X"),
+        ("\x1b[1021G", "x\x1b[Cy\x08\x1b[X\x08\x08\x1b[X"),
+        ("", "\rx\x1b[1;1;1;1$z"),
+        ("", "\rx\x1b[1;1;1;1${"),
+        ("", "\x1b[88;1;1;1;1$x\x1b[89;1;1;1;1$x"),
+        ("", "\x1b[512Gx\x1b[1023Gy\x08\x1b[X\x1b[512G\x1b[X"),
+        ("", "\x1b[88;1;1;1;1$x\x1b[1;1;1;1$z"),
+        ("x", "\x1b[1;1;1;1;1;1;9$v\x1b[1;9;1;9$z"),
+        ("", "\t\rx\r\x1b[X"),
+        ("", "\x1b[1;1023Hab\x08\x1b[X\x1b[2Hz"),
+        ("", "\rx\x1b[1;1;1;1;1$r\r\x1b[X"),
+        ("", "\rx\x1b[1;1;1;1$t\r\x1b[X"),
+        ("", "\r\u{754c}x\x08\x1b[X"),
+        // A wrap over blanks looks for text on its own row.
+        ("", "\x1b[1;1024H  "),
+        ("", "\x1b[1;1024H \t"),
+        ("", "\x1b[1;1024H\u{754c}"),
+        ("", "\x1b[1;1024Ha\x1b[1;1024H  "),
+        // Saving and dropping the blanks before a wrap counts as a scan.
+        ("", "\x1b[1;1024Ha\t\x1b[1;1024H \t"),
+        ("", "\x1b[1;1024Ha \x1b[1;1024H  "),
+        ("", "\x1b[1;1024Ha\t\x1b[1;1024H\x1b[K\rz\r\x1b[X"),
+        ("\x1b[1024GZ\x1b[?69h\x1b[2;1023s", "\x1b[1;1023H  "),
+        // The row below is scanned once, whether or not it has text.
+        ("\x1b[2H\x1b[2K\x1b[H", "\x1b[1;1024Ha "),
+        ("", "\x1b[1;1024Ha \x1b[2;1024Hb"),
+        ("\x1b[202H\x1b[2K\x1b[H", "\x1b[201;1024Ha "),
+        ("\x1b[202;1024HX\x1b[H", "\x1b[201;1024H  "),
+        (
+            "\x1b[202H\x1b[2K\x1b[?69h\x1b[2;1024s\x1b[H",
+            "\x1b[201;1024Ha ",
+        ),
+        (
+            "\x1b[202H\x1b[2K\x1b[H",
+            "\x1b[201;1024Ha\x1b[201;1024H\x1b[X",
+        ),
+        (
+            "\x1b[201;1024HX\x1b[H\x1b[?7l",
+            "\x1b[200;1024Ha\x1b[200;1024Hb",
+        ),
+    ] {
+        for height in [4, 205] {
+            let mut term = Term::new(
+                Default::default(),
+                &TermSize::new(width, height),
+                VoidListener,
+            );
+            let mut parser: Processor = Processor::new();
+            parser.advance(&mut term, initial.as_bytes());
+            let capture = |_: &Row<Cell>| PreviousRow::default();
+            term.output_snapshot().read(false, 1, capture, |_, output| {
+                // The second row had text when it was read.
+                output.rows = vec![PreviousRow::default(); 2].into();
+                output.rows[1].hashes.push(2);
+            });
+            SCANNED_CELLS.set(0);
+            parser.advance(&mut term, edit.repeat(width).as_bytes());
+            let scanned = SCANNED_CELLS.get();
+            assert!(scanned <= 4 * width, "{height} {edit:?}: {scanned}");
+        }
+    }
+}
+
+#[test]
+fn edits_keep_the_measured_length_exact() {
+    let mut state = 0x2545_f491_4f6c_dd1d_u64;
+    let mut next = move |bound: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % bound as u64) as usize
+    };
+    for width in [3, 70, 4200] {
+        let mut term = Term::new(Default::default(), &TermSize::new(width, 3), VoidListener);
+        let mut parser: Processor = Processor::new();
+        term.output_snapshot()
+            .read(false, 1, |_| PreviousRow::default(), |_, _| {});
+        for _ in 0..5_000 {
+            let (left, right) = (1 + next(width), 1 + next(width));
+            let edit = [
+                "b c ",
+                "\r\u{754c}\x08\t\rb",
+                "\u{754c}",
+                "\u{2764}\u{fe0f}",
+                "\u{301}",
+                "\t",
+                "\x08",
+                "\x1b[2X",
+                "\x1b[K",
+                "\x1b[P",
+                "\x1b[@",
+                "\x1b[2*x",
+                "\x1b[S",
+                "\x1b[?69l",
+                &format!("\x1b[?69h\x1b[{};{}s", left.min(right), left.max(right)),
+                &format!("\x1b[1;{left}H"),
+                &format!("\x1b[2;{left}H"),
+                &format!("\x1b[1;{left};1;{right};1$r"),
+                &format!("\x1b[1;{left};1;{right}$z"),
+                &format!("\x1b[1;{left};1;{right}${{"),
+                &format!("\x1b[88;1;{left};1;{right}$x"),
+                &format!("\x1b[1;{left};1;{right};1;1;{}$v", 1 + next(width)),
+            ][next(22)]
+            .to_owned();
+            if next(20) == 0 {
+                term.mark_cursor_line();
+            }
+            parser.advance(&mut term, edit.as_bytes());
+            // An empty edit always needs the whole row's length.
+            let length = term.grid_mut().edited_length(Line(0), Column(0)..Column(0));
+            assert_eq!(length, term.grid()[Line(0)].output_length(), "{edit:?}");
+            let grid = term.grid_mut();
+            let measured = &mut grid.output.as_mut().unwrap().measured;
+            for (kind, line, matches) in [
+                (
+                    TextKind::Output,
+                    Line(1),
+                    Cell::has_output as fn(&Cell) -> bool,
+                ),
+                (TextKind::Glyph, Line(0), Cell::has_glyph),
+            ] {
+                let row = &grid.raw[line];
+                let last = measured.last(kind, line, grid.revision.0, row, right);
+                assert_eq!(
+                    last,
+                    row[..Column(right)].iter().rposition(matches),
+                    "{edit:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_long_redraw_bounds_the_work_to_find_hard_breaks() {
+    let mut term = Term::new(Default::default(), &TermSize::new(80, 4), VoidListener);
+    let mut parser: Processor = Processor::new();
+    term.output_snapshot()
+        .read(false, 1, |_| PreviousRow::default(), |_, _| {});
+    parser.advance(&mut term, b"A\r\n\x1b[H");
+    parser.advance(&mut term, &vec![b'x'; 800_000]);
+    term.resize(TermSize::new(81, 4));
+    let grid = term.grid();
+    assert!(grid.cold_store().unwrap().rows() > 9000);
+    let ((starts, above), count) =
+        cold::alloc_count::allocations(|| grid.output_rows(0, &[], Some((1, 0))));
+    assert_eq!((starts, above), (vec![0, 800_000_u64.div_ceil(81)], 1));
+    assert!(count < OUTPUT_READ_ROWS as u64, "{count} allocations");
+}
+
+#[test]
+fn narrowing_a_line_with_spaces_bounds_cold_row_reads() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static CAPTURES: AtomicUsize = AtomicUsize::new(0);
+    let capture = |cells: &Row<Cell>| {
+        CAPTURES.fetch_add(1, Ordering::Relaxed);
+        PreviousRow {
+            hashes: cells.into_iter().map(|c| u64::from(c.c)).collect(),
+            ..PreviousRow::default()
+        }
+    };
+    let mut term = Term::new(Default::default(), &TermSize::new(4096, 2), VoidListener);
+    term.grid_mut().update_history(1500);
+    let mut parser: Processor = Processor::new();
+    parser.advance(&mut term, &b" b".repeat(2048));
+    parser.advance(&mut term, b"\x1b[H");
+    term.output_snapshot()
+        .read(false, u64::from(' '), capture, |grid, output| {
+            output.rows.push_back(capture(&grid[Line(0)]));
+        });
+    parser.advance(&mut term, b"\x1b[4095Gzz\r\n");
+    term.resize(TermSize::new(2, 2));
+    assert!(term.grid().cold_store().unwrap().rows() > 1000);
+    assert!(CAPTURES.load(Ordering::Relaxed) <= OUTPUT_READ_ROWS);
+}
+
+#[test]
+fn cutting_a_long_wrap_does_not_walk_cold_rows() {
+    for saved in [0, 200] {
+        let mut term = Term::new(Default::default(), &TermSize::new(80, 200), VoidListener);
+        let mut parser: Processor = Processor::new();
+        parser.advance(&mut term, &[b'x'; 16_000]);
+        parser.advance(&mut term, b"\x1b[H");
+        let capture = |cells: &Row<Cell>| PreviousRow {
+            hashes: vec![1; cells.occupied().0],
+            wrapped: cells.last().unwrap().flags.contains(Flags::WRAPLINE),
+            ..PreviousRow::default()
+        };
+        term.output_snapshot()
+            .read(false, 0, capture, |grid, output| {
+                output
+                    .rows
+                    .extend((0..saved).map(|i| capture(&grid[Line(i)])));
+            });
+        term.resize(TermSize::new(4, 200));
+        term.resize(TermSize::new(2, 200));
+        assert!(term.grid().cold_store().unwrap().rows() >= 7000);
+        let before = term.grid().cold_stats().promote.rows;
+        cold::shape::counter::take();
+        let (_, count) = cold::alloc_count::allocations(|| term.resize(TermSize::new(2, 199)));
+        let steps = cold::shape::counter::take();
+        assert_eq!(term.grid().cold_stats().promote.rows, before);
+        assert!(
+            steps <= saved as u64 && count < 200,
+            "{steps} steps, {count} allocations"
+        );
+        if saved != 0 {
+            term.resize(TermSize::new(80, 200));
+            term.output_snapshot().read(true, 0, capture, |_, output| {
+                assert_eq!(output.rows.back().unwrap().hashes.len(), 78);
+            });
+        }
     }
 }
 
@@ -667,6 +969,27 @@ fn shrink_reflow_to_one_column_blanks_wide_chars() {
     grid.resize(false, 1, 1);
     assert_eq!(grid[Line(0)][Column(0)].c, ' ');
     assert!(!grid[Line(0)][Column(0)].flags.contains(Flags::WIDE_CHAR));
+}
+
+#[test]
+fn widening_joins_the_cursor_row_to_a_partial_line_in_history() {
+    let mut grid = Grid::<Cell>::new(2, 2, 1);
+    grid[Line(0)][Column(1)] = wrap_cell('b');
+    grid[Line(1)][Column(1)] = wrap_cell('d');
+    grid.scroll_up(&(Line(0)..Line(2)), 1);
+    grid[Line(1)][Column(0)] = cell('e');
+    for (column, pending) in [(0, false), (1, true)] {
+        let mut exact = grid.clone();
+        exact.cursor.point.column = Column(column);
+        exact.cursor.input_needs_wrap = pending;
+        exact.resize(true, 2, 4);
+        assert_eq!(exact[Line(0)][Column(3)].c, 'd');
+        assert_eq!(exact.cursor.point, Point::new(Line(0), Column(column + 2)));
+        assert_eq!(exact.cursor.input_needs_wrap, pending);
+    }
+    grid.resize(true, 2, 6);
+    assert_eq!(grid[Line(0)][Column(4)].c, 'e');
+    assert_eq!(grid.cursor.point, Point::new(Line(0), Column(2)));
 }
 
 #[test]

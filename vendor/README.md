@@ -44,8 +44,15 @@ date. Recheck that before upgrading a crate or dropping a patch.
   remain synchronized with the active stack entry. The grid also exposes a
   monotonic `history_origin` which advances when bounded scrollback evicts or
   explicitly purges rows; Kettle uses it to keep OSC 133 prompt anchors from
-  aliasing unrelated rows after the history buffer wraps. After a scroll, the
-  terminal also removes a selection whose complete range has left retained
+  aliasing unrelated rows after the history buffer wraps. For screen readers,
+  the parser tracks wraps of a submitted command, erased or discarded
+  rows and unfinished rows moved into history by a viewport clear. It maps
+  recent line starts across resizes and releases the saved prefixes on both
+  screens when accessibility turns off. When a wide glyph moves to the next
+  row on resize, the cursor follows it past the padding cell. When the top
+  row holds the cursor and fits on the last line of scrollback, `grow_columns`
+  joins them without inserting a blank row. After a scroll, the terminal
+  also removes a selection whose complete range has left retained
   history, while preserving selections that merely moved into still-retained
   scrollback. DEC private modes 47, 1047, and 1049 now preserve/clear the
   alternate screen at their correct boundary and retain 1049 cursor
@@ -460,9 +467,9 @@ date. Recheck that before upgrading a crate or dropping a patch.
   the first hot row (`step_open`, `Carry`): buffered cells, the row being
   filled, or a lone leading spacer. It sums the display-offset change of
   the rows below the anchor from a few walks over runs (`offset_delta`), with
-  no per-row list. `reference.rs` ports the grid's reflow loop for history
-  rows, for the irregular lines that rule cannot take, and returns the
-  loop's carry for a run that reaches the open line (`reflow_ref_open`).
+  no per-row list. `reference::reflow` handles irregular history lines,
+  maps the reader's column and returns the carry for a run that reaches
+  the open line.
   `Hyperlink::allocation`
   (crate-private) tells links apart by allocation. The `fuzzing` feature
   exports `grid::cold::fuzzing::{codec, decode}` for the `cold_codec` and
@@ -533,7 +540,7 @@ date. Recheck that before upgrading a crate or dropping a patch.
   add `k' - k` to `display_offset`, and the line crossing it adds `offset_delta`.
   The open newest line steps through `step_open` and decodes
   only the blocks its carry overlaps to start the hot pass; irregular runs
-  and the line after each run decode through `reflow_ref` / `reflow_ref_open`
+  and the line after each run decode through `reference::reflow`
   and stay materialized as raw entries until evicted or promoted. Side-table
   states that become natural again drop, dead links prune without decoding
   via record-local reflow spans, and 64-bit block prefix sums rebuild. The

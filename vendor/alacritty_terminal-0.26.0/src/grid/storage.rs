@@ -838,7 +838,7 @@ impl<T> Storage<T> {
     }
 
     /// Mutable access to two different rows at once.
-    #[inline]
+    #[inline(always)]
     pub fn pair_mut(&mut self, a: Line, b: Line) -> (&mut Row<T>, &mut Row<T>) {
         let a = self.compute_index(a);
         let b = self.compute_index(b);
@@ -989,12 +989,10 @@ impl<T> Storage<T> {
         (cold.view)(store.index_row(self.cold_id(line), self.visible_lines + 2 * VIEW_MARGIN))
     }
 
-    /// Writing a cold row never happens while promotion keeps every row the
-    /// engine writes hot; if it did, the rows down to it come back first.
+    /// Bring the rows through `line` into the ring before editing them.
     #[cold]
     #[inline(never)]
-    fn promote_to(&mut self, line: Line) {
-        debug_assert!(false, "a write to cold row {line:?}");
+    pub(super) fn promote_to(&mut self, line: Line) {
         let need = (self.ring_top() as i64 - line.0 as i64).max(0) as usize;
         if need > 0 {
             self.promote_rows(need);
@@ -1022,6 +1020,7 @@ impl<T> IndexMut<Line> for Storage<T> {
     #[inline]
     fn index_mut(&mut self, index: Line) -> &mut Self::Output {
         if self.is_cold_line(index) && self.cold().is_some() {
+            debug_assert!(false, "a write to cold row {index:?}");
             self.promote_to(index);
         }
         let index = self.compute_index(index);

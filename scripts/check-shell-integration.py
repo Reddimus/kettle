@@ -586,7 +586,7 @@ __kettle_pc
         program = r"""PROMPT=''
 source "$1"
 (( __kettle_correlation_enabled == 1 )) || exit 3
-integer binds=0 first second
+integer binds=0 first=0 second=0
 bindkey() { [[ "$*" == *__kettle_correlation_* ]] && (( ++binds )); builtin bindkey "$@"; }
 __kettle_precmd; first=$binds
 __kettle_precmd; __kettle_precmd

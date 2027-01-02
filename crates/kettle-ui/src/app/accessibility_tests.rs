@@ -1631,6 +1631,365 @@ fn terminal_node_text_keeps_the_blanks_typed_before_the_cursor() {
 }
 
 #[test]
+fn accessibility_output_keeps_unfocused_text_out_after_carriage_return() {
+    for (before, after, expected) in [
+        ("result\r", "\n", "result"),
+        ("\r           \r", "background result\r\n", "background result"),
+        ("\x1b[2K", "\rbackground result\r\n", "background result"),
+        ("\r\x1b[2Kback", "ground result\r\n", "background result"),
+        ("\r\x1b[42m\x1b[2K", "background result\r\n", "background result"),
+        ("\r\x1b[2Kres", "ult\r\n", "result"),
+        ("\r", "\x1b[2Kresult\r\n", "result"),
+        ("\r", "\x1b[10Xbackground result\r\n", "background result"),
+        ("\r", "\x1b[40@background result\r\n", "background result"),
+        ("\r", "\x1b[0\"q\x1b[?2Kbackground result\r\n", "background result"),
+        ("\r", "\x1b[11Pbackground result\r\n", "background result"),
+        ("\r\x1b]8;;https://example.org\x07background \x1b]8;;\x07", "result\r\n", "result"),
+    ] {
+        let output = observed_output(&[("background ", false), (before, true), (after, true)]);
+        assert_eq!(output, [expected], "{before:?}");
+    }
+}
+
+#[test]
+fn accessibility_repeated_edits_keep_the_first_erase() {
+    for (start, edit, end) in [
+        ("\r\x1b[3C", "\x1b[X", ""),
+        ("\r\x1b[3C", "\x1b[@\x1b[P", ""),
+        ("\x1b[2;1Hx\r", "\x1b[@\x1b[P", "\x1b[H"),
+        ("\x1b[2;1Hx\r", "\x1b[L\x1b[M", "\x1b[H"),
+        ("\x1b[2;1H", "\x1b[L\x1b[2K\x1b[M", "\x1b[H"),
+        ("\x1b[?69h\x1b[1;10s\x1b[2;1H", "\x1b[L\x1b[2K\x1b[M", "\x1b[H"),
+        ("\x1b[2;1H", "\x1b[M\x1b[2K\x1b[L", "\x1b[H"),
+        ("\x1b[2;1H", "\x1b[L\x1b[3;1H\x1b[@\x1b[2;1H\x1b[M", "\x1b[H"),
+    ] {
+        let edits = edit.repeat(200);
+        let output = observed_output(&[
+            ("foo\r", false),
+            (&format!("\x1b[2Kfoo ready{start}{edits}{end}\r\n"), true),
+        ]);
+        assert_eq!(output, ["foo ready"]);
+    }
+}
+
+#[test]
+fn accessibility_deleting_a_suffix_does_not_announce_the_remaining_text() {
+    for (edit, leave) in [("", "\x1b[3D\x1b[K\r\n"), ("\x1b[3D\x1b[K", "\r\n"), ("\x1b[3Dxyz", "\x1b[3D\x1b[K\r\n")] {
+        let output = observed_output(&[("background...", false), (edit, true), (leave, true)]);
+        assert!(output.is_empty(), "{output:?}");
+    }
+}
+
+#[test]
+fn accessibility_erase_below_the_cursor_allows_repeated_output() {
+    for (clear, write) in [
+        ("\x1b[J", "new\r\nbravo ready\r\n"),
+        ("\x1b[2;1H     \x1b[H\x1b[2K", "new\r\nbravo ready\r\n"),
+        ("", "\x1b[Jnew\r\nbravo ready\r\n"),
+    ] {
+        let output = observed_output(&[
+            ("alpha\r\nbravo\r\n", true),
+            ("\x1b[H", true),
+            (clear, true),
+            (write, true),
+        ]);
+        assert_eq!(output, ["alpha\nbravo", "new\nbravo ready"]);
+    }
+}
+
+#[test]
+fn accessibility_follows_rows_moved_by_insert_and_delete_line() {
+    for (edit, expected) in [
+        ("\x1b[Lbravo ready\r\n\r\n", "bravo ready"),
+        ("\x1b[M\x1b[7C ready\r\n", "ready"),
+        ("\x1b[2Mbravo ready\r\n", "bravo ready"),
+    ] {
+        let output = observed_output(&[("top\r\nbravo\r\ncharlie\r\x1b[A", false), (edit, true)]);
+        assert_eq!(output, [expected], "{edit:?}");
+    }
+}
+
+#[test]
+fn accessibility_replacing_a_suffix_announces_only_the_replacement() {
+    let output = observed_output(&[
+        ("foo bar baz", false),
+        ("\x1b[1;5H\x1b[3XNEW\x1b[1;9H\x1b[2XOK\r\n", true),
+    ]);
+    assert_eq!(output, ["NEW OKz"]);
+    let output = observed_output(&[
+        ("foo stuff\r", false),
+        ("\x1b[3C\x1b[K ready\r\n", true),
+    ]);
+    assert_eq!(output, ["ready"]);
+}
+
+#[test]
+fn accessibility_announces_a_restored_word_only_after_a_different_write() {
+    for (old, rewrite, want) in [
+        ("foo", "foo\rfoo", ""),
+        ("foo", "bar\rfoo", "foo"),
+        ("foo", "foz\rfoo", "foo"),
+        (" foo", "界\r foo", "foo"),
+        ("a b", "\x1b[2G界\x1b[2G b", "b"),
+        ("\x1b[?2027h foo", "❤\u{fe0f}\r foo", "foo"),
+        ("\x1b[?2027h⌚\u{fe0e}foo", "⌚\r foo", "foo"),
+        ("Cafe\u{301}", "Cafe\rCafe\u{301}", "Cafe\u{301}"),
+        ("e\u{301}", "e\u{300}\re\u{301}", "e\u{301}"),
+        ("e\u{301}", "e\re\u{301}", "e\u{301}"),
+        ("e", "e\u{301}\re", "e"),
+        ("e\u{301}", "e\u{301}", ""),
+        ("\x1b[?2027h⌚\u{fe0e}b", "⌚\u{fe0e}b", ""),
+    ] {
+        let output = observed_output(&[
+            (&format!("{old}\r"), false),
+            (&format!("{rewrite}\r\n"), true),
+        ]);
+        assert_eq!(output, want.lines().collect::<Vec<_>>(), "{rewrite:?}");
+    }
+}
+
+#[test]
+fn accessibility_erasing_a_word_allows_the_same_word_again() {
+    for erase in [
+        "\x1b[3X",
+        "\x1b[2C\x1b[1K\r",
+        "\x1b[3P\x1b[3@",
+        "\x1b[3@",
+        "\x1b[1;1;1;3$z",
+        "\x1b[1;1;1;3${",
+    ] {
+        let output = observed_output(&[
+            ("foo bar\r", false),
+            (&format!("{erase}foo\x1b[K ready\r\n"), true),
+        ]);
+        assert_eq!(output, ["foo ready"], "{erase:?}");
+    }
+    for (erase, after, expected) in [
+        ("\rbar\r", "foo\x1b[K ready\r\n", "foo ready"),
+        ("\r   \r", "foo\x1b[K ready\r\n", "foo ready"),
+        ("\x1b[1;5H   \x1b[1;5H", "bar ready\r\n", "bar ready"),
+        ("\r   \x1b[1;8H", " ready\r\n", "ready"),
+    ] {
+        let output = observed_output(&[("foo bar", false), (erase, true), (after, true)]);
+        assert_eq!(output, [expected], "{erase:?}");
+    }
+    let output = observed_output(&[
+        ("top\r\nfoo\x1b[2;1H", false),
+        ("   \r\x1b[L", true),
+        ("\x1b[3;1Hfoo ready\r\n", true),
+    ]);
+    assert_eq!(output, ["foo ready"]);
+    let output = observed_output(&[("foo bar", false), ("\r   \x1b[1;8H ready\r\n", true)]);
+    assert_eq!(output, ["ready"]);
+    for (after, expected) in [
+        ("\x1b[P\r\n", vec![]),
+        ("\x1b[P\x1b[3Cready\r\n", vec!["ready"]),
+    ] {
+        let output = observed_output(&[("foo\r", false), ("\x1b[@", true), (after, true)]);
+        assert_eq!(output, expected);
+    }
+}
+
+#[test]
+fn accessibility_erasing_indented_text_allows_the_same_prefix_again() {
+    for erase in ["\x1b[K", "\x1b[3P", "\x1b[3X", "\x1b[40@"] {
+        let output = observed_output(&[
+            ("\x1b[3Cfoo\r", false),
+            (&format!("\x1b[3C{erase}foo ready\r\n"), true),
+        ]);
+        assert_eq!(output, ["foo ready"], "{erase:?}");
+    }
+}
+
+#[test]
+fn accessibility_scrolling_a_partial_region_keeps_fixed_rows() {
+    let output = observed_output(&[
+        ("aaaabbbbcc\r\nxxxx\x1b[?69h\x1b[5;10s\x1b[2;11H", false),
+        ("\x1b[T\x1b[1;5H\x1b[K\x1b[2;11H yes\r\n", true),
+    ]);
+    assert_eq!(output, ["yes"]);
+    let output = observed_output(&[
+        ("ab\u{754c}xyz\r\nxxxx5\x1b[2;6H", false),
+        ("\x1b[1;5H\x1b[K\x1b[?69h\x1b[1;4s\x1b[2;6H\x1b[T\r\n", true),
+    ]);
+    assert!(output.is_empty());
+    for rows in [
+        "ab\u{754c}\r\nxxxx5\x1b[?69h\x1b[1;4s\x1b[2;6H",
+        "abc\u{754c}\r\nxxxx5\x1b[?69h\x1b[2;4s\x1b[2;6H",
+        "abc\u{754c}xyz\r\n1234567890\x1b[?69h\x1b[5;10s\x1b[2;11H",
+    ] {
+        assert!(observed_output(&[(rows, false), ("\x1b[T\r\n", true)]).is_empty());
+    }
+    for prefix in ["xx", "xxxx", "xxxxa"] {
+        let output = observed_output(&[
+            (&format!("\x1b[?69h\x1b[5;10saaaabbbbcc\x1b[2;1H{prefix}"), false),
+            ("\x1b[T\x1b[2;5HNEW\r\n", true),
+        ]);
+        assert_eq!(output, ["NEWbcc"], "{prefix}");
+    }
+    let output = observed_output(&[
+        ("\x1b[?69h\x1b[1;10spwd\r\n/home", true),
+        ("\x1b[T\r\n", true),
+    ]);
+    assert_eq!(output, ["pwd"]);
+    let output = observed_output(&[
+        ("\x1b[?69h\x1b[1;10spwd\r\n/home", false),
+        ("\x1b[T\x1b[2;4H ready\r\n", true),
+    ]);
+    assert_eq!(output, ["ready"]);
+    let output = observed_output(&[
+        ("\x1b[3;1Hfoo\x1b[1;2r", false),
+        ("\r\n\r\nfoo ready\r\n", true),
+    ]);
+    assert_eq!(output, ["foo ready"]);
+}
+
+#[test]
+fn accessibility_cursor_motion_does_not_repeat_output() {
+    for (start, motion) in [
+        ("\x1b[1;6H", "\x1b[B"),
+        ("\x1b[1;6H", "\x1b[K\x1b[B"),
+        ("\x1b[H", "\x1b[5C"),
+        ("\x1b[T", ""),
+    ] {
+        let output = observed_output(&[
+            ("alpha\r\nbravo\r\n", true),
+            (start, true),
+            (motion, true),
+            ("\r\n", true),
+        ]);
+        assert_eq!(output, ["alpha\nbravo"], "{motion:?}");
+    }
+}
+
+#[test]
+fn accessibility_a_redraw_above_the_cursor_keeps_its_start() {
+    let output = observed_output(&[("ok\r\n", true), ("\x1b[H\x1b[2Kresult\r", true), ("\n", true)]);
+    assert_eq!(output, ["ok", "result"]);
+}
+
+#[test]
+fn accessibility_returning_to_an_unfinished_line_keeps_its_start() {
+    let output = observed_output(&[
+        ("ok\r\nres", true),
+        ("\x1b[A", true),
+        (concat!("\x1b[B", "ult ready\r\n"), true),
+    ]);
+    assert_eq!(output, ["ok", "result ready"]);
+}
+
+#[test]
+fn accessibility_clearing_the_screen_does_not_read_the_old_prompt() {
+    let output = observed_output(&[
+        ("top\r\nfoo\r", false),
+        ("   \x1b[H\x1b[2Jfoo ready\r\n", true),
+    ]);
+    assert_eq!(output, ["foo ready"]);
+    for (home, clear) in [
+        ("", "\x1b[H\x1b[2J$ "),
+        ("\x1b[H", "\x1b[2J$ "),
+        ("", "\x1b[H\x1b[2J\x1b[2J$ "),
+    ] {
+        let output = observed_output(&[("ok\r\n$ ", true), (home, true), (clear, true)]);
+        assert_eq!(output, ["ok"]);
+    }
+    let output = observed_output(&[
+        ("ok\r\n", true),
+        ("\x1b[H\x1b[J", true),
+        ("$ ", true),
+        ("\x1b[H\x1b[2J$ ", true),
+    ]);
+    assert_eq!(output, ["ok"]);
+    let output = observed_output(&[
+        ("ok\r\nres", true),
+        ("ult\r\n\x1b[H\x1b[2J$ \x1b[H\x1b[2Jdone\r\n", true),
+    ]);
+    assert_eq!(output, ["ok", "result\ndone"]);
+    for lines in [
+        "one\r\ntwo\r\n\x1b[H\r\n",
+        "one\x1b[Etwo\x1b[E",
+        "one\x1b[2;1Htwo\x1b[3;1H",
+        "one\r\x1b[Btwo\r\x1b[B",
+    ] {
+        let output = observed_output(&[(&format!("{lines}\x1b[H\x1b[2J$ "), true)]);
+        assert_eq!(output, ["one\ntwo"]);
+    }
+}
+
+fn observed_output(chunks: &[(&str, bool)]) -> Vec<String> {
+    use alacritty_terminal::{Term, event::VoidListener, vte::ansi::Processor};
+
+    let size = kettle_core::term::TermSize::new(40, 4);
+    let mut term = Term::new(Default::default(), &size, VoidListener);
+    let mut parser: Processor = Default::default();
+    let mut state = super::OutputAnnouncement::default();
+    let mut spoken = Vec::new();
+    state.update(term.output_snapshot(), true, &EN_TEXT);
+    for &(text, focused) in chunks {
+        parser.advance(&mut term, text.as_bytes());
+        let serial = state.serial;
+        state.update(term.output_snapshot(), focused, &EN_TEXT);
+        if state.serial != serial {
+            spoken.push(state.text.clone());
+        }
+    }
+    spoken
+}
+
+#[test]
+fn accessibility_deactivation_releases_both_screens_and_restarts_output() {
+    let (mut fixture, _captures) = foreign_key_fixture();
+    let ws = &mut fixture.ws;
+    for &id in &fixture.ids {
+        observe_foreign_output(ws, id);
+        ws.mux.panes[&id].term.term.lock().unwrap().swap_alt();
+        observe_foreign_output(ws, id);
+        let term = ws.mux.panes[&id].term.term.lock().unwrap();
+        assert!(term.grid().tracks_output() && term.primary_grid().tracks_output());
+    }
+    ws.deactivate_accessibility();
+    for pane in ws.mux.panes.values() {
+        let mut term = pane.term.term.lock().unwrap();
+        assert!(!term.grid().tracks_output() && !term.primary_grid().tracks_output());
+        term.swap_alt();
+    }
+    assert!(ws.accessibility_output.borrow().is_empty());
+    let id = fixture.ids[0];
+    let mut parser: alacritty_terminal::vte::ansi::Processor = Default::default();
+    for (text, active, want) in [
+        ("old\r\n", false, ""),
+        ("re", true, ""),
+        ("sult\r\n", true, "result"),
+    ] {
+        let mut term = ws.mux.panes[&id].term.term.lock().unwrap();
+        parser.advance(&mut *term, text.as_bytes());
+        assert_eq!(term.grid().tracks_output(), active);
+        drop(term);
+        observe_foreign_output(ws, id);
+        assert_eq!(ws.accessibility_output.borrow()[&id].text, want);
+    }
+}
+
+#[test]
+fn moving_a_tab_releases_both_screens_in_every_pane() {
+    let (mux, left, right) = title_test_split_mux();
+    let mut source = WindowState::new(1, mux);
+    let mut target = WindowState::new(2, Mux::new());
+    target.deactivate_accessibility();
+    for id in [left, right] {
+        observe_foreign_output(&source, id);
+        source.mux.panes[&id].term.term.lock().unwrap().swap_alt();
+        observe_foreign_output(&source, id);
+    }
+    target.mux.attach_tab(source.mux.detach_tab(0).unwrap(), None);
+    source.deactivate_accessibility();
+    for id in [left, right] {
+        let term = target.mux.panes[&id].term.term.lock().unwrap();
+        assert!(!term.grid().tracks_output() && !term.primary_grid().tracks_output());
+    }
+}
+
+#[test]
 fn accessibility_pane_lifetime_prunes_churn_and_moves_without_an_adapter() {
     use super::OutputAnnouncement;
     use winit::keyboard::Key;

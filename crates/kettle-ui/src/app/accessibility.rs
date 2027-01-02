@@ -112,16 +112,20 @@ impl App {
         proxy: EventLoopProxy<UserEvent>,
         tr: &kettle_i18n::Translator,
     ) -> accesskit_winit::Adapter {
+        let actions = AccessibilityActions {
+            proxy: proxy.clone(),
+            window_seq,
+        };
         accesskit_winit::Adapter::with_direct_handlers(
             event_loop,
             window,
             AccessibilityActivation {
                 initial: Self::initial_accessibility_tree(tr),
-                proxy: proxy.clone(),
+                proxy,
                 window_seq,
             },
-            AccessibilityActions { proxy, window_seq },
-            AccessibilityDeactivation,
+            actions.clone(),
+            actions,
         )
     }
 
@@ -277,7 +281,7 @@ impl App {
                 ));
             }
             let scale = ws.window.as_ref().map_or(1.0, |w| w.scale_factor() as f32);
-            if let Ok(term) = pane.term.term.lock() {
+            if let Ok(mut term) = pane.term.term.lock() {
                 use kettle_core::Dimensions as _;
                 let origin = term.grid().history_origin();
                 let history = term.grid().history_size();
@@ -293,12 +297,11 @@ impl App {
                 if alt {
                     state.seen = None;
                 } else {
-                    let (now, output) = kettle_core::grid_text::new_output(
-                        term.grid(),
-                        state.seen,
-                        state.input_row,
+                    state.update(
+                        term.output_snapshot(),
+                        Some(pane_id) == focused,
+                        &self.ui_text,
                     );
-                    state.update(now, &output, Some(pane_id) == focused, &self.ui_text);
                 }
                 if Some(pane_id) == focused && !alt && !state.text.is_empty() {
                     let id = accessibility_output_id(pane_id, state.serial);
@@ -4206,6 +4209,7 @@ impl ActivationHandler for AccessibilityActivation {
     }
 }
 
+#[derive(Clone)]
 struct AccessibilityActions {
     proxy: EventLoopProxy<UserEvent>,
     window_seq: u64,
@@ -4220,10 +4224,25 @@ impl ActionHandler for AccessibilityActions {
     }
 }
 
-struct AccessibilityDeactivation;
+impl DeactivationHandler for AccessibilityActions {
+    fn deactivate_accessibility(&mut self) {
+        let _ = self.proxy.send_event(UserEvent::AccessibilityDeactivated {
+            window_seq: self.window_seq,
+        });
+    }
+}
 
-impl DeactivationHandler for AccessibilityDeactivation {
-    fn deactivate_accessibility(&mut self) {}
+impl WindowState {
+    pub(super) fn deactivate_accessibility(&mut self) {
+        self.accessibility_pending = false;
+        self.accessibility_output.get_mut().clear();
+        self.accessibility_text_rows.get_mut().clear();
+        for pane in self.mux.panes.values() {
+            if let Ok(mut term) = pane.term.term.lock() {
+                term.clear_output_observer();
+            }
+        }
+    }
 }
 
 pub(super) fn media_receipt_accessibility_label(
@@ -4703,6 +4722,7 @@ fn accessibility_output_id(pane: u64, serial: u64) -> NodeId {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct OutputAnnouncement {
     pub(crate) seen: Option<kettle_core::grid_text::OutputCursor>,
+    history: kettle_core::grid_text::OutputHistory,
     pub(crate) text: String,
     pub(crate) serial: u64,
     /// The row a command was last entered on; output starts below it.
@@ -4715,21 +4735,21 @@ pub(crate) struct OutputAnnouncement {
 impl OutputAnnouncement {
     pub(super) fn update(
         &mut self,
-        now: kettle_core::grid_text::OutputCursor,
-        output: &kettle_core::grid_text::NewOutput,
+        snapshot: kettle_core::grid_text::OutputSnapshot<'_>,
         focused: bool,
         tr: &kettle_i18n::Translator,
     ) {
-        self.seen = Some(now);
-        if self.input_row.is_some_and(|row| row < now.row()) {
+        let seen = self.seen.filter(|_| focused && !self.typing);
+        let input = self
+            .input_row
+            .map(|row| snapshot.grid().marked_line_end(row));
+        let (now, output) = self.history.read(snapshot, seen, input);
+        if input.is_some_and(|row| row < now.row()) {
             self.input_row = None;
         }
-        let spoken = if self.typing {
-            String::new()
-        } else {
-            output_announcement(output, tr)
-        };
-        if !spoken.is_empty() && focused {
+        self.seen = Some(now);
+        let spoken = output_announcement(&output, tr);
+        if !spoken.is_empty() {
             self.text = spoken;
             self.serial = self.serial.wrapping_add(1);
         }
@@ -4798,7 +4818,7 @@ impl App {
                         .term
                         .lock()
                         .ok()
-                        .map(|term| kettle_core::grid_text::cursor_row(term.grid()))
+                        .map(|mut term| term.mark_cursor_line())
                 });
             }
             state.typing = typing;

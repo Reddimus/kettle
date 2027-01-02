@@ -3,7 +3,7 @@
 //! 5.10): the format 2 codec ([`codec`]), a line's shape from its layout
 //! records ([`shape`]), the lazy rewrap of a line over column changes
 //! ([`rewrap`]), and the grid's own reflow loop for the lines that rule
-//! cannot take ([`reference`]).
+//! cannot take ([`mod@reference`]).
 //!
 //! [`store`] keeps a grid's cold rows in blocks of that format: the grid's
 //! `Storage` moves rows that leave its hot ring into it, and reads them

@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use serde::{Deserialize, Serialize};
 
 use crate::index::{Column, Line, Point};
-use crate::term::cell::{Cell, Flags, ResetDiscriminant};
+use crate::term::cell::{Cell, Flags, MAX_ZEROWIDTH_PER_CELL, ResetDiscriminant};
 use crate::vte::ansi::{CharsetIndex, StandardCharset};
 
 pub mod cold;
@@ -19,6 +19,7 @@ mod cold_store_tests;
 mod cold_tests;
 #[cfg(test)]
 mod compact_tests;
+mod output;
 pub mod resize;
 mod row;
 mod rows;
@@ -30,6 +31,8 @@ mod tests;
 
 #[cfg(any(test, feature = "fuzzing"))]
 pub use self::cold::store::unbounded_cold_reads;
+pub use self::output::{ObservedOutput, OutputSnapshot, PreviousRow};
+use self::output::{TextColumns, TextKind, Wrap};
 pub use self::row::{Row, RowIter};
 pub use self::rows::{RowEnd, RowEnds};
 use self::storage::Storage;
@@ -71,6 +74,11 @@ impl Clone for Revision {
 pub trait GridCell: Sized {
     /// Check if the cell contains any content.
     fn is_empty(&self) -> bool;
+
+    /// Whether the output reader can discard this cell at the end of a row.
+    fn is_output_padding(&self) -> bool {
+        self.is_empty() && !self.flags().contains(Flags::DRAWN)
+    }
 
     /// Perform an opinionated cell reset based on a template cell.
     fn reset(&mut self, template: &Self);
@@ -193,6 +201,44 @@ pub enum Scroll {
     Bottom,
 }
 
+#[derive(Clone, Debug, Default)]
+struct MarkedLine {
+    submitted: u64,
+    start: u64,
+    end: u64,
+    open: bool,
+    redrawn: bool,
+    cold_prefix: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Rewrite {
+    row: u64,
+    next: u32,
+    // Repainting a prefix can leave the cursor before the end.
+    end: u32,
+    // At or before column zero while the rewrite covers the start of the row.
+    start: i32,
+    // The left margin, where a wrapped reply continues.
+    left: u32,
+}
+
+#[derive(Clone, Debug)]
+struct Repaint {
+    point: Point<u64>,
+    cell: Cell,
+    next: Option<Cell>,
+    // The live base, displaced neighbor and possible spacer at a background refresh.
+    background: [u64; 3],
+    displaced: bool,
+    edit: bool,
+    overwrite: bool,
+    redraw: bool,
+}
+
+/// Maximum number of recent rows tracked for output announcements.
+pub const OUTPUT_READ_ROWS: usize = 200;
+
 /// Grid based terminal content storage.
 ///
 /// ```notrust
@@ -279,6 +325,13 @@ pub struct Grid<T> {
     /// Changes with every change to the cells, the size or the history.
     #[cfg_attr(feature = "serde", serde(skip))]
     revision: Revision,
+
+    #[cfg_attr(feature = "serde", serde(skip))]
+    marked_line: MarkedLine,
+    #[cfg_attr(feature = "serde", serde(skip))]
+    after_break: u64,
+    #[cfg_attr(feature = "serde", serde(skip))]
+    output: Option<Box<ObservedOutput<T>>>,
 }
 
 impl<T: GridCell + Default + PartialEq> Grid<T> {
@@ -298,6 +351,9 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             history_origin: 0,
             spare_rows: Vec::new(),
             revision: Revision::new(),
+            marked_line: MarkedLine::default(),
+            after_break: 0,
+            output: None,
         }
     }
 
@@ -310,6 +366,284 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
     #[inline]
     pub fn revision(&self) -> u64 {
         self.revision.0
+    }
+
+    /// The cursor's document row, including evicted history.
+    pub fn cursor_row(&self) -> u64 {
+        self.document_row(self.cursor.point.line.max(Line(0)))
+    }
+
+    #[inline]
+    pub(crate) fn combining_column(&self) -> Column {
+        let mut column = self.cursor.point.column;
+        if !self.cursor.input_needs_wrap {
+            column.0 = column.saturating_sub(1);
+        }
+        if self[self.cursor.point.line][column]
+            .flags()
+            .contains(Flags::WIDE_CHAR_SPACER)
+        {
+            column.0 = column.saturating_sub(1);
+        }
+        column
+    }
+
+    #[inline]
+    pub(crate) fn mark_output(&mut self) {
+        let row = self.cursor_row();
+        if let Some(output) = &self.output
+            && let Some(repaint) = &output.repaint
+        {
+            let column = self.cursor.point.column;
+            let pending = if repaint.displaced {
+                !self.cursor.input_needs_wrap && column == repaint.point.column
+            } else {
+                let wrapping = self.cursor.input_needs_wrap
+                    && column == repaint.point.column
+                    && repaint.cell.flags.contains(Flags::WRAPLINE);
+                let marks = repaint.cell.zerowidth().unwrap_or_default();
+                let combining = !marks.is_empty()
+                    && (column != 0 || self.cursor.input_needs_wrap)
+                    && repaint.point.column == self.combining_column();
+                wrapping || combining
+            };
+            if repaint.point.line != row || !pending {
+                self.record_replacement();
+            }
+        }
+        if row > self.marked_line.end {
+            self.finish_command(row);
+        }
+    }
+
+    pub(crate) fn mark_cursor_line(&mut self) -> u64 {
+        let row = self.cursor_row();
+        if !self.tracks_output() {
+            return row;
+        }
+        self.finish_repaint();
+        let above = self.raw.hot_rows() + self.cursor.point.line.0 as usize;
+        let wraps = self
+            .row_ends(..self.cursor.point.line)
+            .rev()
+            .take(OUTPUT_READ_ROWS.max(above))
+            .take_while(|(_, end)| end.wraps)
+            .count();
+        let first = row - wraps as u64;
+        // Discard old command text before a scroll can move unrelated rows here.
+        let following = self
+            .row_ends(self.cursor.point.line..)
+            .take_while(|(_, end)| end.wraps)
+            .count();
+        let last = row + following as u64;
+        self.forget_command(first..last + 1);
+        // A scroll can move either end of a long command into the reader's window.
+        self.mark_cells(first..row.saturating_sub(OUTPUT_READ_ROWS as u64));
+        self.mark_cells(row + 1..last + 1);
+        let cold_prefix = wraps >= above && self.raw.cold().is_some_and(|store| store.line_open());
+        if cold_prefix {
+            // Follow the first hot cell even when a reply pushes it into cold history.
+            let edge = self.ring_top_line();
+            self.raw[edge][Column(0)]
+                .flags_mut()
+                .insert(Flags::COLD_ECHO);
+        }
+        self.marked_line = MarkedLine {
+            submitted: row,
+            start: first,
+            end: row,
+            open: true,
+            redrawn: false,
+            cold_prefix,
+        };
+        row
+    }
+
+    /// The last row of the command submitted on the marked row, including soft wraps.
+    pub fn marked_line_end(&self, submitted: u64) -> u64 {
+        if self.marked_line.submitted == submitted {
+            self.marked_line.end
+        } else {
+            submitted
+        }
+    }
+}
+
+impl Grid<Cell> {
+    #[cold]
+    pub(crate) fn record_tab(&mut self, start: Column) {
+        let row = self.cursor_row();
+        let point = self.cursor.point;
+        let output = self.output.as_mut().unwrap();
+        let previous = output.resume_rewrite(row, start);
+        if (start == 0 || previous.is_some_and(|write| start.0 <= write.next as usize))
+            && self.raw[point.line][start..point.column]
+                .iter()
+                .all(Cell::is_output_blank)
+        {
+            let next = point.column.0 as u32;
+            output.rewrite = Some(Rewrite {
+                row,
+                next,
+                end: previous.map_or(next, |write| write.end.max(next)),
+                start: previous
+                    .filter(|_| start != 0)
+                    .map_or(0, |write| write.start),
+                left: previous.map_or(0, |write| write.left),
+            });
+        }
+    }
+
+    #[cold]
+    pub(crate) fn record_wrap(&mut self, from: u64, margins: Range<Column>) {
+        let next = self.cursor_row();
+        let echo = self.marked_line.open && self.marked_line.end == from;
+        let line = self.cursor.point.line;
+        let above = (line > self.ring_top_line()).then(|| line - 1i32);
+        let partial = margins != (Column(0)..Column(self.columns));
+        let end = if partial {
+            // The cursor is still on the last column, which can be right of the margins.
+            self.cursor.point.column.0 + 1
+        } else {
+            let padding = above.is_some_and(|line| self.row_end(line).leading_spacer);
+            self.columns - usize::from(padding)
+        };
+        let (below, revision) = (&self.raw[line], self.revision.0);
+        let output_below = |text: &mut TextColumns| {
+            !echo
+                && text
+                    .last(TextKind::Output, line, revision, below, below.len())
+                    .is_some()
+        };
+        let output = self.output.as_mut().unwrap();
+        // Wrapping at a scroll margin moves the row up instead of the cursor down.
+        if let Some(write) = output.rewrite
+            && write.row + 1 == next
+        {
+            let measured = &mut output.measured;
+            let wrap = above.map(|line| Wrap {
+                end,
+                last: measured.last(TextKind::Glyph, line, revision, &self.raw[line], end),
+                partial,
+                output_below: &output_below,
+            });
+            output.save_reply(write.row, wrap);
+            // Repeating the letters already on a distant row changes no cells, so save it first.
+            if output.rewrite.is_some()
+                && output.unsaved(next)
+                && output_below(&mut output.measured)
+            {
+                output.remember(next, below);
+            }
+            output.rewrite = Some(Rewrite {
+                row: next,
+                next: margins.start.0 as u32,
+                end: 0,
+                start: margins.start.0 as i32,
+                left: margins.start.0 as u32,
+            });
+        }
+        if let Some(range) = output
+            .redraws
+            .iter_mut()
+            .find(|range| range.contains(&from))
+        {
+            range.end = range.end.max(from + 2);
+        }
+        if echo {
+            // Finish marking a row before it falls outside the echo window.
+            if next > self.marked_line.start + OUTPUT_READ_ROWS as u64 {
+                let leaving = next - OUTPUT_READ_ROWS as u64 - 1;
+                self.mark_cells(leaving..leaving + 1);
+            }
+            self.marked_line.end = next;
+            self.forget_command(next..next + 1);
+        }
+    }
+}
+
+impl<T: GridCell + Default + PartialEq> Grid<T> {
+    #[inline(always)]
+    pub(crate) fn record_move(&mut self, from: Line) {
+        if self.cursor.point.line > from {
+            self.complete_through(self.document_row(from));
+        }
+    }
+
+    #[inline]
+    pub(crate) fn record_break(&mut self) {
+        self.complete_through(self.cursor_row());
+    }
+
+    fn complete_through(&mut self, row: u64) {
+        self.after_break = self.after_break.max(row + 1);
+        if let Some(output) = &mut self.output {
+            output.complete_through(row);
+            if self.marked_line.open {
+                let cursor = self.cursor_row();
+                // A hard break can end a command before its last echoed row.
+                if cursor == row || cursor > self.marked_line.end {
+                    self.finish_command(cursor);
+                }
+            }
+        }
+    }
+
+    fn finish_command(&mut self, row: u64) {
+        let command = &mut self.marked_line;
+        // Returning to an unmoved prompt can precede the last echoed keystroke.
+        if !command.open || row < command.start && (!command.redrawn || row + 1 < command.start) {
+            return;
+        }
+        command.open = false;
+        let last = command.end;
+        command.redrawn |= row < last;
+        command.end = last.min(row.max(command.start));
+        if self.tracks_output() {
+            self.finish_repaint();
+            if row < last {
+                self.forget_command(self.marked_line.start..last + 1);
+            }
+            self.mark_echo(self.marked_line.start, last);
+            let top = self.document_row(Line(0));
+            self.marked_line.start = self.marked_line.start.max(top.min(row));
+        }
+    }
+
+    fn mark_echo(&mut self, start: u64, last: u64) {
+        // Echoes move with their cells. A later overwrite, even of the same
+        // character, replaces the cell and makes the new output readable.
+        let start = start.max(last.saturating_sub(OUTPUT_READ_ROWS as u64));
+        self.mark_cells(start..last + 1);
+    }
+
+    fn mark_cells(&mut self, rows: Range<u64>) {
+        let top = self.document_row(Line(0));
+        let first = rows.start.max(self.document_row(Line(self.raw.ring_top())));
+        for n in first..rows.end.min(top + self.lines as u64) {
+            let line = Line((n as i64 - top as i64) as i32);
+            let cells = self.row_mut_unobserved(line);
+            for cell in &mut cells[..] {
+                if !cell.is_empty() {
+                    cell.flags_mut().insert(Flags::COMMAND_ECHO);
+                }
+            }
+            if line < 0 {
+                cells.compact();
+            }
+        }
+    }
+
+    /// Edits and resizes can put output on a row that held the command.
+    pub fn first_output_row(&self, end: u64) -> u64 {
+        let command = &self.marked_line;
+        if !command.open && command.redrawn && end == command.end {
+            command
+                .start
+                .clamp(end.saturating_sub(OUTPUT_READ_ROWS as u64), end)
+        } else {
+            end.saturating_add(1)
+        }
     }
 
     /// Change [`Grid::revision`] without changing the cells, for a change
@@ -365,7 +699,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
 
     /// Preserve history through resize, then apply the limit on new output.
     pub fn update_history_on_growth(&mut self, history_size: usize) {
-        self.revision.bump();
+        self.mark_resize();
         self.max_scroll_limit = max(self.max_scroll_limit, history_size);
         self.history_limit_on_growth = Some(history_size);
     }
@@ -409,12 +743,15 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         self.revision.bump();
         // When rotating the entire region, just reset everything.
         if region.end - region.start <= positions {
+            self.record_erase(region.clone(), 0);
             for i in (region.start.0..region.end.0).map(Line::from) {
                 self.raw[i].reset(&self.cursor.template);
             }
 
             return;
         }
+
+        self.record_scroll(region, positions as i32);
 
         // Which implementation we can use depends on the existence of a scrollback history.
         //
@@ -472,8 +809,18 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         D: PartialEq,
     {
         self.revision.bump();
+        self.scroll_up_unmarked(region, positions);
+    }
+
+    // A resize has already advanced the revision for its entire reflow.
+    fn scroll_up_unmarked<D>(&mut self, region: &Range<Line>, positions: usize)
+    where
+        T: ResetDiscriminant<D>,
+        D: PartialEq,
+    {
         // When rotating the entire region with fixed lines at the top, just reset everything.
         if region.end - region.start <= positions && region.start != 0 {
+            self.record_erase(region.clone(), 0);
             for i in (region.start.0..region.end.0).map(Line::from) {
                 self.raw[i].reset(&self.cursor.template);
             }
@@ -540,6 +887,10 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             // Swap the fixed lines at the bottom back into position.
             let screen_lines = self.screen_lines() as i32;
             let fixed = region.end - positions..Line(screen_lines);
+            if region.end.0 < screen_lines {
+                // Only the region scrolled into history. Fixed rows now have later document indices.
+                self.record_scroll(&fixed, positions as i32);
+            }
             if region.end.0 < screen_lines && !self.raw.rotate_lines(fixed, positions, false) {
                 for i in (region.end.0..screen_lines).rev().map(Line::from) {
                     self.raw.swap(i, i - positions);
@@ -547,6 +898,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             }
         } else {
             // Rotate lines without moving anything into history.
+            self.record_scroll(region, -(positions as i32));
             self.raw.unwrap_lines(region);
             if !self.raw.rotate_lines(region.clone(), positions, true) {
                 for i in (region.start.0..region.end.0 - positions as i32).map(Line::from) {
@@ -643,10 +995,28 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         let positions = last_content.map_or(0, |line| (line.0 + 1) as usize);
         let region = Line(0)..Line(self.lines as i32);
 
-        // Clear the viewport.
+        // Clearing moves even the unfinished prompt into history, without a line break.
+        if self.tracks_output() {
+            self.finish_repaint();
+            let top = self.document_row(Line(0));
+            let end = top + positions as u64;
+            let unfinished = self.after_break.max(top)..end;
+            let output = self.output.as_mut().unwrap();
+            for mut range in output.redraws.drain(..).chain([unfinished]) {
+                range.end = range.end.min(end);
+                if range.is_empty() {
+                    continue;
+                }
+                output::merge_range(&mut output.archived, range);
+                if output.archived.len() > OUTPUT_READ_ROWS {
+                    output.archived.remove(0);
+                }
+            }
+        }
         self.scroll_up(&region, positions);
 
         // Reset rotated lines.
+        self.record_erase(Line(0)..Line::from(self.lines - positions), 0);
         for line in (0..(self.lines - positions)).map(Line::from) {
             self.raw[line].reset(&self.cursor.template);
         }
@@ -679,6 +1049,83 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
 }
 
 impl<T> Grid<T> {
+    fn document_row(&self, line: Line) -> u64 {
+        let top = self.history_origin + self.history_size() as u64;
+        top.saturating_add_signed(i64::from(line.0))
+    }
+
+    #[cold]
+    pub(crate) fn record_write(&mut self, index: Line) {
+        self.finish_repaint();
+        let row = self.document_row(index);
+        let output = self.output.as_mut().unwrap();
+        output.remember(row, &self.raw[index]);
+        output.touch(row..row + 1);
+    }
+
+    // Reprinting a cell clears its combining marks and soft wrap. Only count
+    // an edit if they have not been restored by the time we use the row.
+    #[inline]
+    fn finish_repaint(&mut self) {
+        if let Some(output) = &self.output
+            && output.repaint.is_some()
+        {
+            self.record_replacement();
+        }
+    }
+
+    #[cold]
+    fn record_replacement(&mut self) {
+        let output = self.output.as_mut().unwrap();
+        let repaint = output.cancel_repaint(self.columns);
+        let Point { line: row, column } = repaint.point;
+        output.touch(row..row + 1);
+        if repaint.redraw {
+            output.redraw(row..row + 1);
+        }
+        if repaint.overwrite && row >= self.history_origin {
+            if !repaint.edit {
+                output.overwrite(row, column.0);
+            }
+            if repaint
+                .next
+                .is_some_and(|cell| !cell.matches_text(' ', &[]))
+            {
+                output.overwrite(row, column.0 + 1);
+            }
+        }
+        if repaint.edit {
+            self.record_row_edit(row, column.0..column.0 + 1, 0, false);
+        }
+    }
+
+    /// Whether a reader is following edits to this grid.
+    pub fn tracks_output(&self) -> bool {
+        self.output.is_some()
+    }
+
+    pub(crate) fn clear_output_observer(&mut self) {
+        self.output = None;
+        self.marked_line = MarkedLine::default();
+    }
+
+    // Marking echoes and painting the background of blank cells are not text edits.
+    #[inline]
+    pub(crate) fn row_mut_unobserved(&mut self, line: Line) -> &mut Row<T> {
+        self.revision.bump();
+        &mut self.raw[line]
+    }
+
+    pub(crate) fn row_pair_unobserved(
+        &mut self,
+        source: Line,
+        destination: Line,
+    ) -> (&Row<T>, &mut Row<T>) {
+        self.revision.bump();
+        let (source, dest) = self.raw.pair_mut(source, destination);
+        (source, dest)
+    }
+
     /// Reset a visible region within the grid.
     pub fn reset_region<D, R: RangeBounds<Line>>(&mut self, bounds: R)
     where
@@ -701,6 +1148,7 @@ impl<T> Grid<T> {
         debug_assert!(start < self.screen_lines() as i32);
         debug_assert!(end <= self.screen_lines() as i32);
 
+        self.record_erase(start..end, 0);
         for line in (start.0..end.0).map(Line::from) {
             self.raw[line].reset(&self.cursor.template);
         }
@@ -857,6 +1305,400 @@ impl<T> Grid<T> {
     }
 }
 
+impl Grid<Cell> {
+    #[inline]
+    pub(crate) fn edit_marks(&mut self, point: Point, edit: impl FnOnce(&mut Cell)) {
+        if self.tracks_output() {
+            self.edit_observed_marks(point, edit);
+        } else {
+            edit(&mut self.row_mut_unobserved(point.line)[point.column]);
+        }
+    }
+
+    #[cold]
+    fn edit_observed_marks(&mut self, point: Point, edit: impl FnOnce(&mut Cell)) {
+        let before = self.revision.0;
+        self.edit_tracked_marks(point, edit);
+        self.text_changed(point.line, point.column..point.column + 1, before);
+    }
+
+    fn edit_tracked_marks(&mut self, point: Point, edit: impl FnOnce(&mut Cell)) {
+        let here = Point::new(self.document_row(point.line), point.column);
+        let output = self.output.as_mut().unwrap();
+        let Some(repaint) = output.repaint.as_mut().filter(|r| r.point == here) else {
+            let cell = &mut self[point];
+            cell.flags.remove(Flags::COMPLETED_OUTPUT);
+            // Cloning the cell would force a copy of its shared marks at each append.
+            let mut before = ['\0'; MAX_ZEROWIDTH_PER_CELL];
+            let marks = cell.zerowidth().unwrap_or_default();
+            let before = &mut before[..marks.len()];
+            before.copy_from_slice(marks);
+            edit(cell);
+            let changed = before != cell.zerowidth().unwrap_or_default();
+            let output = self.output.as_mut().unwrap();
+            if changed {
+                output.overwrite(here.line, point.column.0);
+            }
+            if here.line < self.after_break {
+                output.redraw(here.line..here.line + 1);
+            }
+            if point.column == 0
+                && here.line > self.history_origin
+                && self.row_end(point.line - 1i32).wraps
+            {
+                self.record_edit(point.line, point.column..point.column + 1, 0);
+            }
+            return;
+        };
+        self.revision.bump();
+        let cell = &mut self.raw[point.line][point.column];
+        edit(cell);
+        repaint.overwrite = !repaint
+            .cell
+            .matches_text(cell.c, cell.zerowidth().unwrap_or_default());
+        if repaint
+            .cell
+            .matches_output(cell.c, cell.zerowidth().unwrap_or_default(), cell.flags)
+        {
+            // A wrapped wide glyph is complete only when its spacer wraps again.
+            let completed = repaint.cell.flags & Flags::COMPLETED_OUTPUT;
+            if let Some(next) = repaint.next.take() {
+                repaint.point.column += 1;
+                repaint.background = [
+                    repaint.background[1],
+                    repaint.background[2],
+                    PreviousRow::UNTRACKED,
+                ];
+                repaint.displaced = !next.flags.contains(Flags::WIDE_CHAR_SPACER);
+                repaint.cell = next;
+                repaint.edit = false;
+                repaint.overwrite = !repaint.cell.matches_text(' ', &[]);
+                if !repaint.displaced {
+                    return;
+                }
+            } else {
+                output.repaint = None;
+            }
+            cell.flags |= completed;
+            if cell.flags.contains(Flags::WIDE_CHAR_SPACER) && point.column > 0 {
+                self.raw[point.line][point.column - 1].flags |= completed;
+            }
+        } else if let Some(marks) = repaint.cell.zerowidth()
+            && !marks.is_empty()
+            // A presentation selector can still replace the tail at the cap.
+            && marks.len() < MAX_ZEROWIDTH_PER_CELL
+            && !marks.starts_with(cell.zerowidth().unwrap_or_default())
+        {
+            self.record_replacement();
+        }
+    }
+
+    pub(crate) fn displace_repaint(&mut self) {
+        if let Some(output) = &mut self.output
+            && let Some(repaint) = &mut output.repaint
+        {
+            repaint.displaced = true;
+        }
+    }
+
+    #[cold]
+    pub(crate) fn prepare_grapheme(&mut self, point: Point, narrowed: bool, marks: &[char]) {
+        let output = self.output.as_ref().unwrap();
+        if narrowed && output.displaced_blank {
+            self.raw[point.line][point.column + 1]
+                .flags
+                .insert(Flags::COMPLETED_OUTPUT);
+        }
+        // Reprinting a cluster at its final width can save its own transient shape.
+        let cell = &self.raw[point.line][point.column];
+        if let Some(repaint) = &output.repaint
+            && repaint.point.column == point.column
+            && repaint.cell.zerowidth() == Some(marks)
+            && (repaint.cell.flags ^ cell.flags).contains(Flags::WIDE_CHAR)
+        {
+            self.record_replacement();
+        }
+    }
+
+    #[cold]
+    pub(crate) fn can_batch_ascii(&self) -> bool {
+        // A width change can temporarily displace a completed cell.
+        self.output.as_ref().unwrap().repaint.is_none()
+    }
+
+    #[cold]
+    pub(crate) fn printing_tab(&mut self, point: Point) {
+        if !self[point].zerowidth().unwrap_or_default().is_empty() {
+            self.record_write(point.line);
+        }
+        let tab = Cell {
+            c: '\t',
+            ..self[point].clone()
+        };
+        self.printing(point.line, point.column, std::iter::once(tab));
+    }
+
+    // Spaces over text act like an erase even if a new word replaces them
+    // before the reader refreshes. Padding over blanks isn't a redraw.
+    #[cold]
+    pub(crate) fn record_print(
+        &mut self,
+        text: impl ExactSizeIterator<Item = char> + Clone,
+        flags: Flags,
+        margins: Range<Column>,
+    ) -> Flags {
+        let point = self.cursor.point;
+        self.printing(point.line, point.column, text.clone().map(Cell::from));
+        if flags.contains(Flags::WIDE_CHAR_SPACER) {
+            return flags;
+        }
+        // VS15 can restore a space even when the base changed. Check before
+        // the first write turns the previous wide glyph's spacer into a blank.
+        if flags.contains(Flags::WIDE_CHAR | Flags::GRAPHEME) {
+            self.output.as_mut().unwrap().displaced_blank =
+                self.raw[point.line][point.column + 1].is_completed_blank();
+        }
+        let row = self.cursor_row();
+        // A variation selector can repaint the same cluster at a different width.
+        // Reprinting the base after moving back cancels the pending repaint.
+        let mut prior = self.output.as_mut().unwrap().repaint.take_if(|repaint| {
+            repaint.point == Point::new(row, point.column)
+                && (repaint.displaced
+                    || !repaint.cell.flags.contains(Flags::WRAPLINE)
+                        && (flags ^ self.raw[point.line][point.column].flags)
+                            .contains(Flags::WIDE_CHAR))
+        });
+        self.finish_repaint();
+        let end = self[point.line].occ;
+        let output = self.output.as_mut().unwrap();
+        let past = point.column.0 + text.len();
+        // The matching start of a rewrite can arrive in a separate batch.
+        let next = (past + usize::from(flags.contains(Flags::WIDE_CHAR))) as u32;
+        // Resuming can apply a pending layout change, which hides a possible wrap.
+        let may_wrap = next as usize == margins.end.0
+            && output.may_continue(row, |text| {
+                let line = point.line + 1;
+                // `printing` has already moved on to the revision of this write.
+                let revision = self.revision.0.wrapping_add(1);
+                line < self.lines && {
+                    let below = &self.raw[line];
+                    text.last(TextKind::Output, line, revision, below, below.len())
+                        .is_some()
+                }
+            });
+        let previous = output.resume_rewrite(row, point.column);
+        let starts = (point.column == 0 || point.column == margins.start)
+            .then(|| output.reply_start(row, point.column.0..past))
+            .flatten();
+        let continued =
+            previous.filter(|write| starts.is_none() && point.column.0 <= write.next as usize);
+        let start = starts.or(continued.map(|write| write.start));
+        let mut rewrite = start.is_some();
+        if !rewrite && may_wrap {
+            output.save_margin_reply();
+            // Text beside a reply between the margins is not part of it.
+            rewrite = output.previous(row).is_none_or(|old| {
+                !old.has_margin() || margins.end < self.columns && old.joined <= point.column.0
+            });
+        }
+        if !rewrite {
+            output.save_continuation(row);
+        }
+        output.rewrite = rewrite.then_some(Rewrite {
+            row,
+            next,
+            end: continued.map_or(next, |write| write.end.max(next)),
+            start: start.unwrap_or(point.column.0 as i32),
+            left: continued.map_or(margins.start.0 as u32, |write| write.left),
+        });
+        let mut redraw = row < self.after_break && !output.redrawing(row);
+        // At column zero, even an append can change how a continuation joins.
+        if point.column.0 != 0
+            && point.column.0 >= end
+            && !redraw
+            && prior.is_none()
+            && output.can_skip_append(row)
+        {
+            return flags;
+        }
+        let mut completed = Flags::empty();
+        let mut changed = false;
+        for (i, c) in (point.column.0..).zip(text) {
+            if i >= end && changed {
+                break;
+            }
+            let pending = prior.take();
+            let old = pending
+                .as_ref()
+                .map_or(&self.raw[point.line][Column(i)], |r| &r.cell);
+            // Only the last scalar in an ASCII run can still receive marks.
+            let marks = if i + 1 == past {
+                old.zerowidth().unwrap_or_default()
+            } else {
+                &[]
+            };
+            let mut expected = flags;
+            if !marks.is_empty() && flags.contains(Flags::GRAPHEME) && i + 1 < self.columns {
+                expected.set(Flags::WIDE_CHAR, old.flags.contains(Flags::WIDE_CHAR));
+            }
+            // A leading spacer is temporary when the next row already starts wide.
+            if flags.contains(Flags::LEADING_WIDE_CHAR_SPACER) {
+                expected &= old.flags;
+            }
+            // A wide glyph carries the wrap on its spacer.
+            let trailing = (expected.contains(Flags::WIDE_CHAR) && pending.is_none())
+                .then(|| &self.raw[point.line][Column(i + 1)]);
+            let wrapped = trailing.unwrap_or(old).flags.contains(Flags::WRAPLINE);
+            let same = old.matches_output(c, marks, expected | (old.flags & Flags::WRAPLINE))
+                && trailing.is_none_or(|cell| {
+                    cell.matches_output(
+                        ' ',
+                        &[],
+                        Flags::WIDE_CHAR_SPACER | (cell.flags & Flags::WRAPLINE),
+                    )
+                });
+            if same && marks.is_empty() && !wrapped {
+                completed |= old.flags & Flags::COMPLETED_OUTPUT;
+                continue;
+            }
+            let spacer = old.flags.contains(Flags::WIDE_CHAR_SPACER);
+            // A change at the start of a continuation must survive a join.
+            let continuation =
+                i == 0 && row > self.history_origin && self.row_end(point.line - 1i32).wraps;
+            let edit = (c == ' ' || continuation || spacer)
+                && !flags.contains(Flags::LEADING_WIDE_CHAR_SPACER);
+            // A narrow base at the edge can widen and restore a wrapped spacer.
+            if same
+                || wrapped
+                    && i + 1 == self.columns
+                    && i + 1 == past
+                    && flags.contains(Flags::GRAPHEME)
+                    && old.flags.contains(Flags::LEADING_WIDE_CHAR_SPACER)
+            {
+                // VS15 can narrow a wide base after its spacer displaced the next cell.
+                let mut next = if flags.contains(Flags::WIDE_CHAR)
+                    && !expected.contains(Flags::WIDE_CHAR)
+                {
+                    let mut next = self.raw[point.line][Column(i + 1)].clone();
+                    // The displaced glyph loses its spacer before it can be repainted.
+                    if next.flags.contains(Flags::WIDE_CHAR) && i + 2 < self.columns {
+                        next.flags |= self.raw[point.line][Column(i + 2)].flags & Flags::WRAPLINE;
+                    }
+                    (!next.is_output_blank()).then_some(next)
+                } else if wrapped && expected.contains(Flags::WIDE_CHAR) {
+                    Some(Cell {
+                        flags: Flags::WIDE_CHAR_SPACER
+                            | Flags::WRAPLINE
+                            | (old.flags & Flags::COMPLETED_OUTPUT),
+                        ..Cell::default()
+                    })
+                } else {
+                    pending.as_ref().and_then(|prior| prior.next.clone())
+                };
+                let mut background = pending
+                    .as_ref()
+                    .map_or([PreviousRow::UNTRACKED; 3], |prior| prior.background);
+                let (column, mut cell) = if marks.is_empty()
+                    && let Some(spacer) = next.take()
+                {
+                    background = [background[1], background[2], PreviousRow::UNTRACKED];
+                    (Column(i + 1), spacer)
+                } else {
+                    let mut cell = old.clone();
+                    if cell.flags.contains(Flags::WIDE_CHAR) {
+                        cell.flags.remove(Flags::WRAPLINE);
+                    }
+                    (Column(i), cell)
+                };
+                cell.flags |= flags & Flags::LEADING_WIDE_CHAR_SPACER;
+                let written = if column.0 == i { c } else { ' ' };
+                let repaint = Repaint {
+                    point: Point::new(row, column),
+                    overwrite: !cell.matches_text(written, &[]),
+                    cell,
+                    next,
+                    background,
+                    displaced: false,
+                    // The edit at column zero belongs to the glyph, even if its spacer carries the wrap.
+                    edit: edit && column.0 == i,
+                    redraw,
+                };
+                let output = self.output.as_mut().unwrap();
+                output.remember(row, &self.raw[point.line]);
+                output.repaint = Some(Box::new(repaint));
+                continue;
+            }
+            let overwrite = (i < end || !old.is_output_blank())
+                && !flags.contains(Flags::LEADING_WIDE_CHAR_SPACER);
+            let split_wide = old.flags.contains(Flags::WIDE_CHAR)
+                && !flags.contains(Flags::WIDE_CHAR)
+                && i + 1 < self.columns;
+            // A canceled width change must restore the neighbor seen in the background.
+            if let Some(prior) = pending {
+                self.output.as_mut().unwrap().repaint = Some(prior);
+                self.record_replacement();
+            }
+            if !changed {
+                self.record_write(point.line);
+                changed = true;
+            }
+            if redraw {
+                self.output.as_mut().unwrap().redraw(row..row + 1);
+                redraw = false;
+            }
+            let next = (flags.contains(Flags::WIDE_CHAR) && i + 1 < self.columns)
+                .then(|| &self.raw[point.line][Column(i + 1)]);
+            let split_next = next.is_some_and(|cell| cell.flags.contains(Flags::WIDE_CHAR))
+                && i + 2 < self.columns;
+            let overwrite_next =
+                split_wide || split_next || next.is_some_and(|cell| !cell.matches_text(' ', &[]));
+            let split_reply = start.is_some_and(|at| at <= 0) && (split_wide || split_next);
+            if edit && !split_reply {
+                let start = i.saturating_sub(usize::from(spacer));
+                let end = i + 1 + usize::from(overwrite_next) + usize::from(split_next);
+                // Replacing the last glyph leaves the wrap unless it writes the last column.
+                let wrap = self.row_end(point.line);
+                let keep_wrap = wrap.wraps
+                    && end + usize::from(wrap.leading_spacer) >= self.columns
+                    && i + 1 + usize::from(flags.contains(Flags::WIDE_CHAR)) < self.columns;
+                self.record_row_edit(row, start..end, 0, keep_wrap);
+            } else {
+                let output = self.output.as_mut().unwrap();
+                if overwrite {
+                    output.overwrite(row, i);
+                }
+                if overwrite_next {
+                    output.overwrite(row, i + 1);
+                }
+                if split_next {
+                    output.overwrite(row, i + 2);
+                }
+                if split_reply && let Some(old) = output.previous_mut(row) {
+                    old.boundary = Some(0);
+                    old.joined = 0;
+                    // Only a replacement needs the matching prefix after reflow.
+                    if c != ' ' {
+                        output.overwrite(row, 0);
+                    }
+                }
+                if rewrite && flags.contains(Flags::WIDE_CHAR) {
+                    output.save_spacer(row, i + 1);
+                }
+            }
+        }
+        if !changed {
+            // Repainting an identical prefix does not shorten the reply.
+            if let Some(previous) = previous
+                && let Some(write) = &mut self.output.as_mut().unwrap().rewrite
+            {
+                write.end = write.end.max(previous.end);
+            }
+            self.preserve_reflow(flags.contains(Flags::WIDE_CHAR));
+        }
+        flags | completed
+    }
+}
+
 impl<T: PartialEq> PartialEq for Grid<T> {
     fn eq(&self, other: &Self) -> bool {
         // Compare struct fields and check result of grid comparison.
@@ -879,8 +1721,10 @@ impl<T> Index<Line> for Grid<T> {
 impl<T> IndexMut<Line> for Grid<T> {
     #[inline]
     fn index_mut(&mut self, index: Line) -> &mut Row<T> {
-        self.revision.bump();
-        &mut self.raw[index]
+        if self.tracks_output() {
+            self.record_write(index);
+        }
+        self.row_mut_unobserved(index)
     }
 }
 

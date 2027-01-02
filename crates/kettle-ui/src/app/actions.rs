@@ -1966,7 +1966,7 @@ impl App {
                         log::warn!(
                             "MoveTabToNewWindow: open_window failed; tab kept in source window"
                         );
-                        ws.mux.attach_tab(dt, Some(closing_idx));
+                        ws.mux.restore_tab(dt, closing_idx);
                         ws.restore_moved_paste_state(*paste);
                     }
                     Err(_) => unreachable!("open_window returns the WindowOpen it was given"),

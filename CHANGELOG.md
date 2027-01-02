@@ -14,6 +14,28 @@ condensed to user-visible changes; for the full original notes, run
 
 ### Fixed
 
+- Screen reader announcements no longer lose the start of a line when output
+  arrives in pieces, or repeat earlier text when a carriage return and newline
+  arrive separately after a pane gains focus. Restoring a word after an
+  overwrite announces it once. Scrolling and resizing keep unread edits
+  separate from unchanged status lines, clipped text and command echoes.
+  Wrapped words stay together in one-column panes, except after some resizes.
+  Short replies stay whole across most wraps, scrolls, refreshes and resizes,
+  even when a program moves the cursor, overwrites text, replaces a wide
+  character or clears part of a line with spaces or an erase command. This
+  includes replies that wrap between left and right margins. Blanking
+  a wide character or separate rectangles leaves unchanged text silent.
+  Narrowing a pane no longer repeats the end of a long line when its start
+  leaves scrollback.
+  Burst counts skip blank padding in the rows checked and include
+  edits near the bottom of tall panes. Replacing a wide character after focus
+  returns no longer hides the next character. Narrowing a pane with scrollback
+  disabled no longer risks a crash.
+  Turning accessibility off stops output tracking in every pane, including
+  tabs moved into that window later.
+- Typing after narrowing a pane no longer overwrites a wide character that
+  wrapped at the new right edge. Widening with the cursor on the top row no
+  longer inserts a blank row when that row fits into a line in scrollback.
 - Shift+click and Shift+Home or End extend a plain click's selection anchor
   again, including in scrollback. At the live bottom, programs that own the
   keyboard keep Shift+Home and Shift+End after a click.

@@ -164,6 +164,7 @@ impl<T: Default> Row<T> {
 
     /// Number of leading cells a compact copy of this full row would store
     /// before its blank, or `None` when compacting would not save a cell.
+    #[inline(always)]
     fn compact_end(&self) -> Option<usize>
     where
         T: PartialEq,
@@ -198,6 +199,7 @@ impl<T: Default> Row<T> {
     /// Move the first `end` cells into `stored`, followed by the blank that
     /// stands for the rest, and return the full-width buffer, which is left
     /// holding only default cells.
+    #[inline(always)]
     fn store_compact(&mut self, end: usize, mut stored: Vec<T>) -> Vec<T>
     where
         T: GridCell,

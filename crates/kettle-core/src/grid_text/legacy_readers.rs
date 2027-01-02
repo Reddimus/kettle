@@ -6,48 +6,6 @@ use alacritty_terminal::index::Point;
 use super::*;
 use crate::reader_tests::{Rng, median_times, report, timing_term, varied_term};
 
-pub(crate) fn legacy_new_output(
-    grid: &Grid<Cell>,
-    seen: Option<OutputCursor>,
-    input: Option<u64>,
-) -> (OutputCursor, NewOutput) {
-    let origin = grid.history_origin();
-    let history = grid.history_size() as u64;
-    let cursor = grid.cursor.point;
-    let now = OutputCursor {
-        row: origin + history + cursor.line.0.max(0) as u64,
-        column: cursor.column.0,
-    };
-    let Some(seen) = seen.filter(|seen| seen.row < now.row) else {
-        return (now, NewOutput::Lines(Vec::new()));
-    };
-    let first = seen
-        .row
-        .max(origin)
-        .max(input.map_or(0, |row| row.saturating_add(1)));
-    if first >= now.row {
-        return (now, NewOutput::Lines(Vec::new()));
-    }
-    if now.row - first > OUTPUT_READ_ROWS {
-        return (now, NewOutput::Many(now.row - first));
-    }
-    let (mut text, mut columns, mut lines) = (String::new(), Vec::new(), Vec::new());
-    for row in first..now.row {
-        let line = (row - origin) as i64 - history as i64;
-        legacy_row_text_into(grid, line as i32, grid.columns(), &mut text, &mut columns);
-        let from = if row == seen.row { seen.column } else { 0 };
-        let start = columns
-            .iter()
-            .position(|&c| c >= from)
-            .unwrap_or(text.len());
-        let piece = text[start..].trim();
-        if !piece.is_empty() {
-            lines.push(piece.to_string());
-        }
-    }
-    (now, NewOutput::Lines(lines))
-}
-
 pub(crate) fn legacy_row_text_into(
     grid: &Grid<Cell>,
     line: i32,
@@ -328,25 +286,6 @@ fn text_readers_match_legacy() {
                 );
             }
         }
-
-        let now = cursor_row(grid);
-        let near = |rng: &mut Rng| now.saturating_sub(rng.below(260) as u64) + rng.below(2) as u64;
-        assert_eq!(
-            new_output(grid, None, None),
-            legacy_new_output(grid, None, None)
-        );
-        for _ in 0..16 {
-            let seen = OutputCursor {
-                row: near(&mut rng),
-                column: rng.below(columns + 2),
-            };
-            let input = (rng.below(3) == 0).then(|| near(&mut rng));
-            assert_eq!(
-                new_output(grid, Some(seen), input),
-                legacy_new_output(grid, Some(seen), input),
-                "seed {seed}: output since {seen:?} after input {input:?}"
-            );
-        }
     }
     assert!(
         history_rows >= HISTORY_ROWS,
@@ -363,26 +302,6 @@ fn text_reader_timings() {
         let term = timing_term(history);
         let grid = term.grid();
         eprintln!("{history} lines of history, 200x50");
-        // A screen reader catching up on a flood: the most rows read out.
-        let seen = OutputCursor {
-            row: cursor_row(grid) - OUTPUT_READ_ROWS,
-            column: 3,
-        };
-        report(
-            "new_output, 200 rows (x100)",
-            median_times(
-                || {
-                    for _ in 0..100 {
-                        black_box(new_output(grid, Some(black_box(seen)), None));
-                    }
-                },
-                || {
-                    for _ in 0..100 {
-                        black_box(legacy_new_output(grid, Some(black_box(seen)), None));
-                    }
-                },
-            ),
-        );
         report(
             "accessible viewport text (x100)",
             median_times(
