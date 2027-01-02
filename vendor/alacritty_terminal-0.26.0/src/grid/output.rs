@@ -33,16 +33,28 @@ impl OutputSnapshot<'_> {
         output.apply();
         let reader = grid.cursor_row();
         let column = grid.cursor.point.column.0 + usize::from(grid.cursor.input_needs_wrap);
+        let top = grid.document_row(Line(0));
+        let end = top + grid.screen_lines() as u64;
+        let keep = |row: u64, edge, output: &mut ObservedOutput| {
+            let line = Line((row as i64 - top as i64) as i32);
+            grid.with_row(line, |cells| output.keep_edit(row, cells, edge));
+        };
         // Once the cursor moves on, read the unread rows that a scroll left above.
         if focused
             && reader > output.reader
             && let Some(i) = output.above.iter().position(|old| old.crossed)
         {
+            let last = output.saved_rows().end.min(end);
             let mut rows = output.above.split_off(i);
             output.reader -= rows.len() as u64;
             rows.append(&mut output.rows);
-            rows.truncate(OUTPUT_READ_ROWS);
             output.rows = rows;
+            // Keep edits past the end of the window before dropping its last rows.
+            let edge = output.saved_rows().end;
+            for row in edge.max(grid.history_origin)..last {
+                keep(row, edge, &mut output);
+            }
+            output.rows.truncate(OUTPUT_READ_ROWS);
         }
         let moved = output
             .rewrite
@@ -61,7 +73,6 @@ impl OutputSnapshot<'_> {
         if !focused || moved {
             output.rewrite = None;
         }
-        let end = grid.document_row(Line(grid.screen_lines() as i32));
         let edge = reader + OUTPUT_READ_ROWS as u64;
         let mut exposed = end;
         // A cursor jump can leave an unfinished edit on either side of the next window.
@@ -70,18 +81,14 @@ impl OutputSnapshot<'_> {
             let top = reader.saturating_sub(OUTPUT_READ_ROWS as u64);
             // Eviction can affect rows entering the window as well as those leaving it.
             let lower = edge.min(saved.end);
-            let keep = |row, output: &mut ObservedOutput| {
-                let line = Line((row as i64 - grid.document_row(Line(0)) as i64) as i32);
-                grid.with_row(line, |cells| output.keep_edit(row, cells, lower));
-            };
             for row in saved.start.max(grid.history_origin)..top.min(output.reader) {
                 if output.distant_full() {
                     break;
                 }
-                keep(row, &mut output);
+                keep(row, lower, &mut output);
             }
             for row in edge.max(saved.start)..end.min(saved.end) {
-                keep(row, &mut output);
+                keep(row, lower, &mut output);
             }
             if !output.bottom_capped {
                 exposed = edge.max(saved.end).max(output.bottom);
@@ -97,14 +104,12 @@ impl OutputSnapshot<'_> {
         }
         let result = read(grid, &mut output);
         output.reader = reader;
-        let top = grid.document_row(Line(0));
         output
             .evicted
             .refresh(top..end, if focused { edge } else { end });
         // A full scroll can expose new rows even if the cursor returns to the reader.
         for row in exposed..end {
-            let line = Line((row - top) as i32);
-            grid.with_row(line, |cells| output.keep_edit(row, cells, edge));
+            keep(row, edge, &mut output);
         }
         output.bottom_capped &= focused && end > edge;
         output.bottom = if output.bottom_capped {
@@ -301,9 +306,10 @@ impl PreviousRow {
     fn edit_margin(&mut self, from: usize, end: usize, blank: u64) {
         if self.wrapped && end >= self.hashes.len() {
             self.hashes.resize(end, blank);
-            // A reply from the row above, or an edit after a joined prefix,
+            // A reply from the row above, or an edit that blanked an earlier cell,
             // can start before the rectangle.
-            if !self.continues_reply && !(self.edited && self.joined != 0) {
+            let edited = self.edited && self.hashes[..from].contains(&blank);
+            if !self.continues_reply && !edited {
                 self.joined = self.boundary.unwrap_or(from);
             }
             self.joined = self.joined.min(from);
@@ -904,10 +910,15 @@ impl<T> ObservedOutput<T> {
             || self.previous(row).is_some_and(|old| old.continues_reply)
     }
 
+    // A scroll can leave unread rows above the reader.
+    fn may_be_unread(&self, row: u64) -> bool {
+        row >= self.saved_above().end || self.above.iter().any(|old| old.crossed)
+    }
+
     pub(super) fn save_reply(&mut self, row: u64, wrap: Option<&[Cell]>) {
         if let Some(write) = self.rewrite
             && write.row == row
-            && (wrap.is_some() && row >= self.saved_above().end
+            && (wrap.is_some() && self.may_be_unread(row)
                 || !matches!(self.pending, Some(OutputChange::Reflow { .. }))
                 || self.above.iter().chain(&self.rows).any(|old| {
                     old.reply_end != 0
@@ -917,7 +928,10 @@ impl<T> ObservedOutput<T> {
         {
             self.apply();
             let blank = self.blank;
-            let previous = self.wrapped_reply(row);
+            // A resize can leave the cursor on the next row before the reply reaches it.
+            let previous = self
+                .wrapped_reply(row)
+                .filter(|_| wrap.is_some() || write.end != 0);
             let continued = previous.is_some();
             let append = previous.is_some_and(|prev| prev.boundary.is_some() && !prev.edited);
             let next = self.previous(row + 1);
@@ -934,8 +948,9 @@ impl<T> ObservedOutput<T> {
                 self.rows.push_back(PreviousRow::default());
             }
             // Overwriting the last saved cell removes its boundary. A full erase keeps one.
-            if row >= self.reader
-                && let Some(old) = self.previous_mut(row)
+            let reader = self.reader;
+            if let Some(old) = self.previous_mut(row)
+                && (row >= reader || old.crossed)
                 && (old.boundary == Some(0) && !old.hashes.is_empty()
                     || wrap.is_some_and(|cells| {
                         old.edited && !old.hashes.is_empty()
@@ -1125,7 +1140,7 @@ impl<T> ObservedOutput<T> {
     {
         let cursor = grid.cursor_row();
         self.save_other_reply(cursor);
-        if cursor >= self.saved_above().end {
+        if self.may_be_unread(cursor) || matches!(self.pending, Some(OutputChange::Rows(..))) {
             self.save_reply(cursor, None);
             // Reflow measures the rest of the reply from the cursor.
             let column =
@@ -1304,6 +1319,8 @@ impl<T> ObservedOutput<T> {
             Some(OutputChange::Rows(start, rows)) => {
                 let first = self.reader.saturating_sub(self.above.len() as u64);
                 self.remap_rows(first, start, &rows);
+                // A scroll drops the rows past the window after keeping their edits.
+                return;
             }
             Some(OutputChange::Reflow {
                 from,
@@ -1684,13 +1701,6 @@ impl<T> Grid<T> {
             {
                 output.save_continuation(write.row);
             }
-            // Another scroll could discard the row that the reader has followed up.
-            if delta < 0
-                && let Some(OutputChange::Rows(first, origins)) = &output.pending
-                && OutputRow::reader_row(*first, origins, output.reader) < output.reader
-            {
-                output.apply();
-            }
             if rows.start <= self.marked_line.end && self.marked_line.start < rows.end {
                 self.redraw_command();
             }
@@ -1788,6 +1798,22 @@ impl<T> Grid<T> {
             origins.rotate_left(count);
         }
         origins[blank].fill(OutputRow::default());
+        // Keep edits below the scroll that leave the window as the reader follows its row up.
+        if delta < 0
+            && let Some(output) = &mut self.output
+            && let Some(OutputChange::Rows(first, origins)) = &output.pending
+            && OutputRow::reader_row(*first, origins, output.reader) < output.reader
+        {
+            let last = output.saved_rows().end;
+            output.apply();
+            let edge = output.saved_rows().end;
+            let skip = edge.saturating_sub(rows.end) as usize;
+            let below = (lines.end.0..self.lines as i32).map(Line);
+            for (row, line) in (rows.end..last).zip(below).skip(skip) {
+                output.keep_edit(row, &self.raw[line], edge);
+            }
+            output.rows.truncate(OUTPUT_READ_ROWS);
+        }
         // Unedited rows moving into the window already have space there.
         // Filling the distant edit list with them could evict an unread result.
         if !incoming.is_empty() {

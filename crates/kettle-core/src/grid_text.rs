@@ -1598,6 +1598,20 @@ mod tests {
     }
 
     #[test]
+    fn a_rectangle_between_resizes_keeps_the_row_above_silent() {
+        let (mut term, mut parser, mut history) = output_reader(8, 5);
+        parser.advance(&mut term, b"\r\nab12cd3456\x1b[H");
+        let (seen, _) = history.read(term.output_snapshot(), None, None);
+        for (write, width) in [("x\x1b[3Hai", 4), ("\x1b[88;3;4;3;4$x", 5)] {
+            parser.advance(&mut term, write.as_bytes());
+            term.resize(TermSize::new(width, 5));
+        }
+        parser.advance(&mut term, b"\x1b[5H\r\n");
+        let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+        assert_eq!(out, NewOutput::Lines(vec!["x".into(), "d3Xai".into()]));
+    }
+
+    #[test]
     fn editing_inside_a_rectangle_keeps_its_stop_at_the_margin() {
         for (edit, width, finish) in [
             ("\x1b[2G\x1b[X", 8, "\r\n"),
@@ -2216,6 +2230,23 @@ mod tests {
         parser.advance(&mut term, b"\n");
         let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
         assert_eq!(out, NewOutput::Lines(vec!["result".into()]));
+    }
+
+    #[test]
+    fn moving_the_reader_up_keeps_edits_below_its_window() {
+        let old = "\x1b[202Hold\x1b[4H";
+        for scroll in ["\x1b[5Hok\x1b[2;5r\x1b[3S", "\x1b[4Hok\x1b[2;5r\x1b[2S"] {
+            for (initial, edit, expected) in [
+                ("\x1b[4H", "\x1b[202Hnew", vec!["new".into()]),
+                (old, "\x1b[202Hnew", vec!["new".into()]),
+                (old, "", vec![]),
+            ] {
+                let mut read = focused_reader(205, initial);
+                let write = format!("{edit}{scroll}\x1b[5H");
+                assert_eq!(read(&write), NewOutput::Lines(vec!["ok".into()]));
+                assert_eq!(read("\x1b[203H"), NewOutput::Lines(expected), "{write:?}");
+            }
+        }
     }
 
     fn after_distant_reflow(
@@ -2846,6 +2877,12 @@ mod tests {
         let renewed = "\x1b[5H\x1b[1J\x1b[4Hnew\x1b[2H\x1b[M\x1b[5H";
         let cleared = "\x1b[5H\x1b[1J\x1b[2H\x1b[M\x1b[5H";
         let tail = "Y\x1b[88;1;4;1;4$x\r\n";
+        let edited = "\x1b[2;2HY\x1b[88;2;4;2;4$x";
+        let reply = "\x1b[5Hma  z\x1b[4H";
+        let lifted = "\x1b[2;5r\x1b[4H\x1b[2K123456m\x1b[2S\x1b[3;2Ha";
+        let lies = "\x1b[5HLies\x1b[4H";
+        let retyped = "\x1b[2;5r\x1b[5H \rNie\x1b[3S\x1b[2;4H";
+        let refilled = "\x1b[3H123456m\x1b[5H\r\n";
         for (width, initial, write, after, finish, expected) in [
             (4, "abcd ", "\x1b[1;1;1;1$z\x1b[1;4;1;4$z\r\n", 2, "", ""),
             (4, "abcd123", "\x1b[1;4;1;4$z\r123\r\n", 4, "", ""),
@@ -2994,6 +3031,11 @@ mod tests {
             (10, "\x1b[4Hold", renewed, 10, "", "new"),
             (10, "\x1b[4Hold", cleared, 10, "", ""),
             (2, "ab1234\r\n\x1b[2H", "", 4, tail, "YX"),
+            (4, "ab12cd3456\r\n\x1b[2H", edited, 8, "\r\n", "cY3X"),
+            (6, reply, lifted, 8, "\r\n\x1b[5H", "123456ma"),
+            (8, lies, retyped, 8, "\r\n\x1b[5H", "Nie"),
+            (8, lies, retyped, 12, "\r\n\x1b[5H", "Nie"),
+            (6, "\x1b[4H", "\x1b[3;5r\x1b[2S", 5, refilled, "123456m"),
         ] {
             let (mut term, mut parser, mut history) = output_reader(width, 5);
             parser.advance(&mut term, initial.as_bytes());
