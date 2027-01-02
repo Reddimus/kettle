@@ -290,7 +290,11 @@ impl PreviousRow {
     fn edit_margin(&mut self, from: usize, end: usize, blank: u64) {
         if self.wrapped && end >= self.hashes.len() {
             self.hashes.resize(end, blank);
-            self.joined = self.boundary.unwrap_or(from).min(from);
+            // A reply carried over from the row above is unread before the rectangle too.
+            if !self.continues_reply {
+                self.joined = self.boundary.unwrap_or(from);
+            }
+            self.joined = self.joined.min(from);
             self.reply_end = end;
             self.margin_stop = true;
         } else if self.wrapped && self.continues_reply && (from..end).contains(&self.reply_end) {
@@ -883,7 +887,7 @@ impl<T> ObservedOutput<T> {
         })
     }
 
-    fn continues_reply(&self, row: u64) -> bool {
+    pub(super) fn continues_reply(&self, row: u64) -> bool {
         self.wrapped_reply(row).is_some()
             || self.previous(row).is_some_and(|old| old.continues_reply)
     }
@@ -893,7 +897,11 @@ impl<T> ObservedOutput<T> {
             && write.row == row
             && (wrap.is_some() && row >= self.saved_above().end
                 || !matches!(self.pending, Some(OutputChange::Reflow { .. }))
-                || self.rows.iter().any(|old| old.reply_end != 0))
+                || self.above.iter().chain(&self.rows).any(|old| {
+                    old.reply_end != 0
+                        || old.continues_reply
+                        || old.boundary == Some(0) && !old.hashes.is_empty()
+                }))
         {
             self.apply();
             let blank = self.blank;
@@ -949,7 +957,8 @@ impl<T> ObservedOutput<T> {
                     old.boundary = None;
                 }
                 old.continues_reply |= extend || continued && !old.hashes.is_empty();
-                if end != 0 {
+                // A rectangle at the margin ends the reply there unless the writer wraps past it.
+                if end != 0 && (wrap.is_some() || !old.margin_stop) {
                     // After narrowing, the reply can run past the end of this row.
                     let end = if old.wrapped {
                         end.min(old.hashes.len())
@@ -1018,6 +1027,10 @@ impl<T> ObservedOutput<T> {
 
     #[cold]
     pub(super) fn complete_through(&mut self, row: u64) {
+        // Follow finished rows through a scroll before another can discard them.
+        if matches!(self.pending, Some(OutputChange::Rows(..))) {
+            self.apply();
+        }
         if !self.save_other_reply(row) {
             self.save_reply(row, None);
         }
@@ -1630,6 +1643,21 @@ impl<T> Grid<T> {
         }
         if self.tracks_output() {
             self.finish_repaint();
+            // A scroll can also move the wrap just above an unfinished reply.
+            let output = self.output.as_mut().unwrap();
+            if let Some(write) = output.rewrite
+                && (rows.start..=rows.end).contains(&write.row)
+                && output.continues_reply(write.row)
+            {
+                output.save_reply(write.row, None);
+            }
+            // Another scroll could discard the row that the reader has followed up.
+            if delta < 0
+                && let Some(OutputChange::Rows(first, origins)) = &output.pending
+                && OutputRow::reader_row(*first, origins, output.reader) < output.reader
+            {
+                output.apply();
+            }
             if rows.start <= self.marked_line.end && self.marked_line.start < rows.end {
                 self.redraw_command();
             }
@@ -1705,6 +1733,10 @@ impl<T> Grid<T> {
                 };
                 *edit = next..next + 1;
                 true
+            });
+            output.rewrite = output.rewrite.and_then(|write| {
+                let row = shift(write.row)?;
+                Some(Rewrite { row, ..write })
             });
             output.distant.retain_mut(|(at, old)| {
                 let Some(next) = shift(*at) else { return false };

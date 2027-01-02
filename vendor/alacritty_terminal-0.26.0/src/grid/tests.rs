@@ -88,6 +88,9 @@ fn repeated_edits_do_not_rescan_the_row() {
         ("x", "\x1b[1;1;1;1;1;1;9$v\x1b[1;9;1;9$z"),
         ("", "\t\rx\r\x1b[X"),
         ("", "\x1b[1;1023Hab\x08\x1b[X\x1b[2Hz"),
+        ("", "\rx\x1b[1;1;1;1;1$r\r\x1b[X"),
+        ("", "\rx\x1b[1;1;1;1$t\r\x1b[X"),
+        ("", "\r\u{754c}x\x08\x1b[X"),
     ] {
         let mut term = Term::new(Default::default(), &TermSize::new(width, 4), VoidListener);
         let mut parser: Processor = Processor::new();
@@ -119,6 +122,7 @@ fn edits_keep_the_measured_length_exact() {
             let (left, right) = (1 + next(width), 1 + next(width));
             let edit = [
                 "b c ",
+                "\r\u{754c}\x08\t\rb",
                 "\u{754c}",
                 "\u{2764}\u{fe0f}",
                 "\u{301}",
@@ -128,12 +132,14 @@ fn edits_keep_the_measured_length_exact() {
                 "\x1b[K",
                 "\x1b[P",
                 "\x1b[@",
+                "\x1b[2*x",
                 &format!("\x1b[1;{left}H"),
+                &format!("\x1b[1;{left};1;{right};1$r"),
                 &format!("\x1b[1;{left};1;{right}$z"),
                 &format!("\x1b[1;{left};1;{right}${{"),
                 &format!("\x1b[88;1;{left};1;{right}$x"),
                 &format!("\x1b[1;{left};1;{right};1;1;{}$v", 1 + next(width)),
-            ][next(15)]
+            ][next(18)]
             .to_owned();
             parser.advance(&mut term, edit.as_bytes());
             // An empty edit always needs the whole row's length.

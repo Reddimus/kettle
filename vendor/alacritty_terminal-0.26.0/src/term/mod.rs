@@ -2459,6 +2459,7 @@ impl<T> Term<T> {
         {
             // Remove wide char and spacer.
             let wide = cursor_cell.flags.contains(Flags::WIDE_CHAR);
+            let revision = self.grid.revision();
             if wide && point.column < self.last_column() {
                 let spacer = &mut self.grid.row_mut_unobserved(point.line)[point.column + 1];
                 spacer.clear_wide();
@@ -2487,6 +2488,14 @@ impl<T> Term<T> {
                 }
             }
 
+            if self.grid.tracks_output() {
+                // Repairs reach at most one cell on either side, and can blank a glyph there.
+                let end = cmp::min(point.column + 2, Column(self.columns()));
+                let cells = Column(point.column.saturating_sub(1))..end;
+                self.grid.text_changed(point.line, cells, revision);
+                self.grid
+                    .printing(point.line, point.column, std::iter::once(c));
+            }
             cursor_cell = &mut self.grid.row_mut_unobserved(point.line)[point.column];
         }
 

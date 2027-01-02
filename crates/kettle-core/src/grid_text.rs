@@ -2831,6 +2831,15 @@ mod tests {
         let later = "\x1b[1;5Ha\r\n";
         let scattered = "mail\r\n\r\n\r\n\r\nmail\x1b[4H";
         let moved = "\x1b[5H123456m\x1b[2H\x1b[2M";
+        let full = "1234\r\nma\x1b[H";
+        let ma = "\r\nma\x1b[H";
+        let bottom = "\x1b[2;4r\x1b[4H";
+        let blanked = "\x1b[2H \rm\x1b[H";
+        let scrolled = "\x1b[2;5r\x1b[5Hok\r\n\r\n\r\n";
+        let wrapped = "\x1b[2;4r\x1b[4Hab\x1b[S  cdef\x1b[5H\r\n";
+        let shifted = "\x1b[2;5r\x1b[2Hok\x1b[T\x1b[5H\r\n";
+        let parted = "1234m\x1b[1;2r\x1b[T\x1b[3;2Ha\r\n";
+        let boxed = "1234567890\x1b[88;2;3;2;4$x\r\n";
         for (width, initial, write, after, finish, expected) in [
             (4, "abcd ", "\x1b[1;1;1;1$z\x1b[1;4;1;4$z\r\n", 2, "", ""),
             (4, "abcd123", "\x1b[1;4;1;4$z\r123\r\n", 4, "", ""),
@@ -2962,6 +2971,17 @@ mod tests {
             (6, "\r\nma\x1b[H", "123456m", 6, skip, "123456ma   a"),
             (4, "abcd1234\r\nmail\x1b[H", filled, 8, later, "XXXXa234"),
             (6, scattered, moved, 3, "\x1b[4;3Ha\r\n", "123456m a"),
+            (4, full, " \r1234m\x1b[H\x1b[L\x1b[4H", 4, "", "1234m"),
+            (4, ma, "1234m\x1b[H\x1b[L\x1b[3;2Ha\r\n", 4, "", "1234ma"),
+            (4, "\r\n\r\nma\x1b[2H", parted, 4, "", "ma"),
+            (4, bottom, "123456ma\r\n", 4, "", "123456ma"),
+            (4, "\x1b[4H", scrolled, 4, "", "ok"),
+            (4, "\x1b[3H", wrapped, 4, "", "ab\ncdef"),
+            (4, "\x1b[3H", shifted, 4, "", "ok"),
+            (6, ma, "123456m\x1b[2;5Ha\r\n", 6, "", "123456ma  a"),
+            (6, ma, "123456m\x1b[2;3Ha\r\n", 6, "", "123456maa"),
+            (4, "\r\nmail\x1b[H", blanked, 8, "\x1b[2Hma\r\n", "ma"),
+            (4, "\r\nwxyzabcd\x1b[H", boxed, 4, "", "123456XX\n90"),
         ] {
             let (mut term, mut parser, mut history) = output_reader(width, 5);
             parser.advance(&mut term, initial.as_bytes());
@@ -3088,6 +3108,8 @@ mod tests {
         let above = "abcd1234\r\nmail\x1b[2;1H";
         let joined = "1234mail\x1b[H";
         let fill = "\x1b[88;1;1;1;4$x";
+        let typed = "1\x1b[88;1;1;1;4$x";
+        let retyped = "\x1b[88;1;1;1;4$x\rab";
         let narrow = "\x1b[3;2Ha\r\n";
         let later = "\x1b[1;6Ha\r\n";
         for (width, initial, write, read, then, widths, finish, expected) in [
@@ -3103,6 +3125,8 @@ mod tests {
             (6, ma, "123456m\x1b[2C", "123456", "", &[3], narrow, "ma"),
             (4, joined, fill, "", "", &[8], later, "XXXX"),
             (4, joined, fill, "", "", &[8], "\x1b[1;5Hm\r\n", "XXXX"),
+            (4, joined, typed, "", "", &[9], "\x1b[1;9H\r\n", "XXXX"),
+            (4, joined, retyped, "", "", &[9], "\r\n", "abXX"),
         ] {
             for refresh in [false, true] {
                 let (mut term, mut parser, mut history) = output_reader(width, 4);

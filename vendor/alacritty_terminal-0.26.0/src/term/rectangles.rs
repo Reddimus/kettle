@@ -73,8 +73,10 @@ impl<T: EventListener> Term<T> {
             } else {
                 columns
             };
-            let cells = self.grid.row_mut_unobserved(Line(row as i32));
-            for cell in &mut cells[Column(left)..Column(right)] {
+            let line = Line(row as i32);
+            let columns = Column(left)..Column(right);
+            let revision = self.grid.revision();
+            for cell in &mut self.grid.row_mut_unobserved(line)[columns.clone()] {
                 if !exact && !cell.flags.contains(Flags::DRAWN) {
                     continue;
                 }
@@ -120,6 +122,10 @@ impl<T: EventListener> Term<T> {
                         cell.flags.insert(flag);
                     }
                 }
+            }
+            // An exact rectangle can replace a tab with a drawn space.
+            if self.grid.tracks_output() {
+                self.grid.text_changed(line, columns, revision);
             }
         }
         self.mark_fully_damaged();

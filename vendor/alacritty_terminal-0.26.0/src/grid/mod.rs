@@ -501,8 +501,11 @@ impl Grid<Cell> {
             None
         };
         let output = self.output.as_mut().unwrap();
-        if output.rewrite.is_some_and(|write| write.row == from) {
-            output.save_reply(from, wrap);
+        // Wrapping at a scroll margin moves the row up instead of the cursor down.
+        if let Some(write) = output.rewrite
+            && write.row + 1 == next
+        {
+            output.save_reply(write.row, wrap);
             output.rewrite = Some(Rewrite {
                 row: next,
                 next: 0,
@@ -1443,6 +1446,9 @@ impl Grid<Cell> {
             previous.filter(|write| point.column != 0 && point.column.0 <= write.next as usize);
         let start = continued.map_or(point.column.0 as i32, |write| write.start);
         let rewrite = point.column == 0 || continued.is_some() || may_wrap;
+        if !rewrite && output.continues_reply(row) {
+            output.save_reply(row, None);
+        }
         output.rewrite = rewrite.then_some(Rewrite {
             row,
             next,
