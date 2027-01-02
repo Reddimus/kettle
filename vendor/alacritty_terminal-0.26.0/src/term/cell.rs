@@ -357,6 +357,16 @@ impl Cell {
         self.c != ' ' || self.zerowidth().is_some_and(|marks| !marks.is_empty())
     }
 
+    // An echoed command is input, so it does not count.
+    pub(crate) fn has_output(&self) -> bool {
+        self.has_text() && !self.flags.contains(Flags::COMMAND_ECHO)
+    }
+
+    // A tab only moves the cursor, so a wrap over one starts no reply.
+    pub(crate) fn has_glyph(&self) -> bool {
+        !self.matches_text(' ', &[])
+    }
+
     pub(crate) fn is_output_blank(&self) -> bool {
         self.matches_output(' ', &[], Flags::empty())
     }
@@ -619,6 +629,16 @@ impl From<Color> for Cell {
     }
 }
 
+impl From<char> for Cell {
+    #[inline]
+    fn from(c: char) -> Self {
+        Self {
+            c,
+            ..Cell::default()
+        }
+    }
+}
+
 /// Get the length of occupied cells in a line.
 pub trait LineLength {
     /// Calculate the occupied line length.
@@ -651,21 +671,15 @@ impl grid::Row<Cell> {
         }
     }
 
-    // An echoed command is input, so it does not count.
-    pub(crate) fn first_output(&self) -> Option<usize> {
-        self[..Column(self.occ)].iter().position(|cell| {
-            #[cfg(test)]
-            SCANNED_CELLS.set(SCANNED_CELLS.get() + 1);
-            cell.has_text() && !cell.flags.contains(Flags::COMMAND_ECHO)
-        })
-    }
-
     // Read the stored cells rather than slice the row: a history row may be compact.
-    pub(crate) fn text(&self) -> impl ExactSizeIterator<Item = bool> + DoubleEndedIterator {
-        self.stored().iter().map(|cell| {
+    pub(crate) fn matching(
+        &self,
+        kind: fn(&Cell) -> bool,
+    ) -> impl ExactSizeIterator<Item = bool> + DoubleEndedIterator {
+        self.stored().iter().map(move |cell| {
             #[cfg(test)]
             SCANNED_CELLS.set(SCANNED_CELLS.get() + 1);
-            cell.has_text()
+            kind(cell)
         })
     }
 }
@@ -676,7 +690,7 @@ impl LineLength for grid::Row<Cell> {
             return Column(self.len());
         }
 
-        self.text()
+        self.matching(Cell::has_text)
             .rposition(|text| text)
             .map_or(Column(0), |index| Column(index + 1))
     }

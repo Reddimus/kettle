@@ -1,5 +1,6 @@
 //! Map the output a reader has seen through row and column edits and reflow.
 
+use std::borrow::Borrow;
 use std::collections::VecDeque;
 use std::mem;
 use std::ops::{ControlFlow, Range};
@@ -231,6 +232,10 @@ pub struct PreviousRow {
     pub reply_end: usize,
     /// A rectangle stops at the margin without starting a reply on the next row.
     pub margin_stop: bool,
+    /// This reply wrapped at a margin inside the row, to the margin on the next row.
+    pub margin_wrap: bool,
+    /// This reply continued from such a wrap, at the column in `joined`.
+    pub margin_start: bool,
     /// The writer continued this reply after the wrap.
     pub continues_reply: bool,
     pub wrapped: bool,
@@ -252,6 +257,8 @@ impl Default for PreviousRow {
             edit_start: u32::MAX,
             reply_end: 0,
             margin_stop: false,
+            margin_wrap: false,
+            margin_start: false,
             continues_reply: false,
             wrapped: false,
             edited: false,
@@ -268,11 +275,26 @@ impl PreviousRow {
     pub const WIDE_SPACER: u64 = 1;
 
     /// Whether this row's reply runs on to the next row.
-    fn wraps_reply(&self) -> bool {
-        self.wrapped
-            && !self.margin_stop
+    pub fn wraps_reply(&self) -> bool {
+        !self.margin_stop
             && self.reply_end != 0
-            && self.reply_end == self.hashes.len()
+            && (self.margin_wrap || self.wrapped && self.reply_end == self.hashes.len())
+    }
+
+    /// Whether this reply reaches a margin inside the row.
+    pub fn has_margin(&self) -> bool {
+        self.margin_wrap || self.margin_start
+    }
+
+    // Columns left of the margin are not part of a reply that wrapped there.
+    fn continue_at(&mut self, margin: usize, blank: u64) {
+        self.continues_reply = true;
+        self.margin_start = true;
+        self.boundary = None;
+        self.joined = margin;
+        if self.hashes.len() < margin {
+            self.hashes.resize(margin, blank);
+        }
     }
 
     fn matches_prefix(&self, prefix: &[u64]) -> bool {
@@ -301,6 +323,7 @@ impl PreviousRow {
             row.crossed = old.crossed;
             if origin.keep != 0 {
                 row.continues_reply = old.continues_reply;
+                row.margin_start = old.margin_start;
                 row.reply_end = old.reply_end.min(origin.keep);
             }
             row.boundary = if erase_only {
@@ -373,6 +396,8 @@ impl PreviousRow {
         self.joined = self.joined.min(keep);
         self.wrapped = false;
         self.margin_stop = false;
+        self.margin_wrap &= keep >= self.reply_end;
+        self.margin_start &= keep != 0;
         self.continues_reply &= keep != 0;
         self.reply_end = self.reply_end.min(keep);
     }
@@ -528,23 +553,19 @@ impl Evicted {
     }
 }
 
-// Text on the last line measured. Most lines are measured once, so only another
-// edit to the same line fills the bits that save rescanning it.
+// Columns with text on the last line measured. Most lines are measured once, so only
+// another check of the same line fills the bits that save rescanning it.
 #[derive(Clone, Debug, Default)]
-pub(super) struct TextColumns {
+struct MeasuredLine {
     revision: u64,
     line: Line,
     // One bit per column.
     bits: Vec<u64>,
     // One bit per word above.
     summary: Vec<u64>,
-    // A column with output on the last line checked, if it had any at this revision.
-    shown: Option<(Line, u64, Option<usize>)>,
 }
 
-type OutputCheck<'a> = &'a dyn Fn(&mut TextColumns) -> bool;
-
-impl TextColumns {
+impl MeasuredLine {
     fn set(&mut self, start: Column, text: impl Iterator<Item = bool>) {
         let set = |words: &mut [u64], at: usize, on: bool| {
             let bit = 1 << (at % 64);
@@ -560,53 +581,102 @@ impl TextColumns {
         }
     }
 
-    // `text` is the only change between two revisions, if this line is still measured.
-    fn update(
+    fn last_before(&self, end: usize) -> Option<usize> {
+        // Only the word with `end` in it can have bits past the end.
+        let partial = |words: &[u64], end: usize| {
+            let word = words.get(end / 64)? & !(u64::MAX << (end % 64));
+            (word != 0).then(|| end / 64 * 64 + word.ilog2() as usize)
+        };
+        partial(&self.bits, end).or_else(|| {
+            let word = partial(&self.summary, end / 64).or_else(|| {
+                let i = self.summary[..end / 64 / 64]
+                    .iter()
+                    .rposition(|&w| w != 0)?;
+                Some(i * 64 + self.summary[i].ilog2() as usize)
+            })?;
+            Some(word * 64 + self.bits[word].ilog2() as usize)
+        })
+    }
+}
+
+// What an edit can need to find on a line.
+#[derive(Clone, Copy)]
+pub(super) enum TextKind {
+    Any,
+    Output,
+    Glyph,
+}
+
+// A wrap checks both of its rows, so each kind keeps its own line.
+#[derive(Clone, Debug, Default)]
+pub(super) struct TextColumns([MeasuredLine; 3]);
+
+type OutputCheck<'a> = &'a dyn Fn(&mut TextColumns) -> bool;
+
+impl TextColumns {
+    const KINDS: [fn(&Cell) -> bool; 3] = [Cell::has_text, Cell::has_output, Cell::has_glyph];
+
+    // `cells` are the only change between two revisions. Any edit that does not come
+    // through here makes the next check scan its line again.
+    fn update<C: Borrow<Cell>>(
         &mut self,
         line: Line,
         revisions: Range<u64>,
         start: Column,
-        text: impl Iterator<Item = bool> + Clone,
+        cells: impl Iterator<Item = C> + Clone,
     ) {
-        // The last check holds until an edit reaches the output it found, or adds some.
-        if let Some((at, revision, output)) = &mut self.shown
-            && *revision == revisions.start
-            && (*at != line
-                || match *output {
-                    Some(column) => {
-                        column < start.0 || text.clone().nth(column - start.0).is_none()
-                    }
-                    None => !text.clone().any(|text| text),
-                })
-        {
-            *revision = revisions.end;
-        }
-        if (self.line, self.revision) == (line, revisions.start) {
-            self.revision = revisions.end;
-            if !self.bits.is_empty() {
-                self.set(start, text);
+        for (measured, kind) in self.0.iter_mut().zip(Self::KINDS) {
+            if measured.revision == revisions.start {
+                measured.revision = revisions.end;
+                if measured.line == line && !measured.bits.is_empty() {
+                    measured.set(start, cells.clone().map(|cell| kind(cell.borrow())));
+                }
             }
         }
     }
 
-    // Each write at the right margin checks the row below. Any edit that `update` does
-    // not see makes the next check scan that row again.
-    pub(super) fn has_output(&mut self, line: Line, revision: u64, cells: &Row<Cell>) -> bool {
-        let known = self
-            .shown
-            .filter(|&(at, current, _)| (at, current) == (line, revision));
-        let output = known.map_or_else(|| cells.first_output(), |(.., output)| output);
-        self.shown = Some((line, revision, output));
-        output.is_some()
+    fn knows(&self, kind: TextKind, line: Line, revision: u64) -> bool {
+        let measured = &self.0[kind as usize];
+        (measured.line, measured.revision) == (line, revision)
     }
 
-    fn length(&self) -> Column {
-        let Some(i) = self.summary.iter().rposition(|&word| word != 0) else {
-            return Column(0);
-        };
-        let word = i * 64 + self.summary[i].ilog2() as usize;
-        Column(word * 64 + self.bits[word].ilog2() as usize + 1)
+    pub(super) fn last(
+        &mut self,
+        kind: TextKind,
+        line: Line,
+        revision: u64,
+        row: &Row<Cell>,
+        end: usize,
+    ) -> Option<usize> {
+        let known = self.knows(kind, line, revision);
+        let measured = &mut self.0[kind as usize];
+        let text = row.matching(Self::KINDS[kind as usize]);
+        if !known {
+            measured.line = line;
+            measured.revision = revision;
+            measured.bits.clear();
+            return text.take(end).rposition(|text| text);
+        }
+        if measured.bits.is_empty() {
+            let words = row.len().div_ceil(64);
+            measured.bits.resize(words, 0);
+            measured.summary.clear();
+            measured.summary.resize(words.div_ceil(64), 0);
+            measured.set(Column(0), text);
+        }
+        measured.last_before(end)
     }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Wrap<'a> {
+    // The end of the row's text, without the padding before a wide character.
+    pub end: usize,
+    // The last column before that with more than blanks.
+    pub last: Option<usize>,
+    // Whether the margins are narrower than the row.
+    pub partial: bool,
+    pub output_below: OutputCheck<'a>,
 }
 
 /// Saved row prefixes in the grid's current layout.
@@ -649,57 +719,43 @@ pub(super) fn merge_range(ranges: &mut Vec<Range<u64>>, rows: Range<u64>) {
 }
 
 impl Grid<Cell> {
-    // The caller writes this text next, advancing the revision once. Any other
+    // The caller writes these cells next, advancing the revision once. Any other
     // mutation (including wide-cell repairs) makes the next edit rescan the line.
     pub(crate) fn printing(
         &mut self,
         line: Line,
         start: Column,
-        text: impl Iterator<Item = char> + Clone,
+        cells: impl Iterator<Item = Cell> + Clone,
     ) {
         let revision = self.revision.0;
-        self.output.as_mut().unwrap().measured.update(
-            line,
-            revision..revision.wrapping_add(1),
-            start,
-            text.map(|c| c != ' '),
-        );
+        let measured = &mut self.output.as_mut().unwrap().measured;
+        measured.update(line, revision..revision.wrapping_add(1), start, cells);
     }
 
     // The line's text has changed only in `columns` since revision `before`.
     #[cold]
     pub(crate) fn text_changed(&mut self, line: Line, columns: Range<Column>, before: u64) {
         let start = columns.start;
-        let text = self.raw[line][columns].iter().map(Cell::has_text);
+        let cells = self.raw[line][columns].iter();
         let measured = &mut self.output.as_mut().unwrap().measured;
-        measured.update(line, before..self.revision.0, start, text);
+        measured.update(line, before..self.revision.0, start, cells);
     }
 
     #[cold]
     pub(crate) fn edited_length(&mut self, line: Line, edit: Range<Column>) -> Column {
-        let row = &self.raw[line];
+        let (row, revision) = (&self.raw[line], self.revision.0);
         if self.row_end(line).wraps {
             return row.output_length();
         }
         let measured = &mut self.output.as_mut().unwrap().measured;
-        if (measured.line, measured.revision) != (line, self.revision.0) {
-            // Text in the edited columns is enough to tell this from an erased tail.
-            if let Some(i) = row[edit.clone()].iter().rposition(Cell::has_text) {
-                return row.output_end(edit.start + i + 1);
-            }
-            measured.line = line;
-            measured.revision = self.revision.0;
-            measured.bits.clear();
-            return row.output_length();
+        // Text in the edited columns is enough to tell this from an erased tail.
+        if !measured.knows(TextKind::Any, line, revision)
+            && let Some(i) = row[edit.clone()].iter().rposition(Cell::has_text)
+        {
+            return row.output_end(edit.start + i + 1);
         }
-        if measured.bits.is_empty() {
-            let words = row.len().div_ceil(64);
-            measured.bits.resize(words, 0);
-            measured.summary.clear();
-            measured.summary.resize(words.div_ceil(64), 0);
-            measured.set(Column(0), row.text());
-        }
-        row.output_end(measured.length())
+        let last = measured.last(TextKind::Any, line, revision, row, row.len());
+        row.output_end(Column(last.map_or(0, |at| at + 1)))
     }
 }
 
@@ -1011,8 +1067,7 @@ impl<T> ObservedOutput<T> {
         row >= self.saved_above().end || self.above.iter().any(|old| old.crossed)
     }
 
-    // A wrap carries the row's cells and a check for output on the row below.
-    pub(super) fn save_reply(&mut self, row: u64, wrap: Option<(&[Cell], OutputCheck<'_>)>) {
+    pub(super) fn save_reply(&mut self, row: u64, wrap: Option<Wrap<'_>>) {
         if let Some(write) = self.rewrite
             && write.row == row
             && (wrap.is_some() && self.may_be_unread(row)
@@ -1030,14 +1085,16 @@ impl<T> ObservedOutput<T> {
                 .wrapped_reply(row)
                 .filter(|_| wrap.is_some() || write.end != 0);
             let continued = previous.is_some();
+            let margin = previous.is_some_and(|prev| prev.margin_wrap);
             let append = previous.is_some_and(|prev| prev.boundary.is_some() && !prev.edited);
             // A rewrite at the reader can run past the last saved row.
             let extend = previous.is_some_and(|prev| {
                 row == self.reader + 1 || prev.continues_reply || prev.joined != 0
             });
             let has_next = self.previous(row + 1).is_some();
-            let next_text =
-                self.had_text(row + 1, |text| wrap.is_some_and(|(_, below)| below(text)));
+            let next_text = self.had_text(row + 1, |text| {
+                wrap.is_some_and(|wrap| (wrap.output_below)(text))
+            });
             // Blank rows at the end are not saved, but a wrap onto a distant row can start on one.
             let count = (row + 1).saturating_sub(self.reader) as usize;
             if (extend || next_text) && (self.rows.len() + 1..=OUTPUT_READ_ROWS).contains(&count) {
@@ -1049,40 +1106,53 @@ impl<T> ObservedOutput<T> {
                 .iter()
                 .position(|old| old.crossed)
                 .map_or(self.reader, |i| self.reader - (self.above.len() - i) as u64);
+            // Blanking a letter at the left margin starts a reply there. So does a margin
+            // scroll, but the text it moved is not part of the reply.
+            let from = if write.start == write.left as i32 {
+                write.left as usize
+            } else {
+                0
+            };
             // Overwriting the last saved cell removes its boundary. A full erase keeps one.
             if let Some(old) = self.previous_mut(row)
                 && (row >= reader || old.crossed)
-                && (old.boundary == Some(0) && !old.hashes.is_empty()
-                    || wrap.is_some_and(|(cells, _)| {
+                && (old.boundary == Some(from)
+                    && !old.hashes.is_empty()
+                    && (from == 0 || !old.edited)
+                    || wrap.is_some_and(|wrap| {
                         old.edited && !old.hashes.is_empty()
                             || (next_text
                                 || old.boundary.is_none() && (old.hashes.is_empty() || has_next))
-                                && cells
-                                    .iter()
-                                    .skip(old.hashes.len())
-                                    .any(|c| !c.matches_text(' ', &[]))
+                                && wrap.last.is_some_and(|last| last >= old.hashes.len())
                     })
                     || continued
                     || old.continues_reply)
             {
-                let end = wrap.map_or(write.end as usize, |(cells, _)| cells.len());
+                let end = wrap.map_or(write.end as usize, |wrap| wrap.end);
                 // A rewrite can reach the margin even when the old text did not.
-                if wrap.is_some() {
+                if let Some(Wrap { partial, .. }) = wrap {
                     if !old.continues_reply {
-                        old.boundary = Some(if old.edited {
-                            old.joined
-                        } else {
+                        old.boundary = Some(if !old.edited {
                             old.boundary.unwrap_or(old.hashes.len())
+                        } else if partial {
+                            write.start.max(0) as usize
+                        } else {
+                            old.joined
                         });
                     }
-                    old.hashes.resize(end, blank);
-                    old.wrapped = true;
+                    if !partial {
+                        old.hashes.resize(end, blank);
+                        old.wrapped = true;
+                    }
                 }
                 // A lone replacement at the start of the next line still
                 // belongs to that line when a resize joins the two.
                 let separate = append && end == 1 && old.boundary == Some(0);
                 if continued {
                     old.boundary = None;
+                }
+                if margin && !old.continues_reply {
+                    old.continue_at(write.left as usize, blank);
                 }
                 old.continues_reply |= extend || continued && !old.hashes.is_empty();
                 // A rectangle at the margin ends the reply there unless the writer wraps past it.
@@ -1093,7 +1163,8 @@ impl<T> ObservedOutput<T> {
                     } else {
                         end
                     };
-                    old.reply_end = if old.continues_reply && old.wrapped {
+                    old.margin_wrap = wrap.map_or(old.margin_wrap, |wrap| wrap.partial);
+                    old.reply_end = if old.continues_reply && (old.wrapped || old.margin_wrap) {
                         old.reply_end.max(end)
                     } else {
                         end
@@ -1172,6 +1243,7 @@ impl<T> ObservedOutput<T> {
             next: end,
             end,
             start: old.joined as i32,
+            left: 0,
         })
     }
 
@@ -1525,6 +1597,7 @@ impl<T> ObservedOutput<T> {
             let mut continuation = 0;
             let mut reply = 0..0;
             let mut margin_stop = false;
+            let mut margin_start = false;
             let mut continued = false;
             let mut edited = false;
             let mut edits_at = Vec::new();
@@ -1546,6 +1619,7 @@ impl<T> ObservedOutput<T> {
                         original.resize(saved.len() + current.hashes.len(), self.blank);
                         part = current;
                     }
+                    margin_start |= part.margin_start;
                     crossed |= part.crossed;
                     margin_only &= part.margin_only;
                     let prior_edit = edited;
@@ -1630,6 +1704,8 @@ impl<T> ObservedOutput<T> {
                         reply.end.min(width)
                     },
                     margin_stop,
+                    margin_wrap: false,
+                    margin_start,
                     continues_reply: continued && reply.start < width && reply.end != 0,
                     edited,
                     crossed,
@@ -1966,8 +2042,18 @@ impl Grid<Cell> {
         before: Option<PreviousRow>,
         split: bool,
     ) {
-        let output = self.output.as_ref().unwrap();
         let dest = self.document_row(line);
+        let from = source.map(|line| self.document_row(line));
+        // A wrap at the bottom margin moves its own row up before it is recorded.
+        if let Some(write) = &mut self.output.as_mut().unwrap().rewrite
+            && from == Some(write.row)
+            && self.raw[line][Column(cols.end - 1)]
+                .flags
+                .contains(Flags::PARTIAL_WRAPLINE)
+        {
+            write.row = dest;
+        }
+        let output = self.output.as_ref().unwrap();
         let save_split = split && before.is_some();
         let previous = before
             .or_else(|| output.previous(dest).cloned())
@@ -1975,6 +2061,7 @@ impl Grid<Cell> {
         let mut old = VecDeque::from([previous]);
         let mut changed = source.is_none();
         let mut crossed = false;
+        let mut reply = old[0].has_margin();
         if let Some(line) = source {
             let at = self.document_row(line);
             changed = output.changes.iter().any(|dirty| dirty.contains(&at));
@@ -1988,13 +2075,14 @@ impl Grid<Cell> {
                 None if !visible && !output.distant_row(at) => PreviousRow::default(),
                 _ => capture(),
             });
+            reply |= old[1].has_margin();
             // Moving unchanged cells must not pull an edit boundary into the margins.
             let clean = !crossed && !old[1].boundary.is_some_and(|at| cols.contains(&at));
             let mut current = None;
             if cols.clone().all(|col| {
                 let hash = |row: &PreviousRow| row.hashes.get(col).copied().unwrap_or(output.blank);
                 let incoming = hash(&old[1]);
-                if hash(&old[0]) != incoming {
+                if reply || hash(&old[0]) != incoming {
                     return false;
                 }
                 if incoming == output.blank && self.raw[line][Column(col)].is_output_blank() {
@@ -2026,6 +2114,24 @@ impl Grid<Cell> {
                 .skip(cols.start)
                 .any(|(i, hash)| *hash != output.blank && moved.hashes.get(i) != Some(hash));
         }
+        // A reply between the margins moves with its columns.
+        if reply {
+            let from = old
+                .drain(1..)
+                .find(|old| old.has_margin() && old.reply_end <= cols.end)
+                .unwrap_or_default();
+            moved.edited |= from.edited;
+            moved.crossed |= crossed && from.reply_end != 0;
+            moved.reply_end = from.reply_end;
+            moved.margin_start = false;
+            moved.margin_wrap = from.margin_wrap;
+            moved.continues_reply = from.continues_reply;
+            if from.continues_reply {
+                moved.continue_at(from.joined.max(cols.start), output.blank);
+            } else if from.margin_wrap {
+                moved.boundary = from.boundary.map(|at| at.max(cols.start));
+            }
+        }
         let output = self.output.as_mut().unwrap();
         if changed || crossed {
             output.touch(dest..dest + 1);
@@ -2040,7 +2146,7 @@ impl Grid<Cell> {
             }
             output.set_previous(dest, moved);
         } else {
-            let matches = moved.hashes == output.capture.unwrap()(&self.raw[line]).hashes;
+            let matches = !reply && moved.hashes == output.capture.unwrap()(&self.raw[line]).hashes;
             if !matches
                 || !output.untouched(dest) && !moved.hashes.is_empty()
                 || moved.boundary.is_some_and(|at| at < moved.hashes.len())
@@ -2210,7 +2316,15 @@ impl Grid<Cell> {
         }) {
             self.redraw_command();
         }
-        self.output.as_mut().unwrap().apply();
+        let output = self.output.as_mut().unwrap();
+        output.apply();
+        if let Some(write) = output.rewrite
+            && output
+                .wrapped_reply(write.row)
+                .is_some_and(|prev| prev.margin_wrap)
+        {
+            output.save_continuation(write.row);
+        }
         if let Some(rows) = self.mark_completed(rows) {
             if self.after_break <= rows.end {
                 self.after_break = rows.start;
@@ -2727,8 +2841,9 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                 .then_some(Rewrite {
                     row: mapped,
                     next: column,
-                    end: column + (write.end - write.next),
+                    end: column + write.end.saturating_sub(write.next),
                     start: write.start + column as i32 - write.next as i32,
+                    left: 0,
                 });
         }
         // Whole rows of a cold prefix have no per-cell completion flags.

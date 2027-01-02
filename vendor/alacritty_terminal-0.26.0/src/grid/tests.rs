@@ -122,6 +122,12 @@ fn repeated_edits_do_not_rescan_the_row() {
         ("", "\rx\x1b[1;1;1;1;1$r\r\x1b[X"),
         ("", "\rx\x1b[1;1;1;1$t\r\x1b[X"),
         ("", "\r\u{754c}x\x08\x1b[X"),
+        // A wrap over blanks looks for text on its own row.
+        ("", "\x1b[1;1024H  "),
+        ("", "\x1b[1;1024H \t"),
+        ("", "\x1b[1;1024H\u{754c}"),
+        ("", "\x1b[1;1024Ha\x1b[1;1024H  "),
+        ("\x1b[1024GZ\x1b[?69h\x1b[2;1023s", "\x1b[1;1023H  "),
         // The row below is scanned once, whether or not it has text.
         ("\x1b[2H\x1b[2K\x1b[H", "\x1b[1;1024Ha "),
         ("", "\x1b[1;1024Ha \x1b[2;1024Hb"),
@@ -157,7 +163,7 @@ fn repeated_edits_do_not_rescan_the_row() {
             SCANNED_CELLS.set(0);
             parser.advance(&mut term, edit.repeat(width).as_bytes());
             let scanned = SCANNED_CELLS.get();
-            assert!(scanned <= 3 * width, "{height} {edit:?}: {scanned}");
+            assert!(scanned <= 4 * width, "{height} {edit:?}: {scanned}");
         }
     }
 }
@@ -211,10 +217,23 @@ fn edits_keep_the_measured_length_exact() {
             let length = term.grid_mut().edited_length(Line(0), Column(0)..Column(0));
             assert_eq!(length, term.grid()[Line(0)].output_length(), "{edit:?}");
             let grid = term.grid_mut();
-            let (below, revision) = (&grid.raw[Line(1)], grid.revision.0);
             let measured = &mut grid.output.as_mut().unwrap().measured;
-            let shown = measured.has_output(Line(1), revision, below);
-            assert_eq!(shown, below.first_output().is_some(), "{edit:?}");
+            for (kind, line, matches) in [
+                (
+                    TextKind::Output,
+                    Line(1),
+                    Cell::has_output as fn(&Cell) -> bool,
+                ),
+                (TextKind::Glyph, Line(0), Cell::has_glyph),
+            ] {
+                let row = &grid.raw[line];
+                let last = measured.last(kind, line, grid.revision.0, row, right);
+                assert_eq!(
+                    last,
+                    row[..Column(right)].iter().rposition(matches),
+                    "{edit:?}"
+                );
+            }
         }
     }
 }

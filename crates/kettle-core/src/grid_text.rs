@@ -129,6 +129,10 @@ fn unread_from(old: &PreviousRow, cells: &Row<Cell>, archived: bool) -> (usize, 
         old.reply_end != 0 && !old.margin_stop && (old.boundary.is_none() || extends_prefix);
     let from = if matching == n && !pending {
         n
+    } else if old.has_margin() {
+        // Text left of a margin is not part of the reply, so read it only if it changed.
+        let at = old.boundary.unwrap_or(old.joined);
+        if unchanged { at } else { at.min(matching) }
     } else if let Some(at) = old.boundary
         && matching >= at
     {
@@ -509,7 +513,13 @@ fn read_output(grid: &Grid<Cell>, input: Option<u64>, saved: &mut ObservedOutput
         let archived = archived(row);
         let old = prior.previous(row);
         let follows_wrap = continuation == Some(row);
-        let continues_reply = follows_wrap && old.is_some_and(|old| old.continues_reply);
+        let (from, unchanged) = old.map_or((0, false), |old| unread_from(old, cells, archived));
+        // New text left of a margin is not part of the reply that wrapped there.
+        let continues_reply = follows_wrap
+            && old.is_some_and(|old| {
+                old.continues_reply && (!old.margin_start || from >= old.joined)
+            });
+        let mut wraps = wraps(cells);
         if !(continues_reply || join_wraps && follows_wrap) {
             finish(&mut text, prefix_only);
             prefix_only = false;
@@ -518,23 +528,24 @@ fn read_output(grid: &Grid<Cell>, input: Option<u64>, saved: &mut ObservedOutput
         let from = if let Some(old) = old {
             let reply = old.reply_end;
             if reply > 0
-                && reply < old.hashes.len()
+                && (reply < old.hashes.len() || old.margin_wrap)
                 && prefixes(cells)
                     .skip(reply)
-                    .eq(old.hashes[reply..].iter().copied())
+                    .eq(old.hashes.iter().skip(reply).copied())
             {
                 end = reply;
+                // A later margin change moves this flag to another column.
+                wraps |= old.margin_wrap
+                    && cells
+                        .into_iter()
+                        .any(|cell| cell.flags.contains(Flags::PARTIAL_WRAPLINE));
             }
-            let (from, unchanged) = unread_from(old, cells, archived);
             // After a wide glyph is blanked, the matching prefix belongs
             // to the reply only if a later wrap contains a replacement.
             if unchanged
                 && text.is_empty()
-                && old.wrapped
+                && old.wraps_reply()
                 && let Some(at) = old.boundary
-                && reply > 0
-                && reply == old.hashes.len()
-                && !old.margin_stop
             {
                 prefix_only = true;
                 at
@@ -564,7 +575,7 @@ fn read_output(grid: &Grid<Cell>, input: Option<u64>, saved: &mut ObservedOutput
             text.push(ch);
             text.extend(marks);
         }
-        continuation = ((!join_wraps || from == 0) && wraps(cells)).then_some(row + 1);
+        continuation = ((!join_wraps || from == 0) && wraps).then_some(row + 1);
         ControlFlow::<()>::Continue(())
     };
     let _ = ranges(first, now).try_for_each(|rows| grid.visit_rows(rows, &mut collect));
@@ -2338,6 +2349,64 @@ mod tests {
         parser.advance(&mut term, reply.as_bytes());
         let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
         assert_eq!(out, NewOutput::Lines(vec!["xxmail".into()]));
+    }
+
+    #[test]
+    fn a_reply_that_wraps_between_margins_is_read_without_the_text_beside_it() {
+        let margins = "\x1b[?69h\x1b[3;6s";
+        let plain = format!("\x1b[2;3Hmail{margins}\x1b[1;3H");
+        let blanked = format!("\x1b[1;3Hxabc\x1b[2;3Hmail{margins}\x1b[1;3H");
+        let sides = format!("AA    BB\r\nXXmailYY\r\nX{margins}\x1b[1;3H");
+        let bottom = format!("\x1b[2HXX\r\nXXmail{margins}\x1b[1;3r\x1b[2;3H");
+        let distant = format!("\x1b[202HXXmailYY{margins}\x1b[H");
+        for (height, initial, write, expected) in [
+            (4, &plain, "1234mail\r\n", "1234mail"),
+            (4, &sides, "1234mail\r\n", "1234mail"),
+            (4, &sides, "1234make\r\n", "1234make"),
+            (4, &sides, "1234mailnext\r\n", "1234mailnext"),
+            (4, &sides, "1234mail\r\n\x1b[?69l", "1234mail"),
+            // New text beside the margins is still read.
+            (4, &sides, "\x1b[1;2HC\x1b[1;3H1234mail\r\n", "C1234mail"),
+            (4, &sides, "\x1b[2HZ\x1b[1;3H1234mail\r\n", "1234\nZXmail"),
+            (4, &sides, "1234mail\x1b[1;7HCC\x1b[3H", "1234CC\nmail"),
+            // Replacing the last letter before the wrap splits the reply there.
+            (4, &sides, "1234mail\x1b[1;6H5\x1b[3H", "1235\nmail"),
+            // A reply can start right of the margins, or by blanking a letter.
+            (4, &sides, "\x1b[1;37H1234mail\r\n", "1234mail"),
+            (4, &blanked, " abcmake\r\n", "abcmake"),
+            (4, &bottom, "1234mail\r\n\x1b[4H", "1234mail"),
+            (4, &bottom, "mail1234mail\r\n\x1b[4H", "1234mail"),
+            (4, &bottom, "1234mail\x1b[S\x1b[4H", "1234mail"),
+            (205, &distant, "\x1b[201;3H1234mail\x1b[204H", "1234mail"),
+        ] {
+            let mut read = focused_reader(height, initial);
+            let expected = expected.lines().map(str::to_owned).collect();
+            assert_eq!(read(write), NewOutput::Lines(expected), "{write:?}");
+        }
+        let mut read = focused_reader(4, &sides);
+        assert_eq!(read("1234m"), NewOutput::Lines(vec!["1234".into()]));
+        assert_eq!(read("ail\r\n"), NewOutput::Lines(vec!["mail".into()]));
+    }
+
+    #[test]
+    fn resizing_keeps_a_reply_that_wrapped_between_margins() {
+        for (write, width, finish, expected) in [
+            ("1234mail", 9, "\r\n", "mail"),
+            // Narrowing splits the unread text beside the margin from the start of its row.
+            ("\x1b[2;3HZ\x1b[1;4H1234mail", 2, "\r\n", "Zmail"),
+            // A tab past the last column wraps without printing.
+            ("1234mail\x1b[1;4H1234\t", 9, "make\r\n", "make"),
+        ] {
+            let (mut term, mut parser, mut history) = output_reader(8, 4);
+            parser.advance(&mut term, b"\x1b[2HXXXmail\x1b[?69h\x1b[4;7s\x1b[1;4H");
+            let (seen, _) = history.read(term.output_snapshot(), None, None);
+            parser.advance(&mut term, write.as_bytes());
+            term.resize(TermSize::new(width, 4));
+            parser.advance(&mut term, finish.as_bytes());
+            let (_, out) = history.read(term.output_snapshot(), Some(seen), None);
+            let expected = NewOutput::Lines(vec!["1234".into(), expected.into()]);
+            assert_eq!(out, expected, "{write:?}");
+        }
     }
 
     #[test]

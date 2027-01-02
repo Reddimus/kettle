@@ -22,7 +22,8 @@ condensed to user-visible changes; for the full original notes, run
   Wrapped words stay together in one-column panes, except after some resizes.
   Short replies stay whole across most wraps, scrolls, refreshes and resizes,
   even when a program moves the cursor, overwrites text, replaces a wide
-  character or clears part of a line with spaces or an erase command. Blanking
+  character or clears part of a line with spaces or an erase command. This
+  includes replies that wrap between left and right margins. Blanking
   a wide character or separate rectangles leaves unchanged text silent.
   Narrowing a pane no longer repeats the end of a long line when its start
   leaves scrollback.

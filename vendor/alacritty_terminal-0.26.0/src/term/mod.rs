@@ -2069,10 +2069,11 @@ impl<T> Term<T> {
             self.grid.cursor.point.line += 1;
         }
 
+        let left = margins.start;
         if let Some(from) = from {
-            self.grid.record_wrap(from);
+            self.grid.record_wrap(from, margins);
         }
-        self.grid.cursor.point.column = self.horizontal_region().start;
+        self.grid.cursor.point.column = left;
         self.grid.cursor.input_needs_wrap = false;
         self.damage_cursor();
     }
@@ -2447,7 +2448,10 @@ impl<T> Term<T> {
     fn write_at_cursor(&mut self, c: char, mut attributes: Flags, wrapped_wide: bool) {
         let c = self.grid.cursor.charsets[self.active_charset].map(c);
         if self.grid.tracks_output() {
-            attributes = self.grid.record_print(std::iter::once(c), attributes);
+            let margins = self.horizontal_region().start..self.input_right_edge();
+            attributes = self
+                .grid
+                .record_print(std::iter::once(c), attributes, margins);
         }
         let fg = self.grid.cursor.template.fg;
         let bg = self.grid.cursor.template.bg;
@@ -2499,7 +2503,7 @@ impl<T> Term<T> {
                 let cells = Column(point.column.saturating_sub(1))..end;
                 self.grid.text_changed(point.line, cells, revision);
                 self.grid
-                    .printing(point.line, point.column, std::iter::once(c));
+                    .printing(point.line, point.column, std::iter::once(c.into()));
             }
             cursor_cell = &mut self.grid.row_mut_unobserved(point.line)[point.column];
         }
@@ -2882,8 +2886,9 @@ impl<T: EventListener> Term<T> {
             } else {
                 Flags::empty()
             };
+            let margins = self.horizontal_region().start..Column(right);
             self.grid
-                .record_print(run.iter().map(|&b| b as char), flags);
+                .record_print(run.iter().map(|&b| b as char), flags, margins);
         }
         let (fg, bg, flags, extra) = {
             let template = &self.grid.cursor.template;

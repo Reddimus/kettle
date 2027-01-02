@@ -31,8 +31,8 @@ mod tests;
 
 #[cfg(any(test, feature = "fuzzing"))]
 pub use self::cold::store::unbounded_cold_reads;
-use self::output::TextColumns;
 pub use self::output::{ObservedOutput, OutputSnapshot, PreviousRow};
+use self::output::{TextColumns, TextKind, Wrap};
 pub use self::row::{Row, RowIter};
 pub use self::rows::{RowEnd, RowEnds};
 use self::storage::Storage;
@@ -219,6 +219,8 @@ struct Rewrite {
     end: u32,
     // At or before column zero while the rewrite covers the start of the row.
     start: i32,
+    // The left margin, where a wrapped reply continues.
+    left: u32,
 }
 
 #[derive(Clone, Debug)]
@@ -487,30 +489,45 @@ impl Grid<Cell> {
                 start: previous
                     .filter(|_| start != 0)
                     .map_or(0, |write| write.start),
+                left: previous.map_or(0, |write| write.left),
             });
         }
     }
 
     #[cold]
-    pub(crate) fn record_wrap(&mut self, from: u64) {
+    pub(crate) fn record_wrap(&mut self, from: u64, margins: Range<Column>) {
         let next = self.cursor_row();
-        let line = self.cursor.point.line - 1i32;
-        let wrap = if line >= self.ring_top_line() {
-            let width = self.columns - usize::from(self.row_end(line).leading_spacer);
-            self.raw[line].stored().get(..width)
-        } else {
-            None
-        };
         let echo = self.marked_line.open && self.marked_line.end == from;
         let line = self.cursor.point.line;
+        let above = (line > self.ring_top_line()).then(|| line - 1i32);
+        let partial = margins != (Column(0)..Column(self.columns));
+        let end = if partial {
+            // The cursor is still on the last column, which can be right of the margins.
+            self.cursor.point.column.0 + 1
+        } else {
+            let padding = above.is_some_and(|line| self.row_end(line).leading_spacer);
+            self.columns - usize::from(padding)
+        };
         let (below, revision) = (&self.raw[line], self.revision.0);
-        let output_below = |text: &mut TextColumns| !echo && text.has_output(line, revision, below);
+        let output_below = |text: &mut TextColumns| {
+            !echo
+                && text
+                    .last(TextKind::Output, line, revision, below, below.len())
+                    .is_some()
+        };
         let output = self.output.as_mut().unwrap();
         // Wrapping at a scroll margin moves the row up instead of the cursor down.
         if let Some(write) = output.rewrite
             && write.row + 1 == next
         {
-            output.save_reply(write.row, wrap.map(|cells| (cells, &output_below as _)));
+            let measured = &mut output.measured;
+            let wrap = above.map(|line| Wrap {
+                end,
+                last: measured.last(TextKind::Glyph, line, revision, &self.raw[line], end),
+                partial,
+                output_below: &output_below,
+            });
+            output.save_reply(write.row, wrap);
             // Repeating the letters already on a distant row changes no cells, so save it first.
             if output.rewrite.is_some()
                 && output.unsaved(next)
@@ -520,9 +537,10 @@ impl Grid<Cell> {
             }
             output.rewrite = Some(Rewrite {
                 row: next,
-                next: 0,
+                next: margins.start.0 as u32,
                 end: 0,
-                start: 0,
+                start: margins.start.0 as i32,
+                left: margins.start.0 as u32,
             });
         }
         if let Some(range) = output
@@ -1413,7 +1431,11 @@ impl Grid<Cell> {
         if !self[point].zerowidth().unwrap_or_default().is_empty() {
             self.record_write(point.line);
         }
-        self.printing(point.line, point.column, std::iter::once('\t'));
+        let tab = Cell {
+            c: '\t',
+            ..self[point].clone()
+        };
+        self.printing(point.line, point.column, std::iter::once(tab));
     }
 
     // Spaces over text act like an erase even if a new word replaces them
@@ -1423,9 +1445,10 @@ impl Grid<Cell> {
         &mut self,
         text: impl ExactSizeIterator<Item = char> + Clone,
         flags: Flags,
+        margins: Range<Column>,
     ) -> Flags {
         let point = self.cursor.point;
-        self.printing(point.line, point.column, text.clone());
+        self.printing(point.line, point.column, text.clone().map(Cell::from));
         if flags.contains(Flags::WIDE_CHAR_SPACER) {
             return flags;
         }
@@ -1452,18 +1475,22 @@ impl Grid<Cell> {
         // The matching start of a rewrite can arrive in a separate batch.
         let next = (past + usize::from(flags.contains(Flags::WIDE_CHAR))) as u32;
         // Resuming can apply a pending layout change, which hides a possible wrap.
-        let may_wrap = next as usize == self.columns
+        let may_wrap = next as usize == margins.end.0
             && output.may_continue(row, |text| {
-                let below = point.line + 1;
+                let line = point.line + 1;
                 // `printing` has already moved on to the revision of this write.
                 let revision = self.revision.0.wrapping_add(1);
-                below < self.lines && text.has_output(below, revision, &self.raw[below])
+                line < self.lines && {
+                    let below = &self.raw[line];
+                    text.last(TextKind::Output, line, revision, below, below.len())
+                        .is_some()
+                }
             });
         let previous = output.resume_rewrite(row, point.column);
-        let continued =
-            previous.filter(|write| point.column != 0 && point.column.0 <= write.next as usize);
+        let starts = point.column == 0 || point.column == margins.start;
+        let continued = previous.filter(|write| !starts && point.column.0 <= write.next as usize);
         let start = continued.map_or(point.column.0 as i32, |write| write.start);
-        let rewrite = point.column == 0 || continued.is_some() || may_wrap;
+        let rewrite = starts || continued.is_some() || may_wrap;
         if !rewrite {
             output.save_continuation(row);
         }
@@ -1472,6 +1499,7 @@ impl Grid<Cell> {
             next,
             end: continued.map_or(next, |write| write.end.max(next)),
             start,
+            left: margins.start.0 as u32,
         });
         let mut redraw = row < self.after_break && !output.redrawing(row);
         // At column zero, even an append can change how a continuation joins.
